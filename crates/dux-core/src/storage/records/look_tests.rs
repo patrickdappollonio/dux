@@ -832,7 +832,7 @@ fn pump_until(
     panic!("the expected worker event never arrived");
 }
 
-/// A working copy deleted by hand, which a look found gone, and recreated keeps its one
+/// A working copy deleted by hand and recreated before any look found it gone keeps its one
 /// record: present again, recreated, its count one higher, with the recreated folder's identity.
 #[test]
 fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
@@ -842,15 +842,6 @@ fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
     let before = record_id_at(&engine.session_store, worktree);
     std::fs::remove_dir_all(worktree).unwrap();
     crate::engine::test_support::git(&repo, &["worktree", "prune"]);
-    crate::worktree_manager::look_at_records(
-        &engine.paths.sessions_db_path,
-        &engine.projects[0],
-        &crate::worktree_ops::WorktreeOps::new(),
-    );
-    assert_eq!(
-        state_at(&engine.session_store, worktree),
-        state("gone", Some("seen_missing"))
-    );
     engine
         .folder_repo_statuses
         .insert("s-otter".to_string(), crate::git::FolderRepoStatus::Missing);
@@ -1230,7 +1221,14 @@ fn the_branch_sync_sees_the_persons_worktree_put_where_an_agents_was() {
     remove(&repo, worktree);
     crate::engine::test_support::git(
         &repo,
-        &["worktree", "add", "-q", "-b", "mine", worktree.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
     );
     crate::engine::test_support::git(worktree, &["checkout", "-q", "-b", "mine-too"]);
     crate::engine::test_support::git(worktree, &["checkout", "-q", "mine"]);

@@ -287,13 +287,15 @@ pub enum EventReaction {
         /// Why the removal failed.
         message: StatusText,
     },
-    /// A deleted agent's worktree was kept because another git worktree is
-    /// registered inside it; nothing failed.
+    /// A deleted agent's worktree was kept, for a worktree inside it, a folder that is not the
+    /// one dux made, or a folder that is not there; nothing failed.
     WorktreeRemoveKept {
         /// The agent deleted.
         session_id: String,
-        /// Why the worktree stays, naming the worktree inside it.
+        /// Why the worktree stays, or, as `said` tells, what the removal did and left.
         reason: StatusText,
+        /// How `reason` is worded.
+        said: KeptSaid,
     },
     /// A deleted agent's worktree removal is waiting for operations still
     /// running in it; each surface re-emits its delete busy with `message`.
@@ -902,7 +904,7 @@ pub(crate) fn perform_deferred_removal_in(
             place,
             &claim,
         )
-        .or_else(|| not_the_one_made(&db_path, managed))
+        .or_else(|| not_the_one_made_before_ending(&db_path, managed))
         {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
@@ -946,7 +948,10 @@ pub(crate) fn perform_deferred_removal_in(
                         processes,
                         Some((&db_path, Some(session_id))),
                     )
-                    .or_else(|| kept_at_the_last_look(project_path, managed, place, &db_path))
+                    .or_else(|| {
+                        let plan = branches.renamed(|name| leading.renamed(name));
+                        kept_at_the_last_look(project_path, managed, &plan, place, &db_path)
+                    })
                 },
             )
         };
@@ -986,28 +991,103 @@ pub(crate) fn perform_deferred_removal_in(
 }
 
 /// Why a removal's last look keeps `managed`'s worktree, as nothing in it does: a worktree is
-/// inside it, or it is not the one dux made. Blocking.
+/// inside it, it is not the one dux made, or its folder is gone, when `plan`'s branches are
+/// handled as [`not_the_one_made`] says. Blocking.
 fn kept_at_the_last_look(
     project_path: &str,
     managed: &crate::model::ManagedWorkspace,
+    plan: &crate::branch_history::BranchPlan,
     place: RemovalPlace,
     db_path: &std::path::Path,
 ) -> Option<KeptReason> {
     super::removal::managed_worktree_inside_keeps(project_path, managed, place)
-        .or_else(|| not_the_one_made(db_path, managed))
+        .or_else(|| not_the_one_made(db_path, project_path, managed, plan, place))
 }
 
-/// Why a removal keeps `managed`'s worktree and its branch: it is not the one dux made, or
-/// dux cannot tell it is, as the session database at `db_path` records it. Blocking.
+/// Why a removal keeps `managed`'s worktree, in the repository at `project_path`, as the
+/// session database at `db_path` records it: it is not the one dux made, or dux cannot tell
+/// it is, and its branch stays with it; or nothing is at its path, so git's registration of it
+/// stays and only the branches of `plan` git shows dux created for the agent go, which this
+/// deletes. `None` while it is dux's to remove. Blocking: it runs git.
 fn not_the_one_made(
+    db_path: &std::path::Path,
+    project_path: &str,
+    managed: &crate::model::ManagedWorkspace,
+    plan: &crate::branch_history::BranchPlan,
+    place: RemovalPlace,
+) -> Option<KeptReason> {
+    let worktree = std::path::Path::new(&managed.worktree_path);
+    match crate::worktree_manager::worktree_to_remove(db_path, worktree) {
+        crate::worktree_manager::WorktreeToRemove::Duxs => None,
+        crate::worktree_manager::WorktreeToRemove::Kept(why) => {
+            Some(KeptReason::NotTheOneMade(why))
+        }
+        crate::worktree_manager::WorktreeToRemove::FolderGone => {
+            Some(folder_gone_kept(project_path, worktree, plan, place))
+        }
+    }
+}
+
+/// Why a removal keeps `managed`'s worktree and its branch before it ends anything: it is not
+/// the one dux made, or dux cannot tell it is, as the session database at `db_path` records
+/// it. A folder that is not there is left to the last look, after whatever holds the path,
+/// such as a recreate, has let go. Blocking.
+fn not_the_one_made_before_ending(
     db_path: &std::path::Path,
     managed: &crate::model::ManagedWorkspace,
 ) -> Option<KeptReason> {
-    crate::worktree_manager::not_the_worktree_dux_made(
+    match crate::worktree_manager::worktree_to_remove(
         db_path,
         std::path::Path::new(&managed.worktree_path),
-    )
-    .map(KeptReason::NotTheOneMade)
+    ) {
+        crate::worktree_manager::WorktreeToRemove::Kept(why) => {
+            Some(KeptReason::NotTheOneMade(why))
+        }
+        crate::worktree_manager::WorktreeToRemove::Duxs
+        | crate::worktree_manager::WorktreeToRemove::FolderGone => None,
+    }
+}
+
+/// What a removal of the worktree at `worktree`, in the repository at `project_path`, whose
+/// folder is not there, does with `plan`'s branches and says, worded for `place`. Blocking:
+/// it runs git.
+fn folder_gone_kept(
+    project_path: &str,
+    worktree: &std::path::Path,
+    plan: &crate::branch_history::BranchPlan,
+    place: RemovalPlace,
+) -> KeptReason {
+    let unregister = match place {
+        RemovalPlace::Worktree => crate::worktree_manager::UnregisterFrom::Manager,
+        RemovalPlace::CreatedFolder => crate::worktree_manager::UnregisterFrom::Git,
+    };
+    match crate::branch_history::remove_branches_with_folder_gone(
+        std::path::Path::new(project_path),
+        worktree,
+        plan,
+    ) {
+        Ok(gone) => KeptReason::FolderGone {
+            prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
+            registered: gone.registered,
+        },
+        Err(err) => {
+            logger::warn(&format!(
+                "could not list the worktrees of {project_path} for the removal of {}, whose \
+                 folder is not there: {err:#}",
+                worktree.display()
+            ));
+            KeptReason::NotTheOneMade(
+                crate::prose::Prose::new()
+                    .text(
+                        "its folder is not there and git could not list the repository's \
+                         worktrees, so dux left git's registration of it and its branches as \
+                         they are; ",
+                    )
+                    .name("dux.log")
+                    .text(" says why"),
+            )
+        }
+    }
 }
 
 /// `processes` with every session registered in `folder` by now, after waiting
@@ -1201,7 +1281,7 @@ fn deferred_removal_result(
             None,
         ),
         // Kept for a worktree inside it, which every surface reports as kept.
-        Err(reason @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_))) => {
+        Err(reason) if reason.keeps_without_failing() => {
             (Err(StatusText::from(reason.prose().clone())), Some(reason))
         }
         Err(reason) => (
@@ -1380,6 +1460,24 @@ pub enum KeptReason {
     /// The worktree is not the one dux made, or dux cannot tell it is, so its folder and branch
     /// are left as they are, which is no failure. Its prose says why.
     NotTheOneMade(crate::prose::Prose),
+    /// Nothing is at the worktree's path, so git's registration of whatever worktree it has
+    /// there stays, and every branch dux cannot show it created for the agent with it, which
+    /// is no failure. Its prose is whole sentences naming the worktree and its branches.
+    FolderGone {
+        /// What the removal did and left.
+        prose: crate::prose::Prose,
+        /// Whether git still registers a worktree at the path.
+        registered: bool,
+    },
+}
+
+/// How the reason a deleted agent's worktree stayed is worded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptSaid {
+    /// As a clause that follows "its worktree was kept: ".
+    WhyKept,
+    /// As whole sentences that name the worktree, for a folder that is not there.
+    Whole,
 }
 
 /// The programs that kept a folder, and the sentence for a surface that
@@ -1398,7 +1496,8 @@ impl KeptReason {
             Self::NeedsInstruction(prose)
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
-            | Self::NotTheOneMade(prose) => prose,
+            | Self::NotTheOneMade(prose)
+            | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => &kept.prose,
         }
     }
@@ -1409,7 +1508,8 @@ impl KeptReason {
             Self::NeedsInstruction(prose)
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
-            | Self::NotTheOneMade(prose) => prose,
+            | Self::NotTheOneMade(prose)
+            | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => kept.prose,
         }
     }
@@ -1446,6 +1546,16 @@ impl KeptReason {
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
             Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
+            Self::FolderGone { registered, .. } => Self::FolderGone { prose, registered },
+        }
+    }
+
+    /// Whether the worktree stays for a reason that is no failure: a worktree inside it, a
+    /// folder that is not the one dux made, or a folder that is not there.
+    pub(crate) fn keeps_without_failing(&self) -> bool {
+        match self {
+            Self::WorktreeInside(_) | Self::NotTheOneMade(_) | Self::FolderGone { .. } => true,
+            Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) | Self::Programs(_) => false,
         }
     }
 
@@ -1716,10 +1826,7 @@ pub(crate) fn wait_then_last_look_in(
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match (place, occupant) {
         // The delete's final names the worktree it kept for one inside it.
-        (
-            RemovalPlace::Worktree,
-            kept @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_)),
-        ) => kept,
+        (RemovalPlace::Worktree, kept) if kept.keeps_without_failing() => kept,
         (RemovalPlace::Worktree, occupant) => {
             occupant.reworded(|occupant| occupied_after_wait_message(folder, occupant))
         }
@@ -1856,7 +1963,8 @@ pub(crate) fn occupied_after_wait_message(
         KeptReason::AlreadyInstructs(_)
         | KeptReason::Programs(_)
         | KeptReason::WorktreeInside(_)
-        | KeptReason::NotTheOneMade(_) => prose.text("."),
+        | KeptReason::NotTheOneMade(_)
+        | KeptReason::FolderGone { .. } => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
              gone.",
@@ -1889,6 +1997,19 @@ pub(crate) fn forget_pending_removal_in(
 pub(crate) fn forget_ran_removal_in(db_path: &std::path::Path, session_id: &str, worktree: &str) {
     let mark = forget_pending_removal_in(db_path, session_id, None);
     crate::agent_job::settle_removal_record_later(db_path.to_path_buf(), worktree.into(), mark);
+}
+
+/// Clear the pending removal of agent `session_id` that found its worktree's folder gone, on
+/// a connection of its own, settling the record it marked as `registered` says. A failure is
+/// logged.
+fn forget_removal_with_folder_gone(db_path: &std::path::Path, session_id: &str, registered: bool) {
+    if let Err(err) = crate::storage::SessionStore::open_live(db_path)
+        .and_then(|store| store.delete_pending_worktree_removal_folder_gone(session_id, registered))
+    {
+        logger::warn(&format!(
+            "could not clear the finished worktree removal of agent {session_id}: {err:#}"
+        ));
+    }
 }
 
 /// How long a removal waits for the delete's own process snapshot. Only bounds a
@@ -4438,7 +4559,14 @@ impl Engine {
                     );
                     // Finished either way: a failure has told the user what is left,
                     // and running it again at the next start would say it twice.
-                    forget_ran_removal_in(&db_path, &session_id, &managed.worktree_path);
+                    match &outcome {
+                        Err(KeptReason::FolderGone { registered, .. }) => {
+                            forget_removal_with_folder_gone(&db_path, &session_id, *registered);
+                        }
+                        Ok(_) | Err(_) => {
+                            forget_ran_removal_in(&db_path, &session_id, &managed.worktree_path);
+                        }
+                    }
                     unwatch.unwatch_pending(&session_id);
                     outcome
                 }
@@ -5203,16 +5331,25 @@ impl Engine {
                 branches,
                 our_busy_message,
             },
-            (
-                Err(reason),
-                Some(kept @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_))),
-            ) => {
+            (Err(reason), Some(kept)) if kept.keeps_without_failing() => {
+                let said = match kept {
+                    KeptReason::FolderGone { .. } => KeptSaid::Whole,
+                    KeptReason::NeedsInstruction(_)
+                    | KeptReason::AlreadyInstructs(_)
+                    | KeptReason::Programs(_)
+                    | KeptReason::WorktreeInside(_)
+                    | KeptReason::NotTheOneMade(_) => KeptSaid::WhyKept,
+                };
                 let reason = if project_gone {
                     StatusText::from(super::removal::kept_for_a_deleted_project(kept).into_prose())
                 } else {
                     reason
                 };
-                EventReaction::WorktreeRemoveKept { session_id, reason }
+                EventReaction::WorktreeRemoveKept {
+                    session_id,
+                    reason,
+                    said,
+                }
             }
             (Err(message), _) => EventReaction::WorktreeRemoveFailed {
                 session_id,

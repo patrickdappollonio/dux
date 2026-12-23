@@ -3154,8 +3154,8 @@ impl App {
                 TuiDeleteOutcome::FailedBare { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(None, message),
                 ),
-                TuiDeleteOutcome::Kept { reason } => dux_core::wire::delete_kept_final(
-                    dux_core::wire::delete_session_kept_message(Some(&facts), reason),
+                TuiDeleteOutcome::Kept { reason, said } => dux_core::wire::delete_kept_final(
+                    dux_core::wire::delete_session_kept_message(Some(&facts), reason, *said),
                 ),
             }
         })
@@ -12559,8 +12559,13 @@ mod tests {
     #[test]
     fn a_start_is_refused_while_a_recreate_is_restarting_the_tab() {
         let session = make_session("s1", "claude", "/tmp/wt/a");
+        // Its create recorded the worktree dux made, which a recreate puts back.
         let mut app =
             test_app_with_sessions(vec![session], vec![make_project("project-1", "claude")]);
+        app.engine
+            .session_store
+            .create_session(&app.engine.sessions[0])
+            .expect("the agent saved");
         app.selected_left = 1;
         let cwd = tempfile::tempdir().expect("a directory for the stand-in process");
         app.engine

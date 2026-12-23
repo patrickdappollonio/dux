@@ -3760,12 +3760,10 @@ mod tests {
         // The worktree-deleting project delete (distinct from RemoveProject, which
         // keeps worktrees) drops the project row and memory at once and sends each
         // session through the deferred, worker-run removal a single delete takes.
-        // A non-existent worktree path makes the removal take its already-gone
-        // branch without a real git checkout (the removal itself is covered in
-        // `engine::removal`).
+        // A worktree path git never had makes the removal say the worktree was already
+        // gone without a real checkout (the removal itself is covered in `engine::removal`).
         let (mut engine, tmp) = test_engine();
-        let proj = tmp.path().join("proj");
-        std::fs::create_dir_all(&proj).unwrap();
+        let proj = crate::engine::test_support::repo(tmp.path());
         engine
             .projects
             .push(sample_project("p1", proj.to_str().unwrap()));
@@ -3811,10 +3809,9 @@ mod tests {
             panic!("expected the cascade's final");
         };
         assert_eq!(status.key, busy.key, "the final replaces the busy");
-        assert_eq!(status.tone, StatusTone::Info, "expected a success status");
         assert!(
-            status.message.contains("its agent"),
-            "message should mention the removed agent: {}",
+            status.message.contains("its agent") && status.message.contains("was already gone"),
+            "message should mention the removed agent and the worktree that was gone: {}",
             status.message
         );
     }

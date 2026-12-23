@@ -31,6 +31,41 @@ pub(crate) fn occupied_folder_refusal(folder: &Path, then: &str) -> crate::statu
     ]
 }
 
+/// The agent a recreate puts the working copy back for, as the recreate checks that a
+/// worktree git still registers at its path is the agent's.
+#[derive(Clone, Debug)]
+pub struct RecreateOwner {
+    /// Who made the agent's branch.
+    pub provenance: crate::model::BranchProvenance,
+    /// The branch the agent was born on, as its history records it.
+    pub birth: Option<crate::branch_history::BranchHistoryEntry>,
+    /// When the agent was created.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The refusal when git still registers a worktree at `folder`, on `branch` or detached, that
+/// dux cannot show is the agent's own on the branch dux created for it: dux leaves git's
+/// registration and the branch alone.
+fn registered_elsewhere_refusal(
+    folder: &Path,
+    branch: Option<&str>,
+) -> crate::status_text::StatusText {
+    let lead = crate::status_text![
+        "git still registers a worktree at ",
+        n(shorten_home(folder))
+    ];
+    let lead = match branch {
+        Some(branch) => crate::status_text![lead, " on branch ", q(branch)],
+        None => crate::status_text![lead, " with no branch checked out"],
+    };
+    crate::status_text![
+        lead,
+        ", which dux did not create for this agent, so dux left git's registration and the \
+         branch as they are and put no working copy there. Delete this agent if you no longer \
+         need it."
+    ]
+}
+
 /// Put a managed working copy back at the same path, from the branch it already
 /// names: the coding CLIs key their conversation history by directory path.
 ///
@@ -43,6 +78,7 @@ pub fn recreate_working_copy(
     worktree_path: &Path,
     branch_name: &str,
     source_branch: &str,
+    owner: &RecreateOwner,
 ) -> Result<RecreatedBranch> {
     match crate::git::directory_presence(worktree_path) {
         crate::git::DirectoryPresence::Missing => {}
@@ -67,7 +103,25 @@ pub fn recreate_working_copy(
         }
     }
     // git still registers the deleted directory and holds the branch checked out
-    // there; only this path's registration is forgotten, not a repository-wide prune.
+    // there; only this path's registration is forgotten, not a repository-wide prune, and only
+    // while it is the agent's own worktree on the branch dux created for it.
+    if let Some(listed) = crate::git::listed_worktree_at(repo_path, worktree_path)? {
+        let on = listed.branch_name.as_deref();
+        if on != Some(branch_name)
+            || !crate::branch_history::created_for_the_agent(
+                repo_path,
+                branch_name,
+                owner.birth.as_ref(),
+                owner.provenance,
+                owner.created_at,
+            )
+        {
+            return Err(anyhow!(
+                "{}",
+                registered_elsewhere_refusal(worktree_path, on)
+            ));
+        }
+    }
     crate::git::forget_missing_worktree_registration(repo_path, worktree_path)?;
     // Local only: a remote-tracking ref would check out a detached HEAD. A branch
     // gone locally but on the remote gets its own arm, since its pushed commits survive.
@@ -97,6 +151,21 @@ pub fn recreate_working_copy(
             )?;
             Ok(RecreatedBranch::RecreatedFrom(source_branch.to_string()))
         }
+    }
+}
+
+/// Test builds only: an agent created now on `branch`, which dux made for it, as a recreate
+/// checks it.
+#[cfg(test)]
+pub(crate) fn owner_for_tests(branch: &str) -> RecreateOwner {
+    RecreateOwner {
+        provenance: crate::model::BranchProvenance::CreatedByDux,
+        birth: Some(crate::branch_history::BranchHistoryEntry::born(
+            branch.to_string(),
+            None,
+            None,
+        )),
+        created_at: chrono::Utc::now(),
     }
 }
 
@@ -1156,8 +1225,14 @@ mod tests {
     #[test]
     fn a_surviving_branch_is_checked_out_again_at_the_same_path() {
         let (repo, worktree) = repo_with_a_deleted_worktree();
-        let outcome = recreate_working_copy(repo.path(), &worktree, "feat", "main")
-            .expect("the branch is still there");
+        let outcome = recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect("the branch is still there");
         assert_eq!(outcome, RecreatedBranch::CheckedOut);
         assert!(worktree.join("seed.txt").exists(), "the checkout landed");
         assert!(
@@ -1176,8 +1251,14 @@ mod tests {
             .expect("forget the registration so the branch can be deleted");
         run_git(repo.path(), &["branch", "-D", "feat"]);
 
-        let outcome = recreate_working_copy(repo.path(), &worktree, "feat", "main")
-            .expect("the source branch is there");
+        let outcome = recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect("the source branch is there");
         assert_eq!(outcome, RecreatedBranch::RecreatedFrom("main".to_string()));
         assert!(worktree.join("seed.txt").exists());
         assert!(
@@ -1201,7 +1282,14 @@ mod tests {
         let stashed = repo.path().join("wt").join("v1-unreachable");
         std::fs::rename(&sibling, &stashed).expect("the sibling's mount goes away");
 
-        recreate_working_copy(repo.path(), &worktree, "feat", "main").expect("the recreate runs");
+        recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect("the recreate runs");
 
         std::fs::rename(&stashed, &sibling).expect("the sibling's mount comes back");
         let listed = crate::git::test_support::git_command()
@@ -1248,8 +1336,14 @@ mod tests {
             "precondition: the branch is gone locally and still on the remote"
         );
 
-        let outcome = recreate_working_copy(repo.path(), &worktree, "feat", "main")
-            .expect("the remote-tracking ref is there");
+        let outcome = recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect("the remote-tracking ref is there");
         assert_eq!(
             outcome,
             RecreatedBranch::RecreatedFromRemote("origin/feat".to_string())
@@ -1284,8 +1378,14 @@ mod tests {
         std::fs::create_dir_all(&worktree).expect("occupy the path");
         std::fs::write(worktree.join("mine.txt"), "do not touch").expect("write");
 
-        let err = recreate_working_copy(repo.path(), &worktree, "feat", "main")
-            .expect_err("an occupied path is refused");
+        let err = recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect_err("an occupied path is refused");
         let message = format!("{err:#}");
         assert!(message.contains("already exists"), "{message}");
         assert_eq!(
@@ -1305,7 +1405,13 @@ mod tests {
         let locked = repo.path().join("locked");
         std::fs::create_dir_all(locked.join("inner")).expect("inner");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
-        let result = recreate_working_copy(repo.path(), &locked.join("inner"), "feat", "main");
+        let result = recreate_working_copy(
+            repo.path(),
+            &locked.join("inner"),
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("unlock");
 
         let err = result.expect_err("a path dux cannot read is refused");

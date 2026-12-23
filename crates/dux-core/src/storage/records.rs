@@ -1864,6 +1864,34 @@ pub(super) fn settle_removal_in(
     Ok(())
 }
 
+/// Settles the record `mark` names, while it is still removing as that removal marked it, for
+/// a removal that found nothing at its path and removed nothing: present while git
+/// `registered` a worktree there, else gone, seen missing.
+pub(super) fn settle_folder_gone_in(
+    conn: &Connection,
+    mark: RemovalMark,
+    registered: bool,
+) -> Result<()> {
+    let (state, reason) = if registered {
+        (WorktreeState::Present, WorktreeStateReason::NotRemoved)
+    } else {
+        (WorktreeState::Gone, WorktreeStateReason::SeenMissing)
+    };
+    conn.execute(
+        "update worktree_records set state = ?3, state_reason = ?4, state_changed_at = ?5, \
+         checked_at = ?5 where id = ?1 and state = 'removing' and removals = ?2",
+        params![
+            mark.id.0,
+            mark.removal,
+            state.as_str(),
+            reason.as_str(),
+            Utc::now().to_rfc3339()
+        ],
+    )
+    .context("failed to settle the record of a worktree whose folder is gone")?;
+    Ok(())
+}
+
 /// [`SessionStore::worktree_record_rolled_back`] on `conn`, for a caller inside a transaction.
 pub(super) fn worktree_record_rolled_back_in(
     conn: &Connection,
@@ -1958,7 +1986,7 @@ pub(super) fn worktree_record_recreated_in(
              state_changed_at = case state when 'removing' then state_changed_at else ?2 end, \
              checked_at = ?2, recreated_count = recreated_count + 1, \
              dev = ?3, ino = ?4, birth_ns = ?5 \
-             where id = ?1 and state in ('present', 'gone', 'removing') \
+             where id = ?1 and state in ('present', 'removing') \
              and not exists (select 1 from worktree_records o \
              where (o.path = worktree_records.path \
                     or o.path_in_root = worktree_records.path_in_root) \
@@ -2271,10 +2299,11 @@ impl SessionStore {
         set_worktree_state_in(&self.conn, id, state, reason)
     }
 
-    /// Records that dux recreated the working copy of record `id`, present or gone, which now
-    /// has `identity`, unknown when `None`: it is present again, its count one higher, while
-    /// no other record is live at its path; one being removed, as when its agent was deleted
-    /// while the recreate ran, takes the identity and stays being removed.
+    /// Records that dux recreated the working copy of record `id`, present, which now has
+    /// `identity`, unknown when `None`: it is present again, its count one higher, while no
+    /// other record is live at its path; one being removed, as when its agent was deleted while
+    /// the recreate ran, takes the identity and stays being removed. A record a look found gone
+    /// stays gone: it never names a worktree again.
     ///
     /// # Errors
     ///
@@ -3095,7 +3124,7 @@ mod tests {
     }
 
     /// A recreated working copy keeps its record: present again, counted, with
-    /// the new folder's identity.
+    /// the new folder's identity; a record a look found gone stays gone.
     #[test]
     fn a_recreated_worktree_keeps_its_record_and_counts_the_recreate() {
         let (_dir, store) = store();
@@ -3106,9 +3135,21 @@ mod tests {
                 WorktreeRecordedHow::AtCreate,
             )
             .unwrap();
-        store
-            .note_worktree_gone(id, WorktreeStateReason::SeenMissing)
+        let gone = store
+            .record_worktree(
+                &worktree("/w/b", "p1"),
+                WorktreeOrigin::Created,
+                WorktreeRecordedHow::AtCreate,
+            )
             .unwrap();
+        store
+            .note_worktree_gone(gone, WorktreeStateReason::SeenMissing)
+            .unwrap();
+        store.worktree_record_recreated(gone, None).unwrap();
+        assert_eq!(
+            state_of(&store, gone),
+            ("gone".to_string(), Some("seen_missing".to_string()))
+        );
 
         for ino in [5, 6] {
             store
@@ -3130,7 +3171,7 @@ mod tests {
         assert_eq!(
             count(
                 &store,
-                "select recreated_count * 10 + ino from worktree_records"
+                "select recreated_count * 10 + ino from worktree_records where ino is not null"
             ),
             26
         );

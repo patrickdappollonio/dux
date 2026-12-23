@@ -412,6 +412,7 @@ fn branches_git_cannot_list_leave_the_commits_uncounted() {
                 name: "feat".to_string(),
                 oid: feat,
             },
+            birth_rule: None,
         }],
         ..crate::branch_history::BranchPlan::default()
     };
@@ -1385,6 +1386,7 @@ fn a_look_in_a_repository_where_git_hangs_ends_and_says_why() {
                         name: branch.to_string(),
                         oid: git(&repo, &["rev-parse", &format!("refs/heads/{branch}")]),
                     },
+                    birth_rule: None,
                 }],
                 ..crate::branch_history::BranchPlan::default()
             }),

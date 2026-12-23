@@ -14,10 +14,10 @@ use crate::text::count_of;
 mod records;
 
 pub use records::{
-    AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord, NewWorktreeRecord,
-    RecordProject, RecordToRemove, RemovalMark, UnsettledWorktree, WorktreeBranchOrigin,
-    WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow, WorktreeState,
-    WorktreeStateReason,
+    AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord,
+    NewWorktreeRecord, RecordProject, RecordToRemove, RemovalMark, UnsettledWorktree,
+    WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
+    WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.
@@ -2495,6 +2495,45 @@ impl SessionStore {
         }
         tx.commit()?;
         Ok(mark)
+    }
+
+    /// Forget the pending worktree removal of agent `session_id` that found nothing at its
+    /// worktree's path, settling the record it marked in the same transaction: still present
+    /// while git `registered` a worktree there, which the removal left, else gone, seen
+    /// missing. Answers nothing once the record was marked again or settled.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the row cannot be deleted or the record settled; nothing is changed then.
+    pub fn delete_pending_worktree_removal_folder_gone(
+        &self,
+        session_id: &str,
+        registered: bool,
+    ) -> Result<()> {
+        let tx = immediate_tx(&self.conn)?;
+        let mark = tx
+            .query_row(
+                "select worktree_record, worktree_record_removal from pending_worktree_removals \
+                 where session_id = ?1",
+                params![session_id],
+                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?
+            .and_then(|(record, removal)| Some(RemovalMark::from_stored(record?, removal?)));
+        tx.execute(
+            "delete from pending_worktree_removals where session_id = ?1",
+            params![session_id],
+        )
+        .context("failed to clear a pending worktree removal")?;
+        if let Some(mark) = mark {
+            records::keep_going(
+                &tx,
+                "settle the record of a worktree whose folder is gone",
+                |tx| records::settle_folder_gone_in(tx, mark, registered),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Forget a pending folder removal once it has ended, whichever way, recording

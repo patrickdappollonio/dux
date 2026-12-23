@@ -1847,6 +1847,50 @@ enum SessionWorktreeReset {
     Left(ResetLeftover),
 }
 
+/// What a factory reset does for one agent's worktree whose folder is not there: git's
+/// registration of whatever worktree it has at that path stays, `plan` deletes only the
+/// branches git shows dux created for the agent and no registered worktree has checked out,
+/// and the report says so.
+fn reset_with_folder_gone(
+    managed: &dux_core::model::ManagedWorkspace,
+    worktree: &Path,
+    plan: &dux_core::branch_history::BranchPlan,
+    report: &mut ResetReport,
+) {
+    let Some(project_path) = managed.project_path.as_deref() else {
+        report.warn(format_args!(
+            "warning: the folder of the worktree at {} is not there, and its project is not \
+             known, so dux left git's registration of it and its branches as they are",
+            managed.worktree_path
+        ));
+        return;
+    };
+    match dux_core::branch_history::remove_branches_with_folder_gone(
+        Path::new(project_path),
+        worktree,
+        plan,
+    ) {
+        Ok(gone) => report.warn(format_args!(
+            "warning: {}",
+            dux_core::worktree_manager::folder_gone_prose(
+                worktree,
+                &gone,
+                dux_core::worktree_manager::UnregisterFrom::Git,
+            )
+            .plain()
+        )),
+        Err(err) => {
+            let said = dux_core::format_whole!("{err:#}");
+            report.warn(format_args!(
+                "warning: the folder of the worktree at {} is not there, and git could not list \
+                 the worktrees of {project_path}, so dux left git's registration of it and its \
+                 branches as they are: {said}",
+                managed.worktree_path
+            ));
+        }
+    }
+}
+
 /// Removes one agent's managed worktree during a factory reset. Takes a
 /// [`ManagedWorkspace`], not a session, and skips a worktree that is or holds an occupied folder,
 /// and one that is no longer the one dux made, with its branch.
@@ -1858,6 +1902,14 @@ fn remove_session_worktree(
     report: &mut ResetReport,
 ) -> SessionWorktreeReset {
     let worktree = Path::new(&managed.worktree_path);
+    // Nothing at the path is no worktree to remove, wherever it lay.
+    if matches!(
+        fs::symlink_metadata(worktree),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        reset_with_folder_gone(managed, worktree, plan, report);
+        return SessionWorktreeReset::Skipped;
+    }
     if !git::is_under(&paths.worktrees_root, worktree) {
         report.warn(format_args!(
             "warning: skipping worktree outside of managed root: {}",
@@ -1893,15 +1945,20 @@ fn remove_session_worktree(
         ));
         return SessionWorktreeReset::Skipped;
     }
-    if let Some(why) =
-        dux_core::worktree_manager::not_the_worktree_dux_made(&paths.sessions_db_path, worktree)
-    {
-        report.warn(format_args!(
-            "warning: keeping {}: {}",
-            managed.worktree_path,
-            why.plain()
-        ));
-        return SessionWorktreeReset::Skipped;
+    match dux_core::worktree_manager::worktree_to_remove(&paths.sessions_db_path, worktree) {
+        dux_core::worktree_manager::WorktreeToRemove::Duxs => {}
+        dux_core::worktree_manager::WorktreeToRemove::Kept(why) => {
+            report.warn(format_args!(
+                "warning: keeping {}: {}",
+                managed.worktree_path,
+                why.plain()
+            ));
+            return SessionWorktreeReset::Skipped;
+        }
+        dux_core::worktree_manager::WorktreeToRemove::FolderGone => {
+            reset_with_folder_gone(managed, worktree, plan, report);
+            return SessionWorktreeReset::Skipped;
+        }
     }
     // Git deletes the folder tree itself, so a mount anywhere inside it is
     // found before anything is removed, git's own deletion included.
@@ -5361,6 +5418,66 @@ mod tests {
     /// why it kept it.
     #[test]
     fn a_factory_reset_leaves_the_persons_worktree_put_where_an_agents_was() {
+        let (_tmp, repo, worktree, err) = reset_over_the_persons_worktree(false);
+        assert_eq!(
+            fs::read_to_string(worktree.join("notes.txt")).expect("the person's file is kept"),
+            "my work"
+        );
+        assert_branch_stays(&repo, "mine");
+        assert!(
+            err.contains("dux cannot confirm the folder there is the one it made"),
+            "{err}"
+        );
+    }
+
+    /// A factory reset over an agent's worktree that the person replaced with their own, whose
+    /// folder then went missing, leaves git's registration of the person's worktree, its entry
+    /// and their branch, and says the folder is not there.
+    #[test]
+    fn a_factory_reset_leaves_the_persons_worktree_whose_folder_is_gone() {
+        let (_tmp, repo, worktree, err) = reset_over_the_persons_worktree(true);
+        let listed = dux_core::test_git::fixture_git()
+            .args([
+                "-C",
+                repo.to_str().unwrap(),
+                "worktree",
+                "list",
+                "--porcelain",
+            ])
+            .output()
+            .expect("git worktree list");
+        assert!(
+            String::from_utf8_lossy(&listed.stdout)
+                .contains(&format!("worktree {}", worktree.display())),
+            "git still registers the person's worktree"
+        );
+        assert!(
+            repo.join(".git/worktrees/feat").is_dir(),
+            "git's entry for it is still there"
+        );
+        assert_branch_stays(&repo, "mine");
+        assert!(err.contains("is not there"), "{err}");
+    }
+
+    /// `branch` is still in `repo`.
+    fn assert_branch_stays(repo: &Path, branch: &str) {
+        let branches = dux_core::test_git::fixture_git()
+            .args(["-C", repo.to_str().unwrap(), "branch", "--list", branch])
+            .output()
+            .expect("git branch --list");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).contains(branch),
+            "the person's branch stays"
+        );
+    }
+
+    /// Runs a factory reset over an agent's worktree that the person deleted, pruned and
+    /// replaced with their own at the same path on branch `mine`, whose folder then went missing
+    /// when `folder_gone`; answers the scratch folder that holds it all, the repository, the
+    /// worktree's path and what the reset said.
+    fn reset_over_the_persons_worktree(
+        folder_gone: bool,
+    ) -> (tempfile::TempDir, PathBuf, PathBuf, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().canonicalize().expect("real tempdir");
         let paths = paths_under(&root);
@@ -5431,28 +5548,15 @@ mod tests {
             ],
         );
         fs::write(worktree.join("notes.txt"), "my work").expect("the person's file");
+        if folder_gone {
+            fs::remove_dir_all(&worktree).expect("the person's folder goes missing");
+        }
         let (mut report, _out, err) = reading_report();
 
         run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
 
-        assert_eq!(
-            fs::read_to_string(worktree.join("notes.txt")).expect("the person's file is kept"),
-            "my work"
-        );
-        let branches = dux_core::test_git::fixture_git()
-            .args(["-C", repo.to_str().unwrap(), "branch", "--list", "mine"])
-            .output()
-            .expect("git branch --list");
-        assert!(
-            String::from_utf8_lossy(&branches.stdout).contains("mine"),
-            "the person's branch stays"
-        );
-        assert!(
-            err.text()
-                .contains("dux cannot confirm the folder there is the one it made"),
-            "{}",
-            err.text()
-        );
+        let said = err.text().to_string();
+        (tmp, repo, worktree, said)
     }
 
     /// A factory reset resets what dux made. An agent attached to a branch the

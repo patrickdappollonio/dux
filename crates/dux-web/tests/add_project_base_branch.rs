@@ -1009,13 +1009,14 @@ async fn a_worktree_no_agent_holds_points_at_the_worktree_manager_and_that_way_o
     change_base_succeeds(&f, &project_id, "agent-one").await;
 }
 
-/// An agent's worktree folder can vanish (the agent deleted it from inside).
-/// git still counts the branch as checked out there, and the refusal still
-/// names the agent, because its advice works without the folder: deleting the
-/// agent with its worktree, branch box unticked, makes git forget the
-/// registration, and the retry then switches with the branch kept.
+/// An agent's worktree folder can vanish (the agent deleted it from inside, or its disk is not
+/// mounted). git still counts the branch as checked out there, and the refusal still names the
+/// agent. Deleting the agent with its worktree, branch box unticked, leaves git's registration,
+/// since dux touches nothing of a worktree whose folder is not there, and says the worktree
+/// manager unregisters it; that unregister frees the branch, and the retry then switches with
+/// the branch kept.
 #[tokio::test]
-async fn an_agent_whose_worktree_folder_is_gone_is_named_and_its_advice_frees_the_branch() {
+async fn an_agent_whose_worktree_folder_is_gone_is_named_and_the_manager_frees_the_branch() {
     let f = boot().await;
     let project_id = add_project(&f, Checkout::AsIs).await;
     let worktree = create_agent(&f, &project_id).await;
@@ -1033,17 +1034,35 @@ async fn an_agent_whose_worktree_folder_is_gone_is_named_and_its_advice_frees_th
         "{frame}"
     );
 
-    // Follow the advice exactly.
     delete_agent_and_wait(&f, "?delete_worktree=true&delete_branch=false").await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deleted = status_frame(&mut ws, "Deleted").await;
+    let said = deleted["message"].as_str().unwrap();
+    assert!(
+        said.contains("is not there") && said.contains("worktree manager"),
+        "{deleted}"
+    );
     let gone = worktree.to_string_lossy().into_owned();
-    while git(&f.repo, &["worktree", "list", "--porcelain"]).contains(&gone) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "git never forgot the vanished worktree"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert!(
+        git(&f.repo, &["worktree", "list", "--porcelain"]).contains(&gone),
+        "the delete leaves git's registration"
+    );
+
+    let resp = reqwest::Client::new()
+        .delete(format!(
+            "http://{}/api/v1/projects/{project_id}/worktrees",
+            f.addr
+        ))
+        .query(&[("path", gone.as_str()), ("delete_branch", "false")])
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    assert!(
+        status.is_success(),
+        "{status}: {}",
+        resp.text().await.unwrap_or_default()
+    );
+    assert!(!git(&f.repo, &["worktree", "list", "--porcelain"]).contains(&gone));
     assert!(local_branch_exists(&f.repo, "agent-one"));
 
     change_base_succeeds(&f, &project_id, "agent-one").await;

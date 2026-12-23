@@ -451,22 +451,47 @@ fn list_manageable_worktrees_told(
         .collect())
 }
 
-/// Why a removal of dux's own worktree at `worktree`, for an agent's delete, its project's
-/// delete or a factory reset, leaves its folder and branch as they are, as a clause to follow
-/// "the worktree was kept: ", or `None` while it is still the one dux made: its live record in
-/// the session database at `db` says dux made or adopted it, and the folder there is the one
-/// recorded, or the record holds no identity to compare, or no folder is there for the removal
-/// to take. Blocking: it reads the database and looks at the folder, waiting
+/// What a removal of dux's own worktree, for an agent's delete, its project's delete or a
+/// factory reset, finds at its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeToRemove {
+    /// Its live record says dux made or adopted it, and the folder there is the one recorded,
+    /// or the record holds no identity to compare: the removal goes ahead.
+    Duxs,
+    /// Nothing is at its path, whatever the record says: git's registration of whatever
+    /// worktree it has there stays, and so does every branch dux cannot show it created for
+    /// the agent.
+    FolderGone,
+    /// It stays with its branch, for the reason given as a clause to follow "the worktree was
+    /// kept: ".
+    Kept(crate::prose::Prose),
+}
+
+/// What a removal of dux's own worktree at `worktree` finds there, as [`WorktreeToRemove`]
+/// tells, from its live record in the session database at `db` and a look at its folder.
+/// Blocking: it reads the database and looks at the folder, waiting
 /// [`crate::folder_wait::START_WAIT`] at most.
-pub fn not_the_worktree_dux_made(db: &Path, worktree: &Path) -> Option<crate::prose::Prose> {
+pub fn worktree_to_remove(db: &Path, worktree: &Path) -> WorktreeToRemove {
     use crate::leftover_folders::RecordedFolder;
     use crate::prose::Prose;
     let record = crate::storage::SessionStore::open_live(db)
         .and_then(|store| store.worktree_record_to_remove(&worktree.to_string_lossy()));
-    let identity = match record {
-        Ok(crate::storage::RecordToRemove::Duxs(identity)) => identity,
+    let identity = match &record {
+        Ok(crate::storage::RecordToRemove::Duxs(identity)) => *identity,
+        Ok(crate::storage::RecordToRemove::NotDuxs) | Err(_) => None,
+    };
+    let folder = crate::leftover_folders::recorded_folder_within(
+        worktree,
+        identity,
+        crate::folder_wait::START_WAIT,
+    );
+    if folder == RecordedFolder::Missing {
+        return WorktreeToRemove::FolderGone;
+    }
+    match record {
+        Ok(crate::storage::RecordToRemove::Duxs(_)) => {}
         Ok(crate::storage::RecordToRemove::NotDuxs) => {
-            return Some(Prose::new().text(
+            return WorktreeToRemove::Kept(Prose::new().text(
                 "dux has no record that the worktree there now is one it made, so it left the \
                  folder and its branch as they are",
             ));
@@ -476,29 +501,124 @@ pub fn not_the_worktree_dux_made(db: &Path, worktree: &Path) -> Option<crate::pr
                 "could not read dux's record of the worktree at {}: {err:#}",
                 worktree.display()
             ));
-            return Some(
+            return WorktreeToRemove::Kept(
                 Prose::new()
                     .text("dux could not read its record of it, so it left the folder and its branch as they are; ")
                     .name("dux.log")
                     .text(" says why"),
             );
         }
-    };
-    match crate::leftover_folders::recorded_folder_within(
-        worktree,
-        identity,
-        crate::folder_wait::START_WAIT,
-    ) {
-        RecordedFolder::Same | RecordedFolder::Missing => None,
-        RecordedFolder::Other => Some(Prose::new().text(
+    }
+    match folder {
+        RecordedFolder::Same => WorktreeToRemove::Duxs,
+        RecordedFolder::Missing => WorktreeToRemove::FolderGone,
+        RecordedFolder::Other => WorktreeToRemove::Kept(Prose::new().text(
             "dux cannot confirm the folder there is the one it made, so it left the folder and \
              its branch as they are",
         )),
-        RecordedFolder::Unread => Some(Prose::new().text(
+        RecordedFolder::Unread => WorktreeToRemove::Kept(Prose::new().text(
             "its folder did not answer when dux looked, so dux cannot tell it is the one it made, \
              and left it and its branch as they are",
         )),
     }
+}
+
+/// Where the sentences of a removal whose worktree folder is gone send the person to
+/// unregister the worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnregisterFrom {
+    /// The project's worktree manager, which is still there.
+    Manager,
+    /// git itself: the project is deleted, and its worktree manager with it.
+    Git,
+}
+
+/// What a removal of the worktree at `worktree`, whose folder is not there, did and left, as
+/// [`crate::branch_history::remove_branches_with_folder_gone`] answered: one or more whole
+/// sentences, naming the worktree and the branches.
+pub fn folder_gone_prose(
+    worktree: &Path,
+    gone: &crate::branch_history::FolderGone,
+    unregister: UnregisterFrom,
+) -> crate::prose::Prose {
+    use crate::branch_history::{BranchFate, BranchRole};
+    let path = crate::home_path::shorten_home(worktree);
+    let mut prose = if gone.registered {
+        let prose = crate::prose::Prose::new()
+            .text("The folder of the worktree at ")
+            .name(&path)
+            .text(
+                " is not there; it may be on a disk that is not mounted, so dux left git's \
+                 registration of the worktree as it is. ",
+            );
+        match unregister {
+            UnregisterFrom::Manager => prose.text(
+                "You can unregister it from the worktree manager once you are sure the folder \
+                 is not coming back.",
+            ),
+            UnregisterFrom::Git => prose
+                .name("git worktree remove")
+                .text(" unregisters it once you are sure the folder is not coming back."),
+        }
+    } else {
+        crate::prose::Prose::new()
+            .text("The worktree at ")
+            .name(&path)
+            .text(" was already gone.")
+    };
+    for outcome in gone
+        .branches
+        .iter()
+        .filter(|outcome| outcome.role == BranchRole::Current)
+    {
+        prose = match &outcome.fate {
+            BranchFate::Deleted => prose
+                .text(" dux deleted its branch ")
+                .name(&outcome.name)
+                .text("."),
+            BranchFate::AlreadyGone => prose
+                .text(" Its branch ")
+                .name(&outcome.name)
+                .text(" was already gone."),
+            BranchFate::Moved => prose
+                .text(" Its branch ")
+                .name(&outcome.name)
+                .text(" stays: it no longer points where it did when the delete was asked for."),
+            BranchFate::Refused { reason } => prose
+                .text(" Its branch ")
+                .name(&outcome.name)
+                .text(format!(" stays: {}.", reason.trim_end_matches('.'))),
+            BranchFate::Kept(because) => prose
+                .text(" Its branch ")
+                .name(&outcome.name)
+                .text(format!(" stays: {}.", because.reason())),
+        };
+    }
+    let others = |deleted: bool| -> Vec<&str> {
+        gone.branches
+            .iter()
+            .filter(|outcome| outcome.role == BranchRole::Other)
+            .filter(|outcome| (outcome.fate == BranchFate::Deleted) == deleted)
+            .filter(|outcome| outcome.fate != BranchFate::AlreadyGone)
+            .map(|outcome| outcome.name.as_str())
+            .collect()
+    };
+    let (deleted, kept) = (others(true), others(false));
+    if !deleted.is_empty() {
+        prose.push_text(" dux also deleted ");
+        prose.push_names(&deleted);
+        prose.push_text(".");
+    }
+    if !kept.is_empty() {
+        prose.push_text(" dux left ");
+        prose.push_names(&kept);
+        prose.push_text(if kept.len() == 1 {
+            " as it is: it deletes only a branch it shows it created for the agent."
+        } else {
+            " as they are: it deletes only a branch it shows it created for the agent."
+        });
+    }
+    prose
 }
 
 /// The looks at dux's records of a project's worktrees under way, one per project checkout.
@@ -1064,7 +1184,8 @@ pub fn outcome_refusal_prose_listing(
                 crate::engine::KeptReason::AlreadyInstructs(_)
                 | crate::engine::KeptReason::Programs(_)
                 | crate::engine::KeptReason::WorktreeInside(_)
-                | crate::engine::KeptReason::NotTheOneMade(_) => prose.text("."),
+                | crate::engine::KeptReason::NotTheOneMade(_)
+                | crate::engine::KeptReason::FolderGone { .. } => prose.text("."),
                 crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
                     ". Try again once it has stopped (close that terminal, or wait for the \
                      deleted agent to finish stopping).",
@@ -1178,7 +1299,8 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
         crate::engine::KeptReason::AlreadyInstructs(_)
         | crate::engine::KeptReason::Programs(_)
         | crate::engine::KeptReason::WorktreeInside(_)
-        | crate::engine::KeptReason::NotTheOneMade(_) => prose.text("."),
+        | crate::engine::KeptReason::NotTheOneMade(_)
+        | crate::engine::KeptReason::FolderGone { .. } => prose.text("."),
         crate::engine::KeptReason::NeedsInstruction(_) => {
             prose.text(". Remove it from the worktree manager once that has finished.")
         }
@@ -2655,7 +2777,10 @@ mod tests {
         let said =
             unknown_maker_removal_prose(&gone.to_string_lossy(), Some("gone"), &gone_row.dirty)
                 .plain();
-        assert!(said.contains("nothing in your folders is touched"), "{said}");
+        assert!(
+            said.contains("nothing in your folders is touched"),
+            "{said}"
+        );
         assert!(!said.contains("nothing on disk"), "{said}");
         assert!(!said.contains("move it"), "{said}");
 

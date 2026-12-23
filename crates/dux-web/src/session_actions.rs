@@ -3294,6 +3294,11 @@ mod tests {
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         let mut agent = crate::test_support::sample_agent("s1");
         agent.provider = dux_core::model::ProviderKind::new("codex");
+        // Its create recorded the worktree dux made, which a recreate puts back.
+        engine
+            .session_store
+            .create_session(&agent)
+            .expect("the agent saved");
         engine.sessions.push(agent);
         engine.projects.push(dux_core::model::Project {
             id: "p1".to_string(),

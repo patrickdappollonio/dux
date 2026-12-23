@@ -815,9 +815,13 @@ impl App {
             } => {
                 self.apply_worktree_remove_failed(&session_id, message);
             }
-            EventReaction::WorktreeRemoveKept { session_id, reason } => {
+            EventReaction::WorktreeRemoveKept {
+                session_id,
+                reason,
+                said,
+            } => {
                 if let Some(op) = self.pending_delete_ops.remove(&session_id) {
-                    let outcome = TuiDeleteOutcome::Kept { reason };
+                    let outcome = TuiDeleteOutcome::Kept { reason, said };
                     self.apply_reaction(op.resolve(&outcome).into_reaction());
                 }
             }

@@ -445,6 +445,11 @@ mod tests {
     #[test]
     fn a_recreate_that_restarts_a_tab_a_lost_browser_was_looking_at_names_it() {
         let mut app = test_app(default_bindings());
+        // Its create recorded the worktree dux made, which a recreate puts back.
+        app.engine
+            .session_store
+            .create_session(&app.engine.sessions[0])
+            .expect("the agent saved");
         let session_id = app.engine.sessions[0].id.clone();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
         app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("codex");

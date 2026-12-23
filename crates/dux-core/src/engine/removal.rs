@@ -188,13 +188,8 @@ pub(crate) fn worktree_inside_keeps_before_ending(
     then: &str,
     going: &dyn Fn(&Path) -> bool,
 ) -> Option<crate::engine::KeptReason> {
-    worktree_inside_keeps_but(repo, folder, branch, then, going).filter(|reason| match reason {
-        crate::engine::KeptReason::WorktreeInside(_)
-        | crate::engine::KeptReason::NotTheOneMade(_) => true,
-        crate::engine::KeptReason::AlreadyInstructs(_)
-        | crate::engine::KeptReason::NeedsInstruction(_)
-        | crate::engine::KeptReason::Programs(_) => false,
-    })
+    worktree_inside_keeps_but(repo, folder, branch, then, going)
+        .filter(crate::engine::KeptReason::keeps_without_failing)
 }
 
 fn worktree_inside_keeps_but(
@@ -452,14 +447,24 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
         project_failures_message(outcome, &detail)
     };
     for (path, reason) in &outcome.kept_holding {
-        text = crate::status_text![
-            text,
-            " The worktree at ",
-            n(path.clone()),
-            " was kept: ",
-            crate::engine::strip_trailing_period(reason.prose()),
-            "."
-        ];
+        text = match reason {
+            // Whole sentences that name the worktree.
+            crate::engine::KeptReason::FolderGone { prose, .. } => {
+                crate::status_text![text, " ", prose.clone()]
+            }
+            crate::engine::KeptReason::NeedsInstruction(_)
+            | crate::engine::KeptReason::AlreadyInstructs(_)
+            | crate::engine::KeptReason::Programs(_)
+            | crate::engine::KeptReason::WorktreeInside(_)
+            | crate::engine::KeptReason::NotTheOneMade(_) => crate::status_text![
+                text,
+                " The worktree at ",
+                n(path.clone()),
+                " was kept: ",
+                crate::engine::strip_trailing_period(reason.prose()),
+                "."
+            ],
+        };
     }
     if !outcome.kept_own.is_empty() {
         text = crate::status_text![
@@ -1303,10 +1308,9 @@ impl Engine {
                             part: crate::operations::PartKind::Worktree,
                             subject: deletion.paths.get(session_id).cloned().unwrap_or_default(),
                             outcome: match failure {
-                                Some(
-                                    crate::engine::KeptReason::WorktreeInside(_)
-                                    | crate::engine::KeptReason::NotTheOneMade(_),
-                                ) => crate::operations::PartOutcome::Kept,
+                                Some(kept) if kept.keeps_without_failing() => {
+                                    crate::operations::PartOutcome::Kept
+                                }
                                 Some(_) => crate::operations::PartOutcome::Failed,
                                 None => crate::operations::PartOutcome::Removed,
                             },
@@ -1323,18 +1327,12 @@ impl Engine {
                 );
                 // A worktree kept for one inside it, or because it is not the one dux made, is
                 // kept, not one that could not be removed.
-                match reason {
-                    crate::engine::KeptReason::WorktreeInside(_)
-                    | crate::engine::KeptReason::NotTheOneMade(_) => {
-                        deletion
-                            .kept_holding
-                            .push((path, kept_for_a_deleted_project(reason)));
-                    }
-                    crate::engine::KeptReason::NeedsInstruction(_)
-                    | crate::engine::KeptReason::AlreadyInstructs(_)
-                    | crate::engine::KeptReason::Programs(_) => {
-                        deletion.failures.push((path, reason.clone()));
-                    }
+                if reason.keeps_without_failing() {
+                    deletion
+                        .kept_holding
+                        .push((path, kept_for_a_deleted_project(reason)));
+                } else {
+                    deletion.failures.push((path, reason.clone()));
                 }
             } else {
                 deletion.removed += 1;

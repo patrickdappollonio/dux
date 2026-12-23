@@ -2064,6 +2064,24 @@ impl Engine {
         })
     }
 
+    /// The agent `session_id` as a recreate of its working copy checks it, `None` for one with
+    /// no managed working copy.
+    pub(crate) fn recreate_owner(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::working_copy::RecreateOwner> {
+        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let managed = session.workspace.as_managed()?;
+        Some(crate::working_copy::RecreateOwner {
+            provenance: managed.branch_provenance,
+            birth: self
+                .branch_history_for(&session.id, managed)
+                .into_iter()
+                .find(|entry| entry.born_here),
+            created_at: session.created_at,
+        })
+    }
+
     /// The file name of the command `provider` runs, which names the CLI
     /// whatever the provider is called.
     fn provider_command_file_name(&self, provider: &crate::model::ProviderKind) -> String {
@@ -2172,6 +2190,9 @@ impl Engine {
         }
         let checkout_path = worktree_path.clone();
         let checkout_branch = branch_name.clone();
+        let owner = self
+            .recreate_owner(session_id)
+            .ok_or_else(|| self.no_recreate_refusal(session_id))?;
         // Every sentence the final promises is decided where the outcome lands: what
         // a tab does with the recreated folder is a fact about the processes then.
         let op = crate::engine::status_op(crate::working_copy::recreate_busy_message(&agent_label))
@@ -2215,6 +2236,7 @@ impl Engine {
                     &checkout_path,
                     &checkout_branch,
                     &source_branch,
+                    &owner,
                 )
                 .map_err(|err| format!("{err:#}"));
                 // Read here, on the worker, so the record names the folder the checkout made.
@@ -2259,6 +2281,7 @@ impl Engine {
         let inputs = self
             .recreate_working_copy_inputs(session_id)
             .ok_or_else(|| self.no_recreate_refusal(session_id))?;
+        self.recreate_needs_a_live_record(session_id, &inputs)?;
         let project_id = self
             .sessions
             .iter()
@@ -2280,6 +2303,44 @@ impl Engine {
                 ])
             })?;
         Ok((inputs, repo_path))
+    }
+
+    /// The refusal of a recreate whose agent's worktree record is not live: a look found the
+    /// worktree dux made gone, so something else may have been at its path since. Reads the
+    /// session database.
+    fn recreate_needs_a_live_record(
+        &self,
+        session_id: &str,
+        inputs: &RecreateWorkingCopyInputs,
+    ) -> anyhow::Result<()> {
+        use crate::storage::WorktreeState;
+        let live = match self.session_store.agent_worktree_now(session_id) {
+            Ok(Some(record)) => match record.state {
+                WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing => true,
+                WorktreeState::NotMade | WorktreeState::Removed | WorktreeState::Gone => false,
+            },
+            Ok(None) => false,
+            Err(err) => {
+                return Err(crate::answer::Refused::status(crate::status_text![
+                    "dux could not read its record of the worktree it made for agent ",
+                    q(&inputs.agent_label),
+                    format!(", so it put no working copy back: {err:#}. Try again.")
+                ])
+                .into());
+            }
+        };
+        if live {
+            return Ok(());
+        }
+        Err(crate::answer::Refused::status(crate::status_text![
+            "dux has no live record of the worktree it made at ",
+            n(crate::home_path::shorten_home(&inputs.worktree_path)),
+            " for agent ",
+            q(&inputs.agent_label),
+            ": it found that worktree gone, so something else may have been there since, and \
+             it puts no working copy there. Delete this agent if you no longer need it."
+        ])
+        .into())
     }
 
     /// Why there is nothing to recreate for this agent: a worktree the person
@@ -2964,6 +3025,11 @@ mod recreate_tests {
             .as_managed_mut()
             .expect("managed")
             .worktree_path = worktree.to_string_lossy().into_owned();
+        // Its create recorded the worktree dux made, which a recreate puts back.
+        engine
+            .session_store
+            .create_session(&session)
+            .expect("the agent saved");
         engine.sessions.push(session);
         engine
             .folder_repo_statuses
@@ -4916,9 +4982,14 @@ mod tests {
             &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
         );
         let worktree = repo.path().join("gone");
-        let result =
-            crate::working_copy::recreate_working_copy(repo.path(), &worktree, "feature", "main")
-                .map_err(|err| format!("{err:#}"));
+        let result = crate::working_copy::recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feature",
+            "main",
+            &crate::working_copy::owner_for_tests("feature"),
+        )
+        .map_err(|err| format!("{err:#}"));
         assert!(result.is_err(), "git cannot read the repository");
 
         let outcome = crate::engine::RecreateOutcome {

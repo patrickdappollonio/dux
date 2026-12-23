@@ -137,7 +137,7 @@ pub use events::{
     ProjectPersistenceView, RemovedBranches, StatusUpdate, WorktreeOnDelete, WorktreeRemoval,
     survivors_kept_worktree_message,
 };
-pub use events::{FolderFate, FolderOnDelete, KeptReason, ProgramsKept};
+pub use events::{FolderFate, FolderOnDelete, KeptReason, KeptSaid, ProgramsKept};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
     look_again_at_folders, occupant_after_wait, perform_deferred_removal, push_started_in_folders,

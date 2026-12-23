@@ -1240,9 +1240,11 @@ pub(crate) enum TuiDeleteOutcome {
     FailedBare {
         message: dux_core::status_text::StatusText,
     },
-    /// The worktree was kept because another worktree is registered inside it.
+    /// The worktree was kept: another worktree is inside it, it is not the one dux made, or
+    /// its folder is not there.
     Kept {
         reason: dux_core::status_text::StatusText,
+        said: dux_core::engine::KeptSaid,
     },
 }
 

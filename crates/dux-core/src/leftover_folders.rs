@@ -1508,7 +1508,8 @@ fn busy_leftover_message(
         crate::engine::KeptReason::AlreadyInstructs(_)
         | crate::engine::KeptReason::Programs(_)
         | crate::engine::KeptReason::WorktreeInside(_)
-        | crate::engine::KeptReason::NotTheOneMade(_) => {
+        | crate::engine::KeptReason::NotTheOneMade(_)
+        | crate::engine::KeptReason::FolderGone { .. } => {
             text.push(".");
         }
         crate::engine::KeptReason::NeedsInstruction(_) => {
@@ -1675,10 +1676,16 @@ mod tests {
             ino: 42,
             birth_ns,
         };
-        assert!(at(Some(5)).is(&at(None)), "the filesystem reports no birth time now");
+        assert!(
+            at(Some(5)).is(&at(None)),
+            "the filesystem reports no birth time now"
+        );
         assert!(at(None).is(&at(Some(5))), "it reported none when recorded");
         assert!(!at(Some(5)).is(&at(Some(6))), "two birth times that differ");
-        let other = FolderIdentity { ino: 43, ..at(None) };
+        let other = FolderIdentity {
+            ino: 43,
+            ..at(None)
+        };
         assert!(!at(Some(5)).is(&other), "another inode");
     }
 

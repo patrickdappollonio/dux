@@ -260,7 +260,11 @@ impl BranchHistoryEntry {
         }
     }
 
-    fn born(name: String, identity: Option<BranchIdentity>, tip: Option<String>) -> Self {
+    pub(crate) fn born(
+        name: String,
+        identity: Option<BranchIdentity>,
+        tip: Option<String>,
+    ) -> Self {
         Self {
             born_here: true,
             ..Self::unrecorded(name, identity, tip)
@@ -452,6 +456,24 @@ pub(crate) fn sameness(repo: &Path, entry: &BranchHistoryEntry) -> SameBranch {
         (None, Some(_)) => SameBranch::Unconfirmed,
         (None, None) => SameBranch::Yes,
     }
+}
+
+/// Whether `branch` in `repo` is the birth branch dux created for the agent born on `birth`,
+/// with `provenance`, at `created_at`, as git shows it; asked while no worktree of the agent's
+/// has it checked out. Blocking: it runs git.
+pub(crate) fn created_for_the_agent(
+    repo: &Path,
+    branch: &str,
+    birth: Option<&BranchHistoryEntry>,
+    provenance: BranchProvenance,
+    created_at: DateTime<Utc>,
+) -> bool {
+    provenance == BranchProvenance::CreatedByDux
+        && birth.is_some_and(|birth| {
+            birth.born_here
+                && birth.name == branch
+                && birth_is_duxs(repo, birth, None, Some(created_at))
+        })
 }
 
 // Allows expired-reflog tip matching (or legacy check) only while the agent's
@@ -722,6 +744,11 @@ pub struct PlannedDelete {
     pub born_here: bool,
     /// The branch and its commit.
     pub branch: PinnedBranch,
+    /// For the agent's birth branch, the rule that shows dux created it for the agent, which
+    /// a removal whose worktree folder is gone asks before it deletes the branch; `None` for
+    /// any other branch.
+    #[serde(default)]
+    pub birth_rule: Option<ResolveRule>,
 }
 
 /// A branch whose fate is decided at the removal, by git, because nobody
@@ -835,6 +862,16 @@ impl Planner<'_> {
         }
     }
 
+    /// The rule that deletes the birth branch `entry` only while it is dux's.
+    fn birth_rule(&self, entry: &BranchHistoryEntry) -> ResolveRule {
+        ResolveRule::DuxsBirth {
+            provenance: self.provenance.as_str().to_string(),
+            identity: entry.identity.clone(),
+            agent_created_at: self.created_at,
+            tip: entry.tip.clone(),
+        }
+    }
+
     fn resolve(&mut self, role: BranchRole, entry: &BranchHistoryEntry, how: ResolveRule) {
         self.plan.resolve.push(ResolveAtRemoval {
             role,
@@ -859,6 +896,7 @@ impl Planner<'_> {
                 role,
                 born_here: entry.born_here,
                 branch,
+                birth_rule: entry.born_here.then(|| self.birth_rule(entry)),
             });
             return;
         }
@@ -875,12 +913,7 @@ impl Planner<'_> {
                 self.keep(role, entry, KeptBecause::NotChecked { failed: *failed });
             }
             BoxAnswer::Unasked if entry.born_here => {
-                let how = ResolveRule::DuxsBirth {
-                    provenance: self.provenance.as_str().to_string(),
-                    identity: entry.identity.clone(),
-                    agent_created_at: self.created_at,
-                    tip: entry.tip.clone(),
-                };
+                let how = self.birth_rule(entry);
                 self.resolve(role, entry, how);
             }
             BoxAnswer::Legacy if entry.born_here || role == BranchRole::Current => {
@@ -1107,14 +1140,59 @@ fn resolve_plan_checked(
     plan: &BranchPlan,
 ) -> (ResolvedPlan, Option<String>) {
     let here = crate::git::current_branch_opt(worktree);
-    let mut resolved = ResolvedPlan {
-        delete: plan.delete.clone(),
-        keep: Vec::new(),
-    };
+    resolve_plan_with(repo, plan, &here, Pins::Kept)
+}
+
+/// Which pinned deletes a plan resolved by [`resolve_plan_with`] keeps deleting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pins {
+    /// Every one, at its pin.
+    Kept,
+    /// Only the agent's birth branch while git shows dux created it for the agent, as a
+    /// removal whose worktree folder is gone asks; a branch a caller that predates pins asked
+    /// for is kept too.
+    ProvenDuxs,
+}
+
+/// [`resolve_plan_checked`] with `here`, git's answer about the branch the worktree is on, and
+/// the pinned deletes `pins` keeps.
+fn resolve_plan_with(
+    repo: &Path,
+    plan: &BranchPlan,
+    here: &Result<Option<String>>,
+    pins: Pins,
+) -> (ResolvedPlan, Option<String>) {
+    let mut resolved = ResolvedPlan::default();
     let mut doubt: Option<String> = None;
+    for planned in &plan.delete {
+        let proven = || {
+            let rule = planned.birth_rule.clone().filter(|_| planned.born_here)?;
+            let later = ResolveAtRemoval {
+                role: planned.role,
+                born_here: true,
+                name: planned.branch.name.clone(),
+                rule,
+            };
+            later_is_duxs(repo, &later, here).ok()
+        };
+        match pins {
+            Pins::ProvenDuxs if proven().is_none() => resolved.keep.push((
+                planned.role,
+                planned.branch.name.clone(),
+                KeptBecause::NotProven,
+            )),
+            Pins::Kept | Pins::ProvenDuxs => resolved.delete.push(planned.clone()),
+        }
+    }
     for later in &plan.resolve {
+        if pins == Pins::ProvenDuxs && later.rule == ResolveRule::Legacy {
+            resolved
+                .keep
+                .push((later.role, later.name.clone(), KeptBecause::NotProven));
+            continue;
+        }
         match (
-            later_is_duxs(repo, later, &here),
+            later_is_duxs(repo, later, here),
             crate::git::resolve_branch_oid(repo, &later.name),
         ) {
             (_, Ok(None)) => {}
@@ -1133,6 +1211,7 @@ fn resolve_plan_checked(
                     name: later.name.clone(),
                     oid,
                 },
+                birth_rule: None,
             }),
             (Ok(()), Err(err)) => {
                 doubt.get_or_insert_with(|| crate::git::unpushed_count_failure_reason(&err));
@@ -1168,6 +1247,38 @@ fn resolve_plan_checked(
         resolved.keep.push((kept.role, kept.name.clone(), because));
     }
     (resolved, doubt)
+}
+
+/// What a removal whose worktree folder is not there did: whether git still registers a
+/// worktree at its path, which it left registered, and what became of each branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderGone {
+    /// Whether git registers a worktree at the folder's path.
+    pub registered: bool,
+    /// What became of each branch the plan named, the current one first.
+    pub branches: Vec<BranchOutcome>,
+}
+
+/// Handles the agent's branches for a removal of the worktree at `worktree` in `repo` whose
+/// folder is not there: git's registration of whatever worktree it has at that path is left
+/// as it is, and a branch the plan deletes goes only while git shows dux created it for this
+/// agent and no worktree git registers has it checked out; every other branch stays.
+/// Blocking: it runs git.
+///
+/// # Errors
+///
+/// Fails, deleting nothing, when git cannot list the repository's worktrees.
+pub fn remove_branches_with_folder_gone(
+    repo: &Path,
+    worktree: &Path,
+    plan: &BranchPlan,
+) -> Result<FolderGone> {
+    let registered = crate::git::worktree_registration_checked(repo, worktree)?;
+    let (resolved, _) = resolve_plan_with(repo, plan, &Ok(None), Pins::ProvenDuxs);
+    Ok(FolderGone {
+        registered,
+        branches: execute_plan(repo, &resolved),
+    })
 }
 
 /// Executes compare-and-delete for every pinned branch after worktree removal,
@@ -2841,6 +2952,7 @@ mod tests {
             role: BranchRole::Other,
             born_here: false,
             branch: pin(name, oid),
+            birth_rule: None,
         }
     }
 
@@ -2927,6 +3039,7 @@ mod tests {
                     role: BranchRole::Current,
                     born_here: true,
                     branch: pin("agent", &oid(&repo, "agent")),
+                    birth_rule: None,
                 },
                 delete("visited", A),
             ],

@@ -2076,13 +2076,22 @@ pub fn delete_session_failure_message(
     }
 }
 
-/// User-facing message for a delete whose worktree was kept because another
-/// worktree is registered inside it, `reason` saying which: the agent went,
-/// and nothing failed.
+/// User-facing message for a delete whose worktree was kept, `reason` saying why, or what the
+/// removal did and left when `said` says it is whole sentences: the agent went, and nothing
+/// failed.
 pub fn delete_session_kept_message(
     facts: Option<&DeleteReportFacts>,
     reason: &StatusText,
+    said: crate::engine::KeptSaid,
 ) -> StatusText {
+    if said == crate::engine::KeptSaid::Whole {
+        return match facts {
+            Some(facts) if !facts.label.is_empty() => {
+                crate::status_text![facts.agent_phrase(), ". ", reason.clone()]
+            }
+            _ => crate::status_text!["Deleted the agent. ", reason.clone()],
+        };
+    }
     let reason = match reason.prose() {
         Some(prose) => StatusText::from(crate::engine::strip_trailing_period(prose)),
         None => StatusText::plain(reason.message().trim_end_matches('.')),
@@ -5321,9 +5330,11 @@ impl Engine {
                     },
                 )
             }
-            EventReaction::WorktreeRemoveKept { session_id, reason } => {
-                self.resolve_kept_web_delete(session_id, reason)
-            }
+            EventReaction::WorktreeRemoveKept {
+                session_id,
+                reason,
+                said,
+            } => self.resolve_kept_web_delete(session_id, reason, *said),
             _ => vec![],
         }
     }
@@ -5367,6 +5378,7 @@ impl Engine {
         &mut self,
         session_id: &str,
         reason: &StatusText,
+        said: crate::engine::KeptSaid,
     ) -> Vec<WireStatus> {
         let facts = self.pending_delete_reports_web.get(session_id).cloned();
         if let Some(facts) = &facts {
@@ -5382,7 +5394,7 @@ impl Engine {
         self.resolve_web_delete_op(
             session_id,
             &crate::engine::WebDeleteOutcome::Kept {
-                message: delete_session_kept_message(facts.as_ref(), reason),
+                message: delete_session_kept_message(facts.as_ref(), reason, said),
             },
         )
     }
@@ -16569,6 +16581,7 @@ mod tests {
         let reaction = EventReaction::WorktreeRemoveKept {
             session_id: "s1".to_string(),
             reason: "the worktree at /tmp/w/inner, which git lists, is inside it".into(),
+            said: crate::engine::KeptSaid::WhyKept,
         };
         let statuses = engine.drive_delete_followup(&reaction);
         assert_eq!(statuses.len(), 1);

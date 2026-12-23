@@ -628,7 +628,9 @@ fn an_agent_delete_leaves_the_persons_worktree_put_where_its_own_was() {
         panic!("the worktree is kept, as no failure: {reaction:?}");
     };
     assert!(
-        reason.message().contains("cannot confirm the folder there is the one it made"),
+        reason
+            .message()
+            .contains("cannot confirm the folder there is the one it made"),
         "{}",
         reason.message()
     );
@@ -670,8 +672,347 @@ fn a_project_delete_leaves_the_persons_worktree_put_where_its_agents_was() {
     the_persons_worktree_is_untouched(&repo, &worktrees[0], &theirs);
     assert!(engine.session_store.load_sessions().unwrap().is_empty());
     assert!(
+        said.iter().any(|said| said
+            .contains("was kept: dux cannot confirm the folder there is the one it made")),
+        "{said:?}"
+    );
+}
+
+/// How the person put their own worktree where an agent's was.
+#[derive(Clone, Copy, Debug)]
+enum PersonsSwap {
+    /// On a branch of their own, `mine`.
+    OwnBranch,
+    /// On a branch they made under the name of dux's, which they deleted first.
+    DuxsNameReused,
+}
+
+impl PersonsSwap {
+    /// The branch the person's worktree is on.
+    fn branch(self, duxs: &str) -> String {
+        match self {
+            Self::OwnBranch => "mine".to_string(),
+            Self::DuxsNameReused => duxs.to_string(),
+        }
+    }
+}
+
+/// The person removes dux's worktree at `worktree`, on branch `duxs`, by hand, adds their own
+/// at the same path as `swap` says, with a commit of their own on it, and then its folder goes
+/// missing, as on a disk that is not mounted, with no look in between; answers the name of
+/// git's entry for the person's worktree.
+fn the_persons_worktree_goes_missing(
+    repo: &Path,
+    worktree: &Path,
+    duxs: &str,
+    swap: PersonsSwap,
+) -> String {
+    std::fs::remove_dir_all(worktree).unwrap();
+    git(repo, &["worktree", "prune"]);
+    if let PersonsSwap::DuxsNameReused = swap {
+        git(repo, &["branch", "-D", duxs]);
+        // The person makes theirs later than dux made the agent, as anyone does.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &swap.branch(duxs),
+            worktree.to_str().unwrap(),
+        ],
+    );
+    git(
+        worktree,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "my work",
+        ],
+    );
+    let entry = std::fs::read_to_string(worktree.join(".git")).unwrap();
+    let entry = Path::new(entry.trim().trim_start_matches("gitdir: "))
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    std::fs::remove_dir_all(worktree).unwrap();
+    entry
+}
+
+/// git's registration of the worktree at `worktree`, its entry `entry` and `branch` are all
+/// still in `repo`.
+fn git_still_has_the_persons_worktree(repo: &Path, worktree: &Path, entry: &str, branch: &str) {
+    assert!(
+        crate::git::list_worktrees(repo)
+            .unwrap()
+            .iter()
+            .any(|listed| listed.path == worktree),
+        "git still registers the person's worktree"
+    );
+    assert!(
+        repo.join(".git/worktrees").join(entry).is_dir(),
+        "git's entry for it is still there"
+    );
+    assert!(
+        crate::git::branch_exists(repo, branch).is_some(),
+        "the person's branch {branch} is still there"
+    );
+}
+
+/// The delete dialog's request with every box ticked over every branch it offers for agent
+/// `session_id`, read as the dialog reads it.
+fn ticking_everything_offered(
+    engine: &Engine,
+    session_id: &str,
+) -> crate::branch_history::BranchDeleteRequest {
+    use crate::branch_history::{BoxAnswer, BranchDeleteRequest, BranchRole, PinnedBranch};
+    let offer = crate::branch_history::delete_branch_offer(
+        &engine
+            .branch_delete_inputs(session_id)
+            .expect("the dialog's inputs"),
+    );
+    let pin = |branch: &crate::branch_history::OfferedBranch| PinnedBranch {
+        name: branch.name.clone(),
+        oid: branch.oid.clone(),
+    };
+    BranchDeleteRequest {
+        current: BoxAnswer::Delete(offer.current.iter().map(pin).collect()),
+        others: BoxAnswer::Delete(offer.others.iter().map(pin).collect()),
+        offered: offer
+            .current
+            .iter()
+            .map(|branch| (BranchRole::Current, branch.name.clone()))
+            .chain(
+                offer
+                    .others
+                    .iter()
+                    .map(|branch| (BranchRole::Other, branch.name.clone())),
+            )
+            .collect(),
+    }
+}
+
+/// Deletes agent `session_id` with its worktree and `branches`, answering what the removal
+/// reported.
+fn delete_with(
+    engine: &mut Engine,
+    session_id: &str,
+    branches: &crate::branch_history::BranchDeleteRequest,
+) -> crate::engine::EventReaction {
+    let outcome = engine.begin_delete_session_with(session_id, WorktreeOnDelete::Remove, branches);
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ),
+        "{outcome:?}"
+    );
+    engine.finish_delete_session(session_id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < deadline, "the removal never reported");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let done = matches!(event, WorkerEvent::WorktreeRemoveCompleted { .. });
+        let reaction = engine.process_worker_event(event);
+        if done {
+            return reaction;
+        }
+    }
+}
+
+/// An agent deleted with its worktree and every branch box ticked, after the person put their
+/// own worktree where the agent's was and its folder then went missing with no look in
+/// between, goes with its records; git's registration of the person's worktree, its entry and
+/// the person's branch stay, whether that branch is their own or reuses dux's name, and the
+/// delete says the folder is not there and what dux left.
+#[test]
+fn an_agent_delete_leaves_the_persons_worktree_whose_folder_is_gone() {
+    for swap in [PersonsSwap::OwnBranch, PersonsSwap::DuxsNameReused] {
+        let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+        let worktree = &worktrees[0];
+        let entry = the_persons_worktree_goes_missing(&repo, worktree, "swapped", swap);
+
+        let ticked = ticking_everything_offered(&engine, "s-swapped");
+        let reaction = delete_with(&mut engine, "s-swapped", &ticked);
+
+        git_still_has_the_persons_worktree(&repo, worktree, &entry, &swap.branch("swapped"));
+        assert!(engine.session_store.load_sessions().unwrap().is_empty());
+        let crate::engine::EventReaction::WorktreeRemoveKept { reason, .. } = reaction else {
+            panic!("{swap:?}: the delete is no failure: {reaction:?}");
+        };
+        let said = reason.message();
+        for part in ["is not there", "registration", "worktree manager"] {
+            assert!(said.contains(part), "{swap:?}: {said}");
+        }
+    }
+}
+
+/// An agent deleted with its worktree and its branch box ticked, whose folder is not there
+/// while git still registers it, deletes the branch dux created for it when no worktree git
+/// registers has it checked out, and leaves the registration.
+#[test]
+fn an_agent_delete_with_its_folder_gone_deletes_only_duxs_branch_not_checked_out() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+    let worktree = &worktrees[0];
+    let entry =
+        the_persons_worktree_goes_missing(&repo, worktree, "swapped", PersonsSwap::OwnBranch);
+
+    let ticked = ticking_everything_offered(&engine, "s-swapped");
+    let reaction = delete_with(&mut engine, "s-swapped", &ticked);
+
+    git_still_has_the_persons_worktree(&repo, worktree, &entry, "mine");
+    assert!(
+        crate::git::branch_exists(&repo, "swapped").is_none(),
+        "dux's own branch goes, as asked: {reaction:?}"
+    );
+}
+
+/// An agent deleted with its worktree and its branch box ticked, whose own worktree the person
+/// deleted and pruned, says the worktree was already gone, not that dux left a folder, and
+/// deletes the branch dux created for it.
+#[test]
+fn an_agent_delete_whose_worktree_was_already_gone_says_so() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned"]);
+    let worktree = &worktrees[0];
+    let ticked = ticking_everything_offered(&engine, "s-pruned");
+    std::fs::remove_dir_all(worktree).unwrap();
+    git(&repo, &["worktree", "prune"]);
+    crate::worktree_manager::look_at_records(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+    assert_eq!(record_at(&engine.session_store, worktree).state, "gone");
+
+    let reaction = delete_with(&mut engine, "s-pruned", &ticked);
+
+    let crate::engine::EventReaction::WorktreeRemoveKept { reason, .. } = reaction else {
+        panic!("the delete is no failure: {reaction:?}");
+    };
+    let said = reason.message();
+    assert!(said.contains("already gone"), "{said}");
+    assert!(!said.contains("left the folder"), "{said}");
+    assert!(
+        crate::git::branch_exists(&repo, "pruned").is_none(),
+        "{said}"
+    );
+}
+
+/// A recreate of an agent's working copy after the person put their own worktree where the
+/// agent's was and its folder then went missing refuses: git's registration of the person's
+/// worktree, its entry and the person's branch stay, whether that branch is their own or
+/// reuses dux's name.
+#[test]
+fn a_recreate_leaves_the_persons_worktree_whose_folder_is_gone() {
+    for swap in [PersonsSwap::OwnBranch, PersonsSwap::DuxsNameReused] {
+        let (engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+        let worktree = &worktrees[0];
+        let entry = the_persons_worktree_goes_missing(&repo, worktree, "swapped", swap);
+
+        let refused = crate::working_copy::recreate_working_copy(
+            &repo,
+            worktree,
+            "swapped",
+            "main",
+            &engine.recreate_owner("s-swapped").expect("a managed agent"),
+        )
+        .expect_err("the recreate refuses");
+
+        git_still_has_the_persons_worktree(&repo, worktree, &entry, &swap.branch("swapped"));
+        assert!(
+            !worktree.exists(),
+            "{swap:?}: nothing was checked out there"
+        );
+        assert!(
+            format!("{refused:#}").contains("dux did not create for this agent"),
+            "{swap:?}: {refused:#}"
+        );
+    }
+}
+
+/// A recreate of an agent's working copy whose record is no longer live, as a look found it
+/// deleted and pruned, refuses with a sentence and checks nothing out.
+#[test]
+fn a_recreate_whose_record_is_not_live_refuses() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned"]);
+    let worktree = &worktrees[0];
+    std::fs::remove_dir_all(worktree).unwrap();
+    git(&repo, &["worktree", "prune"]);
+    crate::worktree_manager::look_at_records(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+    assert_eq!(record_at(&engine.session_store, worktree).state, "gone");
+    engine.folder_repo_statuses.insert(
+        "s-pruned".to_string(),
+        crate::git::FolderRepoStatus::Missing,
+    );
+
+    let refused = engine
+        .begin_recreate_working_copy("s-pruned", crate::engine::TabsAfterRecreate::Leave)
+        .expect_err("the recreate refuses");
+
+    assert!(!worktree.exists());
+    assert!(
+        format!("{refused:#}").contains("no live record"),
+        "{refused:#}"
+    );
+}
+
+/// A project deleted with its worktrees, after the person put their own worktree where one of
+/// its agents' was and its folder then went missing, leaves git's registration of the
+/// person's worktree, its entry and the person's branch, and says what it left.
+#[test]
+fn a_project_delete_leaves_the_persons_worktree_whose_folder_is_gone() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+    let worktree = &worktrees[0];
+    let entry =
+        the_persons_worktree_goes_missing(&repo, worktree, "swapped", PersonsSwap::OwnBranch);
+
+    engine
+        .apply(crate::engine::Command::DeleteProject {
+            project_id: "p1".to_string(),
+            project_name: "p1-name".to_string(),
+        })
+        .unwrap();
+    finish_mount_check(&mut engine);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut said: Vec<String> = Vec::new();
+    while !said.iter().any(|said| said.contains("Deleted project")) {
+        assert!(Instant::now() < deadline, "the project delete never ended");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let reaction = engine.process_worker_event(event);
+        if !matches!(reaction, crate::engine::EventReaction::Nothing) {
+            said.push(format!("{reaction:?}"));
+        }
+    }
+
+    git_still_has_the_persons_worktree(&repo, worktree, &entry, "mine");
+    assert!(engine.session_store.load_sessions().unwrap().is_empty());
+    assert!(
         said.iter()
-            .any(|said| said.contains("was kept: dux cannot confirm the folder there is the one it made")),
+            .any(|said| said.contains("is not there") && said.contains("git worktree remove")),
         "{said:?}"
     );
 }
