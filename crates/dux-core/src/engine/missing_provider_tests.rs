@@ -561,14 +561,6 @@ fn setup_managed_create_fixture() -> (
     run_git(&["config", "user.email", "t@t"]);
     run_git(&["commit", "--allow-empty", "-m", "init"]);
 
-    let existing_wt = tmp.path().join("existing-wt");
-    run_git(&[
-        "worktree",
-        "add",
-        "-b",
-        "existing-branch",
-        existing_wt.to_str().unwrap(),
-    ]);
     let external_wt = tmp.path().join("external-wt");
     run_git(&[
         "worktree",
@@ -579,11 +571,19 @@ fn setup_managed_create_fixture() -> (
     ]);
 
     let paths = paths_in(tmp.path());
+    let mut project = sample_project("p1", repo.to_str().unwrap());
+    // An agent is started as dux's own only in a worktree dux has a record of making.
+    let existing_wt = crate::test_git::add_dux_worktree(
+        &repo,
+        "existing-branch",
+        &paths.worktrees_root.join(&project.name).join("existing-wt"),
+        &paths.sessions_db_path,
+        &project.id,
+    );
 
     let mut config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
 
-    let mut project = sample_project("p1", repo.to_str().unwrap());
     project.default_provider = ProviderKind::new("echo");
     (tmp, paths, config, project, existing_wt, external_wt)
 }
