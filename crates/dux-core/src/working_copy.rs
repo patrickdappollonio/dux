@@ -437,13 +437,40 @@ pub(crate) fn replaced_working_copy_prose(agent_name: &str, folder: &Path) -> Pr
         .text(REPLACED_WORKING_COPY_REMEDY)
 }
 
-/// What happens next while dux cannot read its record of an agent's worktree.
-const RECORD_UNREAD_NEXT: &str = "; it will read it again by itself, and dux.log says why.";
+/// When dux reads an agent's worktree record again after a read of it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RecordReread {
+    /// At the next branch check and at the next start.
+    AtBranchCheck,
+    /// Branch checks are turned off: at the next start or the next change to the agents list.
+    AtStartOrListChange,
+}
+
+impl RecordReread {
+    /// What happens next while dux cannot read its record of an agent's worktree.
+    fn next(self) -> &'static str {
+        match self {
+            Self::AtBranchCheck => {
+                "; it reads it again at the next branch check and at the next start, and dux.log \
+                 says why."
+            }
+            Self::AtStartOrListChange => {
+                "; it reads it again at the next start or the next change to the agents list, \
+                 and dux.log says why."
+            }
+        }
+    }
+}
 
 /// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
 /// `folder` while dux could not read its record of that agent's worktree: it cannot confirm
-/// the folder is its own, so it writes nothing there until it can.
-pub(crate) fn records_unread_write_refusal(agent_name: &str, doing: Prose, folder: &Path) -> Prose {
+/// the folder is its own, so it writes nothing there until it can, and reads it at `reread`.
+pub(crate) fn records_unread_write_refusal(
+    agent_name: &str,
+    doing: Prose,
+    folder: &Path,
+    reread: RecordReread,
+) -> Prose {
     Prose::new()
         .text("dux did not ")
         .then(doing)
@@ -455,19 +482,19 @@ pub(crate) fn records_unread_write_refusal(agent_name: &str, doing: Prose, folde
         )
         .name(shorten_home(folder))
         .text(" is the one it made")
-        .text(RECORD_UNREAD_NEXT)
+        .text(reread.next())
 }
 
 /// Why nothing dux does reaches agent `agent_name`'s working copy at `folder` while dux could
-/// not read its record of that agent's worktree.
-pub(crate) fn records_unread_prose(agent_name: &str, folder: &Path) -> Prose {
+/// not read its record of that agent's worktree, which it reads again at `reread`.
+pub(crate) fn records_unread_prose(agent_name: &str, folder: &Path, reread: RecordReread) -> Prose {
     Prose::new()
         .text("dux leaves the working copy of agent ")
         .quoted(agent_name)
         .text(" at ")
         .name(shorten_home(folder))
         .text(" alone because it could not read its record of this agent's worktree")
-        .text(RECORD_UNREAD_NEXT)
+        .text(reread.next())
 }
 
 /// What dux says, once, when it finds a folder it cannot confirm it made at agent `label`'s

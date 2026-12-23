@@ -1770,7 +1770,7 @@ fn one_agent_whose_record_cannot_be_read_is_out_of_reach_alone_until_it_reads() 
     let unread = unread.expect_err("the agent whose record cannot be read is out of reach");
     assert!(
         unread.contains("could not read its record of this agent's worktree")
-            && unread.contains("it will read it again by itself, and dux.log says why")
+            && unread.contains("it reads it again at the next branch check and at the next start")
             && !unread.contains("restart"),
         "{unread}"
     );
@@ -2089,6 +2089,46 @@ fn a_replaced_worktree_with_a_terminal_running_there_is_said_once_and_the_termin
         .get(&terminal)
         .expect("the terminal is still there");
     assert!(running.client.is_live(), "the terminal was stopped");
+}
+
+/// The refusal for an agent whose record could not be read says when dux reads it again: at
+/// the next branch check and the next start, or, with branch checks turned off, at the next
+/// start or the next change to the agents list.
+#[test]
+fn the_refusal_for_an_unread_record_says_when_dux_reads_it_again() {
+    let mut said = Vec::new();
+    for interval in [30, 0] {
+        let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+        engine.sessions = engine.session_store.load_sessions().unwrap();
+        engine.config.ui.branch_sync_interval = interval;
+        engine
+            .session_store
+            .conn
+            .execute(
+                "update worktree_records set dev = 'not a number' where id = ?1",
+                rusqlite::params![record_id_at(&engine.session_store, &worktrees[0])],
+            )
+            .unwrap();
+        engine.update_branch_sync_sessions();
+        said.push(a_terminal_opens(&mut engine).expect_err("the agent is out of reach"));
+    }
+
+    assert!(
+        said[0].ends_with(
+            "; it reads it again at the next branch check and at the next start, and dux.log \
+             says why."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[1].ends_with(
+            "; it reads it again at the next start or the next change to the agents list, and \
+             dux.log says why."
+        ),
+        "{}",
+        said[1]
+    );
 }
 
 /// The sentences of every status the engine has sent so far.

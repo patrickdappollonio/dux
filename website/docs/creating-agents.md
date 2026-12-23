@@ -865,9 +865,10 @@ message that stays until you dismiss it, that it starts nothing new there. dux r
 this across a restart, and moving the folder dux made back to its path ends it.
 
 dux leaves an agent's folder alone in the same way, that agent's and no other, while it
-cannot read its own record of that agent's worktree. It reads the record again at each
-branch check by itself, and once it can, the agent works as before; `dux.log` says why the
-read failed.
+cannot read its own record of that agent's worktree. It reads the record again at the next
+branch check and at the next start (with branch checks turned off, at the next start or the
+next change to the agents list), and once it can, the agent works as before; `dux.log` says
+why the read failed.
 
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
 only while it is still the one dux made. A delete leaves the folder you put in its place,

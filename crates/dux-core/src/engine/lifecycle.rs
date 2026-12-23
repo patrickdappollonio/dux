@@ -2404,7 +2404,7 @@ impl Engine {
                         &session.display_label(),
                     ))
                 }
-                crate::engine::WorktreeUnconfirmed::RecordsUnread => {
+                crate::engine::WorktreeUnconfirmed::RecordsUnread(_) => {
                     self.worktree_unconfirmed_prose(session_id).map(Into::into)
                 }
             }

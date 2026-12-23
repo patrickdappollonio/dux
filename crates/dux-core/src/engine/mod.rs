@@ -3989,8 +3989,8 @@ pub(crate) mod in_flight_hooks {
 pub(crate) enum WorktreeUnconfirmed {
     /// A look or a branch-sync pass found a folder other than the one dux made at its path.
     Replaced,
-    /// The record of the agent's worktree could not be read.
-    RecordsUnread,
+    /// The record of the agent's worktree could not be read; dux reads it again when this says.
+    RecordsUnread(crate::working_copy::RecordReread),
 }
 
 impl WorktreeUnconfirmed {
@@ -3998,7 +3998,9 @@ impl WorktreeUnconfirmed {
     fn prose(self, agent: &str, folder: &Path) -> crate::prose::Prose {
         match self {
             Self::Replaced => crate::working_copy::replaced_working_copy_prose(agent, folder),
-            Self::RecordsUnread => crate::working_copy::records_unread_prose(agent, folder),
+            Self::RecordsUnread(reread) => {
+                crate::working_copy::records_unread_prose(agent, folder, reread)
+            }
         }
     }
 
@@ -4006,7 +4008,7 @@ impl WorktreeUnconfirmed {
     pub(crate) fn unlooked(self) -> crate::delete_agent_prose::Unlooked {
         match self {
             Self::Replaced => crate::delete_agent_prose::Unlooked::Replaced,
-            Self::RecordsUnread => crate::delete_agent_prose::Unlooked::RecordUnread,
+            Self::RecordsUnread(_) => crate::delete_agent_prose::Unlooked::RecordUnread,
         }
     }
 
@@ -4021,8 +4023,8 @@ impl WorktreeUnconfirmed {
             Self::Replaced => {
                 crate::working_copy::replaced_working_copy_write_refusal(agent, doing, folder)
             }
-            Self::RecordsUnread => {
-                crate::working_copy::records_unread_write_refusal(agent, doing, folder)
+            Self::RecordsUnread(reread) => {
+                crate::working_copy::records_unread_write_refusal(agent, doing, folder, reread)
             }
         }
     }
@@ -4794,9 +4796,14 @@ impl Engine {
         if self.worktree_replaced(session_id) {
             return Some(WorktreeUnconfirmed::Replaced);
         }
+        let reread = if self.config.ui.branch_sync_interval == 0 {
+            crate::working_copy::RecordReread::AtStartOrListChange
+        } else {
+            crate::working_copy::RecordReread::AtBranchCheck
+        };
         self.unread_worktrees
             .contains(session_id)
-            .then_some(WorktreeUnconfirmed::RecordsUnread)
+            .then_some(WorktreeUnconfirmed::RecordsUnread(reread))
     }
 
     /// The sentence every action on agent `session_id`'s folder refuses with while
