@@ -283,6 +283,8 @@ Some things to know:
   agent's folder or project is in it; otherwise it is kept with a warning saying why, its
   hidden file is removed, and the reset goes on. A folder you kept when you deleted its agent is no longer recorded,
   and stays.
+- **A worktree you made is never removed,** even one an agent of dux ran in: the reset
+  keeps it, its files and its branch, and names it among what it kept.
 - **Branches kept with a left-over folder go too,** when dux created them and they still
   point where they did when the folder was left behind. A branch that existed before its
   agent is kept, as a delete keeps it.

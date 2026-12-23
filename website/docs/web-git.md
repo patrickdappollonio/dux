@@ -143,7 +143,7 @@ Clicking a row still opens its diff; only the checkbox selects. On a phone the d
 The changes pane's header carries two controls: an **Editor** button that takes you straight to the editor for the agent whose changes you are looking at (in the page on a computer, in the editor's own tab on a phone, where it shows the icon alone), and a `⋯` menu. In a pane too narrow for the title and the button, the button moves into the `⋯` as **Open editor**. To open a shell for that agent, use **New tab…** in the centre pane's header or **New terminal tab in the worktree** (**in the folder**, for a standalone agent) in the agent's `⋯` menu. The header's `⋯` menu holds the rest:
 
 - **Commit…** opens a dialog for a multi-line message and commits **only the staged files**. It is disabled until something is staged, with a line under it saying so, and `Cmd/Ctrl+Enter` submits.
-- **Push** and **Pull** are one click each, with a progress toast that reports back to the browser tab you triggered them from.
+- **Push** and **Pull** are one click each, with a progress toast that reports back to the browser tab you triggered them from. For an agent in a worktree you made, push sends the branch only to `origin` under the same name without setting its upstream, and both refuse a branch set up to go anywhere else; see [a worktree of your own](/docs/creating-agents#a-worktree-of-your-own).
 - **Refresh changes** asks git again on the spot and reports what it found.
 - **Hide Changes pane** tucks the whole pane away.
 
@@ -404,7 +404,7 @@ An agent works inside a git worktree, and it can remove that worktree from insid
 
 ### Recreating the working copy
 
-**Recreate working copy…** in the agent's `⋯` menu checks the agent's branch out again at the *same path*. That is what lets an agent whose CLI keeps its history per directory resume the same conversation. The terminal UI has the same action as its `recreate-working-copy` command.
+**Recreate working copy…** in the agent's `⋯` menu checks the agent's branch out again at the *same path*. It is there only for a working copy dux made: when a worktree you made goes, dux never recreates it, so bring it back with git or delete the agent. That is what lets an agent whose CLI keeps its history per directory resume the same conversation. The terminal UI has the same action as its `recreate-working-copy` command.
 
 Where the branch comes from:
 

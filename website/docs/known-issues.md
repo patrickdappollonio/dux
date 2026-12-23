@@ -189,11 +189,19 @@ anything that matters aside first. See
 
 ### The startup command does not run in a worktree of your own
 
-When you start an agent in a worktree you made yourself, dux leaves that worktree as it
-is, so the project's startup command does not run there. If the worktree needs it, run
-*rerun startup command on agent* from the terminal UI's command palette, or open a
-terminal in the worktree and run the command yourself. See
-[creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree).
+When you start an agent in a worktree you made yourself, dux leaves that worktree exactly as
+it is, so the project's startup command does not run there, on any surface. When the
+project has one, the browser's caution before you create the agent says so, and so does
+the note the terminal UI and the browser show once it starts. If the worktree needs the
+command, run it once the agent is there:
+
+- **In the browser:** **Rerun startup command** in the agent's `⋯` menu.
+- **In the terminal UI:** the `rerun-startup-command-on-agent` palette command.
+- **From the command line:** `dux agents startup rerun <agent>`.
+- **By hand:** open a terminal in the worktree and run the command yourself.
+
+The run goes to the agent's startup command logs like any other. See
+[a worktree of your own](/docs/creating-agents#a-worktree-of-your-own).
 
 ### Submodules are not updated by dux's pulls and switches
 

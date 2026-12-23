@@ -49,8 +49,9 @@ dux has three nouns:
 - **Projects** are git repositories you have added to dux. A project points at a
   checkout on disk and remembers your preferences for it.
 - **Agents** are sessions running inside a project. Each one gets its own git worktree
-  on its own branch, so two agents on the same repo never step on each other. A
-  **standalone agent** is the exception you ask for by name: it runs in a plain folder,
+  on its own branch, so two agents on the same repo never step on each other. You can also
+  start one right in a git worktree you made yourself, which dux then never removes. A
+  **standalone agent** is the other exception you ask for by name: it runs in a plain folder,
   one dux creates for it or one you already have, with no branch and no worktree of
   dux's. dux never moves or removes a folder you chose. See
   [Creating agents](/docs/creating-agents).
@@ -131,8 +132,9 @@ would normally name the project.
 > which is what lets an agent whose CLI keeps its history per directory resume the same
 > conversation. The browser has the same action in the agent's menu. The code changes that
 > were in the old directory are gone: this puts the directory back, not its contents.
-> It works for an agent in a working copy of a project. For a standalone agent, restore
-> its folder yourself or delete the agent.
+> It works for an agent in a working copy dux made for a project. For an agent in a
+> worktree you made, bring the worktree back with git; for a standalone agent, restore its
+> folder yourself. Or delete the agent.
 
 ### Recreating it while the agent is running
 

@@ -157,7 +157,7 @@ The full story, including what happens when something goes wrong halfway, is in 
 Click a row, or its `⋯`, for that project's menu.
 
 - Dialogs you open from it (delete, remove, project info, project settings, worktrees, checking out the default branch, changing the base branch) open on top of the list, and closing them takes you back to it.
-- Anything that ends with a new agent or a new terminal (including adopting a worktree from **Worktrees…**) closes the list and takes you there.
+- Anything that ends with a new agent or a new terminal (including starting an agent from **Worktrees…**) closes the list and takes you there.
 
 If agents are left over from a project whose record is gone, they show up in the list under their group's name, and the only thing on offer is **Remove project…**, which clears them out.
 

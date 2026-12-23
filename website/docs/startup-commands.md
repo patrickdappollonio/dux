@@ -14,7 +14,10 @@ symlinking secrets files, warming a cache. Two config features cover it, both in
 
 The `env` field on a project is an inline TOML table of `KEY = "value"` pairs. dux
 passes them to everything it spawns for that project: agent sessions, companion
-terminals, and the startup command.
+terminals, and the startup command. An agent in a worktree you made gets them too, but
+only while git confirms, as the tab or terminal starts, that its folder is still a
+worktree of the project's repository; otherwise it starts with the global ones and dux
+says why.
 
 ```toml
 [[projects]]
@@ -68,7 +71,7 @@ worktree right after that worktree is created and **before** the provider launch
 it for anything the agent needs already done: installing packages, symlinking config
 files, running code generators. An agent started in a worktree you made yourself skips it,
 because dux leaves that worktree as it is; rerun it from the agent if the worktree needs it
-(see [creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree)).
+(see [a worktree of your own](/docs/creating-agents#a-worktree-of-your-own)).
 
 ```toml
 [[projects]]
@@ -113,10 +116,12 @@ You can edit both by hand, but you do not have to leave the app:
   project's `⋯` menu carries *Startup command logs for all agents…*. Global env lives in
   the cog menu's Configuration submenu.
 - **From a shell:** `dux projects set <project> --startup-command <command>` sets the
-  startup command, and `dux projects set <project> --no-startup-command` clears it.
+  startup command, `dux projects set <project> --no-startup-command` clears it, and
+  `dux agents startup rerun <agent>` runs it again in one agent's worktree.
 
-*Rerun startup command* re-runs the command in one agent's worktree without recreating
-the agent. Reach for it after editing the command, or when a dependency install needs a
+*Rerun startup command*, the palette command and `dux agents startup rerun` all re-run the
+command in one agent's worktree without recreating the agent, in a worktree you made
+yourself as in one dux made. Reach for it after editing the command, or when a dependency install needs a
 redo. One run per agent at a time: while a run is still going, another is refused and dux
 says so.
 

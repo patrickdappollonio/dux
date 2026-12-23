@@ -1,13 +1,13 @@
 ---
 title: Agents from the browser
-description: Create, fork, adopt, and manage agents in server mode, including starting from a pull request with no project chosen, plus provider tabs, dormant tabs after a restart, notifications, and kill versus delete.
+description: Create, fork, adopt, and manage agents in server mode, including starting from a pull request with no project chosen or in a worktree of your own, plus provider tabs, dormant tabs after a restart, notifications, and kill versus delete.
 group: Web UI
 order: 64
 ---
 
 The whole agent lifecycle runs from the browser: spin one up (in a worktree and branch dux
-manages, or standalone in a folder you already have), fork it, adopt an orphaned worktree,
-retarget its provider, and tear it down. This page is the click-by-click version;
+manages, in a worktree you made yourself, or standalone in a folder you already have),
+fork it, adopt an orphaned worktree, retarget its provider, and tear it down. This page is the click-by-click version;
 the concepts behind projects, agents, and providers are in
 [Creating agents](/docs/creating-agents).
 
@@ -133,7 +133,7 @@ makes a new folder for it, or go on from there to a folder you already have.
 
 **New agent from existing worktree…**, also in the launcher's menu, picks a project and then
 opens that project's worktree manager, described below, so you can bring an orphaned worktree
-back as an agent.
+back as an agent or start one in a worktree you made yourself.
 
 ### Starting from a pull request, with no project
 
@@ -199,14 +199,33 @@ to valid branch characters as you type.
 
 ### The worktree manager
 
-**Worktrees…** lists every worktree dux manages for the project, with its branch, its path
-on disk, and a warning when it is holding uncommitted changes. Pick one that has no agent
-and it becomes a live agent again on its existing branch, which is how you reclaim work a
-deleted agent left behind.
+**Worktrees…** lists every git worktree the project has, whoever made it, each with its
+branch and its path on disk. It sorts them into groups:
 
-![The Worktrees dialog listing every worktree dux manages for a project, with the agent holding each one.](/screens/worktree-manager-dialog.png)
+- **The worktrees dux made that no agent holds** come first, with no heading, and a
+  warning when one holds uncommitted changes. Pick one and it becomes a live agent again
+  on its existing branch, which is how you reclaim work a deleted agent left behind.
+- **Your own worktrees** are the ones you made with `git worktree add`; see
+  [a worktree of your own](/docs/creating-agents#a-worktree-of-your-own). Pick one and the
+  agent starts right in it, as it is. dux never removes one, so they have no `⋯` menu, and
+  a row you cannot start an agent in, say because an agent already works there or its
+  folder is gone, says why under it.
+- **dux cannot tell who made these** holds the worktrees that could be yours or dux's (see
+  [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)).
+  dux starts no agent in one; its `⋯` menu has **Copy path** and **Delete worktree…**.
+- **Already has an agent**, **In use**, **Being removed** and **Left over after a delete**
+  follow, described below.
 
-Each row is in one of these states:
+![The Worktrees dialog for demo-api: Your own worktrees, with retry-budget in it, above the worktrees an agent already works in, each with its branch and path.](/screens/worktree-manager-dialog.png)
+
+Pick one of your own and the dialog fills the name box from its folder and shows a yellow
+caution: the worktree and its branch are yours and dux will not remove them, anything else
+working in that folder would clash with the agent, and, when the project has a startup
+command, dux will not run it there. **Create agent** starts it.
+
+![The Worktrees dialog with retry-budget picked under Your own worktrees: its name in the Display name box and the yellow caution under it, which ends by saying dux does not run the project's startup command in the worktree.](/screens/worktree-own-agent-caution.png)
+
+The worktrees dux made sit in one of these states:
 
 - **Unused.** It carries a `⋯` menu with **Delete worktree…**.
 - **Has an agent.** The row names that agent and offers no delete. Delete the agent instead.
@@ -223,12 +242,15 @@ Each row is in one of these states:
   [When something keeps writing into the worktree](#when-something-keeps-writing-into-the-worktree).
 
 **Delete worktree…** removes the directory from disk after a confirmation naming the branch
-and the full path. That confirmation carries an **"Also delete the branch"** checkbox, ticked
-by default, because a branch left behind makes creating an agent under that name later fail
-with "branch already exists".
+and the full path. That confirmation carries an **Also delete the branch** checkbox, ticked
+by default, because a branch left behind stops a later agent from being created under that
+name.
 
 - Untick it and dux removes the working directory only.
 - A worktree that is not on a branch has no branch to offer, so the checkbox does not appear.
+- A worktree dux cannot tell who made has no checkbox either: its branch always stays,
+  because dux deletes only branches it knows it created. Its confirmation says dux cannot
+  tell who made it and how many uncommitted files go with it.
 - If git refuses the branch deletion (it is checked out somewhere else, say), the worktree
   still goes and dux tells you the branch survived and quotes git's reason.
 
@@ -260,8 +282,10 @@ The manager checks again at the moment you confirm:
 > [Kill versus delete](#kill-versus-delete). Once a worktree is gone neither surface can reach
 > its branch, and `git branch -D` is the way.
 
-The terminal UI has the same manager, as the `manage-worktrees` palette command, and both
-drive the same rules.
+The terminal UI has the same manager for removing worktrees, as the `manage-worktrees`
+palette command, and both drive the same rules; it does not list your own worktrees, which
+nothing in dux removes. Starting an agent in a worktree is its `new-agent-from-worktree`
+palette command.
 
 ## Managing an agent
 
@@ -271,7 +295,7 @@ group the pane's own `⋯` carries. The agent's actions sit below it, each group
 heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree** and **Remove**. A standalone agent has no project, no startup command and no worktree, so its groups read **Tabs**, **Running**, **Agent**, **Folder** and **Remove**:
 
 - **Rename agent…** renames it, and its git branch too if you tick the box, as in the
-  terminal UI; see [renaming an agent](/docs/creating-agents#renaming-an-agent).
+  terminal UI. An agent in a worktree you made has no such box: its branch stays. See [renaming an agent](/docs/creating-agents#renaming-an-agent).
 - **Change agent provider…** and **Force recreate agent…**, covered below.
 - **Pull requests…**, which lists the agent's pull requests and lets you attach, hide,
   detach and reorder them; see [the Pull requests dialog](/docs/web-git#the-pull-requests-dialog).
@@ -282,10 +306,11 @@ heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree**
   dux kept from the agent's CLI, never their values; see
   [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
 - **Recreate working copy…**, which only appears when the worktree of an agent dux manages
-  has gone missing. A standalone agent never gets it.
+  has gone missing. A standalone agent, and an agent in a worktree you made, never get it.
 - The **auto-reopen** toggle, and **Delete agent…**.
 
-These entries are about a branch dux manages, so a standalone agent does not get them at all:
+These entries are about a project's branch, so a standalone agent does not get them at all.
+An agent in a worktree you made has them all:
 
 - **Fork agent…**.
 - The project's environment, [startup command](/docs/startup-commands), **Rerun startup
@@ -451,8 +476,15 @@ reaches the same action with the `detach-agent` palette command on the selected 
 ### Deleting an agent
 
 **Delete agent…** is the one destructive per-agent action dux tints red, and it always
-confirms first. The confirmation includes an unchecked "also delete the git worktree" box, so
-by default your worktree survives a delete.
+confirms first. The confirmation includes an unchecked box that also deletes the git
+worktree, so by default your worktree survives a delete.
+
+An agent in a worktree you made gets no box at all: its dialog says the worktree and its
+branch stay as they are, because dux never removes either.
+
+![The Delete agent dialog for retry-budget, an agent in a worktree of your own: no checkboxes, only the line that its worktree and its branch stay as they are, with Cancel and Delete.](/screens/delete-agent-own-worktree.png)
+
+Everything below is about the worktrees dux made.
 
 Tick it and the branch boxes appear. They only appear then because git will not delete a
 branch that is still checked out in a worktree, so with the worktree staying there is nothing
