@@ -628,7 +628,7 @@ fn an_agent_delete_leaves_the_persons_worktree_put_where_its_own_was() {
         panic!("the worktree is kept, as no failure: {reaction:?}");
     };
     assert!(
-        reason.message().contains("not the one dux made"),
+        reason.message().contains("cannot confirm the folder there is the one it made"),
         "{}",
         reason.message()
     );
@@ -671,7 +671,7 @@ fn a_project_delete_leaves_the_persons_worktree_put_where_its_agents_was() {
     assert!(engine.session_store.load_sessions().unwrap().is_empty());
     assert!(
         said.iter()
-            .any(|said| said.contains("was kept: the folder there is not the one dux made")),
+            .any(|said| said.contains("was kept: dux cannot confirm the folder there is the one it made")),
         "{said:?}"
     );
 }

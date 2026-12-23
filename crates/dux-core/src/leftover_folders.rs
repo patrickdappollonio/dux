@@ -31,14 +31,16 @@ pub struct FolderIdentity {
 }
 
 impl FolderIdentity {
-    /// Whether `now` is the folder this identity was recorded for: a recorded
-    /// birth time must still match, and none leaves device and inode to decide.
+    /// Whether `now` is the folder this identity was recorded for: device and inode must
+    /// match, and birth times too when both sides have one; a filesystem that reports none,
+    /// now or when it was recorded, leaves device and inode to decide.
     pub(crate) fn is(&self, now: &FolderIdentity) -> bool {
         self.dev == now.dev
             && self.ino == now.ino
-            && self
-                .birth_ns
-                .is_none_or(|birth| now.birth_ns == Some(birth))
+            && match (self.birth_ns, now.birth_ns) {
+                (Some(recorded), Some(now)) => recorded == now,
+                (None, _) | (_, None) => true,
+            }
     }
 }
 
@@ -1661,6 +1663,22 @@ mod tests {
 
         assert_eq!(silent, RecordedFolder::Unread);
         assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    }
+
+    /// A birth time one side lacks is no sign of another folder: the device and inode both
+    /// sides have decide, and two birth times decide only when both are there.
+    #[test]
+    fn a_birth_time_one_side_lacks_leaves_device_and_inode_to_decide() {
+        let at = |birth_ns| FolderIdentity {
+            dev: 7,
+            ino: 42,
+            birth_ns,
+        };
+        assert!(at(Some(5)).is(&at(None)), "the filesystem reports no birth time now");
+        assert!(at(None).is(&at(Some(5))), "it reported none when recorded");
+        assert!(!at(Some(5)).is(&at(Some(6))), "two birth times that differ");
+        let other = FolderIdentity { ino: 43, ..at(None) };
+        assert!(!at(Some(5)).is(&other), "another inode");
     }
 
     fn git(dir: &Path, args: &[&str]) {

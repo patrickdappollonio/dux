@@ -5449,7 +5449,7 @@ mod tests {
         );
         assert!(
             err.text()
-                .contains("the folder there is not the one dux made"),
+                .contains("dux cannot confirm the folder there is the one it made"),
             "{}",
             err.text()
         );

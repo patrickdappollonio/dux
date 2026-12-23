@@ -519,7 +519,7 @@ printf 'mine\n' > {EGRET_PLACE}/MINE.md
     )
     .await;
     assert!(
-        deleted.output().contains("not the one dux made"),
+        deleted.output().contains("cannot confirm the folder there is the one it made"),
         "the delete says why it kept the worktree: {}",
         deleted.output()
     );

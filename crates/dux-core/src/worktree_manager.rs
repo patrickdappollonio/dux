@@ -490,7 +490,8 @@ pub fn not_the_worktree_dux_made(db: &Path, worktree: &Path) -> Option<crate::pr
     ) {
         RecordedFolder::Same | RecordedFolder::Missing => None,
         RecordedFolder::Other => Some(Prose::new().text(
-            "the folder there is not the one dux made, so dux left it and its branch as they are",
+            "dux cannot confirm the folder there is the one it made, so it left the folder and \
+             its branch as they are",
         )),
         RecordedFolder::Unread => Some(Prose::new().text(
             "its folder did not answer when dux looked, so dux cannot tell it is the one it made, \
