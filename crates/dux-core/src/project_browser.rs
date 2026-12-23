@@ -2590,6 +2590,39 @@ mod tests {
         assert_eq!(maker(), Maker::Unknown(MakerDoubt::MadeHereOnce));
     }
 
+    /// An agent whose worktree folder is gone, while git still registers it, is listed as
+    /// holding it when the path the agent stores reaches the worktree through a link, so the
+    /// manager offers no unregister of a worktree an agent holds.
+    #[test]
+    fn an_agent_whose_folder_is_gone_holds_its_worktree_reached_through_a_link() {
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let root = scratch.path();
+        let (project, paths) = demo_repository(root);
+        let real = add_duxs_worktree(
+            &project,
+            &paths,
+            "gone",
+            &paths.worktrees_root.join("demo").join("gone"),
+        );
+        let link = root.join("through-a-link");
+        std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+        let mut agent = crate::engine::test_support::sample_session("s1", "p1", "gone");
+        agent.workspace.as_managed_mut().unwrap().worktree_path =
+            link.join("gone").to_string_lossy().into_owned();
+        fs::remove_dir_all(&real).unwrap();
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        let entries = classify_project_worktrees(&project, &paths, &[agent], &[], worktrees);
+
+        let entry = entry_at(&entries, &real);
+        assert!(entry.folder_gone, "{entry:?}");
+        assert_eq!(
+            entry.holder.as_ref().map(|holder| holder.session_id.as_str()),
+            Some("s1"),
+            "{entry:?}"
+        );
+    }
+
     /// A worktree git records at a path that is now a link into dux's folder is
     /// not taken for dux's: dux cannot tell who made it.
     #[test]

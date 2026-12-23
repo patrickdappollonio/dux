@@ -96,18 +96,27 @@ pub enum RecordedFolder {
 }
 
 /// What a look at a path found, as [`identity_look`] answers it: a folder with its identity
-/// and the real path the path leads to.
+/// and the real path the path leads to, or nothing there, with the real path it would have
+/// through its parent when the parent answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum IdentityAt {
     Folder(FolderIdentity, PathBuf),
     NotAFolder,
-    Missing,
+    Missing(Option<PathBuf>),
     Unread,
 }
 
 /// The looks at folder identities under way, by path.
 static IDENTITY_LOOKS: crate::folder_wait::Looks<PathBuf, IdentityAt> =
     crate::folder_wait::Looks::new();
+
+/// The real path `path` would have, its parent resolved with every link followed, while the
+/// parent is there and `path` itself is not; `None` when the parent cannot be resolved.
+/// Blocking.
+fn real_through_parent(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?.canonicalize().ok()?;
+    Some(parent.join(path.file_name()?))
+}
 
 /// Looks at the identity of the folder `path` leads to on a thread of its own, or joins the
 /// look under way.
@@ -120,7 +129,7 @@ fn identity_look(path: &Path) -> crate::folder_wait::Look<IdentityAt> {
             Err(err) => {
                 return match err.kind() {
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-                        IdentityAt::Missing
+                        IdentityAt::Missing(real_through_parent(&path))
                     }
                     _ => IdentityAt::Unread,
                 };
@@ -146,8 +155,8 @@ pub(crate) fn recorded_folder_within(
 
 /// What is at each of `paths` against the identity a record holds for it, as
 /// [`recorded_folder_within`] says, by looks begun together that share one deadline, `limit`
-/// from now, with the real folder the path leads to when a folder answered. Blocking for
-/// `limit` at most in all.
+/// from now, with the real folder the path leads to when a folder answered, or would lead to
+/// through its parent when nothing is there. Blocking for `limit` at most in all.
 pub(crate) fn recorded_folders_within(
     paths: &[(PathBuf, Option<FolderIdentity>)],
     limit: std::time::Duration,
@@ -161,7 +170,8 @@ pub(crate) fn recorded_folders_within(
         .collect()
 }
 
-/// What a look's answer `found` says against `recorded`, with the real folder it found.
+/// What a look's answer `found` says against `recorded`, with the real folder it found, or the
+/// real path a missing one would have.
 fn against_record(
     found: crate::folder_wait::Late<IdentityAt>,
     recorded: Option<FolderIdentity>,
@@ -172,7 +182,9 @@ fn against_record(
             Some(_) | None => (RecordedFolder::Same, Some(real)),
         },
         crate::folder_wait::Late::Answered(IdentityAt::NotAFolder) => (RecordedFolder::Other, None),
-        crate::folder_wait::Late::Answered(IdentityAt::Missing) => (RecordedFolder::Missing, None),
+        crate::folder_wait::Late::Answered(IdentityAt::Missing(real)) => {
+            (RecordedFolder::Missing, real)
+        }
         crate::folder_wait::Late::Answered(IdentityAt::Unread)
         | crate::folder_wait::Late::Waiting
         | crate::folder_wait::Late::Never => (RecordedFolder::Unread, None),
