@@ -2115,6 +2115,51 @@ mod tests {
 
     use crate::test_support::router_no_auth;
 
+    /// The command line reads the folder dux did not look in, and why, from what the server
+    /// sends for it, on both routes that answer an uncommitted-files count.
+    #[test]
+    fn the_command_line_reads_an_unlooked_folder_from_both_answers() {
+        let unlooked = dux_core::delete_agent_prose::NotLooked {
+            folder: "~/worktrees/otter".to_string(),
+            why: dux_core::delete_agent_prose::Unlooked::RecordUnread,
+        };
+        let answer = Err(dux_core::delete_agent_prose::NotCounted::NotLooked(
+            unlooked.clone(),
+        ));
+        let (count, error, sent) = super::uncommitted_payload(answer.clone());
+        let files = serde_json::to_string(&super::UncommittedFilesResponse {
+            count,
+            error: error.clone(),
+            unlooked: sent.clone(),
+        })
+        .unwrap();
+        let offer = serde_json::to_string(&super::BranchOfferResponse {
+            current_name: "otter".to_string(),
+            current: None,
+            current_unpushed: None,
+            current_unpushed_error: None,
+            others: Vec::new(),
+            others_unpushed: None,
+            others_unpushed_error: None,
+            both_unpushed: None,
+            both_unpushed_error: None,
+            protected: Vec::new(),
+            uncommitted_files: count,
+            uncommitted_files_error: error,
+            uncommitted_files_unlooked: sent,
+        })
+        .unwrap();
+
+        assert_eq!(
+            dux_core::client::workspace::uncommitted_files_reply_for_tests(&files),
+            answer
+        );
+        assert_eq!(
+            dux_core::client::workspace::branch_offer_uncommitted_files_for_tests(&offer),
+            answer
+        );
+    }
+
     /// A request refused at a later field says what it had changed by then,
     /// in the answer the refusal is sent with, keeping the sentence's names as
     /// chips; one refused before any change keeps the refusal as it was.

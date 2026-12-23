@@ -3011,6 +3011,35 @@ fn uncommitted_answer(
     })
 }
 
+/// Test builds only: the uncommitted-files answer the command line reads from `body`, an answer
+/// of the server's `uncommitted-files` route.
+///
+/// # Panics
+///
+/// Panics when `body` is not such an answer.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn uncommitted_files_reply_for_tests(body: &str) -> crate::delete_agent_prose::UncommittedAnswer {
+    let reply: UncommittedReply = serde_json::from_str(body).expect("an uncommitted-files answer");
+    uncommitted_answer(reply.count, reply.error.as_ref(), reply.unlooked.as_ref())
+}
+
+/// Test builds only: the uncommitted-files answer the command line reads from `body`, an answer
+/// of the server's `branch-unpushed` route.
+///
+/// # Panics
+///
+/// Panics when `body` is not such an answer.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn branch_offer_uncommitted_files_for_tests(
+    body: &str,
+) -> crate::delete_agent_prose::UncommittedAnswer {
+    serde_json::from_str::<BranchOfferReply>(body)
+        .expect("a branch-unpushed answer")
+        .uncommitted_files()
+}
+
 /// How many files in `agent`'s worktree are not committed, without reading or recording any branch;
 /// a refused read comes back as the reason dux could not look, not as an error.
 fn read_uncommitted_files(
