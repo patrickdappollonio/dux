@@ -12,7 +12,7 @@ use crate::model::AgentSession;
 /// be, on disk; one such row per path.
 const LIVE_STATES: &str = "('creating', 'present', 'removing')";
 
-/// Where a worktree came from. It never changes once written.
+/// Where a worktree came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeOrigin {
     /// dux ran `git worktree add` for it.
@@ -219,8 +219,8 @@ pub enum WorktreeLook {
     Missing,
 }
 
-/// A worktree record whose state a start must settle by looking: a create or a
-/// removal that did not say how it ended.
+/// A worktree record whose create or removal did not say how it ended, which a
+/// start settles by looking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsettledWorktree {
     /// The record.
@@ -444,10 +444,8 @@ pub(super) fn follow_agent_name(conn: &Connection, agent_id: &str, name: &str) -
     Ok(())
 }
 
-/// Closes the live record of `agent_id` with a copy of what its delete drops: its
-/// branches, pull requests, tabs and their conversations, its providers, and whether
-/// a folder dux created for it is being removed (a pending removal is written first)
-/// or kept. Runs inside the delete's transaction, before its rows go.
+/// Closes the live record of `agent_id` with a copy of what its delete drops; callers run
+/// it in the delete's transaction after writing any pending folder removal, before the rows go.
 pub(super) fn close_agent_record(
     conn: &Connection,
     agent_id: &str,
@@ -546,10 +544,8 @@ pub(super) fn settle_created_folder(
     Ok(())
 }
 
-/// Brings the records in line with the agents and removals the database holds, on
-/// every open, in one transaction: it closes the record of an agent whose row went
-/// without it, and writes one for each agent, pending removal and left-over folder
-/// that has none. Writes nothing the second time.
+/// Closes the record of each agent whose row went without it, and records each agent,
+/// pending removal and left-over folder that has none; a second run writes nothing.
 pub(super) fn repair(conn: &Connection, open: RecordsOpen) -> Result<()> {
     let tx = immediate_tx(conn).context("failed to start mending the records")?;
     let vanished: Vec<String> = {
