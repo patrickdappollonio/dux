@@ -38,6 +38,7 @@ if (!existsSync(join(dist, "index.html"))) fail(`${dist} holds no build of the s
 
 // Read as the site's tests read it, so the layout resolves its imports as the site does.
 const vite = await createViteServer({
+  root,
   configFile: resolve(root, "vitest.config.ts"),
   logLevel: "error",
   appType: "custom",

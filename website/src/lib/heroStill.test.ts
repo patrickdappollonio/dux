@@ -61,14 +61,19 @@ describe("the hero's still on phones", () => {
     expect(await problemAfter(root)).toMatch(/Hero\.astro \(the windows' styles\)/);
   });
 
-  it("is not refused after an edit to a comment or the layout of the code and styles it is made from", async () => {
-    const root = copyOfSite();
-    edit(root, "src/lib/heroStage.ts", (text) => `// A note.\n${text.replace("const SCOPE = ", "/**\n * The grids' class.\n */\n\n    const SCOPE = ")}`);
-    edit(root, "src/lib/tour.ts", (text) => `${text}\n// A note at the end.\n`);
-    edit(root, "scripts/shoot-hero-still.mjs", (text) => text.replace("const WIDTH = 1100;", "/* wide enough */\n  const WIDTH = 1100;"));
-    edit(root, "src/figure/figure.css", (text) => `/* A note. */\n${text}`);
-    edit(root, "src/components/Hero.astro", (text) => text.replace("  .hero-stage {", "  /* A note. */\n  .hero-stage   {"));
-    expect(await problemAfter(root)).toBeNull();
+  it("is refused after an edit to a comment in any file it is made from, naming the file", async () => {
+    const edits: [string, (text: string) => string][] = [
+      ["src/lib/heroStage.ts", (text) => `// A note.\n${text}`],
+      ["src/lib/tour.ts", (text) => `${text}\n// A note at the end.\n`],
+      ["scripts/shoot-hero-still.mjs", (text) => text.replace("const WIDTH = 1100;", "/* wide enough */\n  const WIDTH = 1100;")],
+      ["src/figure/figure.css", (text) => `/* A note. */\n${text}`],
+      ["src/components/Hero.astro", (text) => text.replace("  .hero-stage {", "  .hero-stage {\n    /* A note. */")],
+    ];
+    for (const [file, change] of edits) {
+      const root = copyOfSite();
+      edit(root, file, change);
+      expect(await problemAfter(root), file).toMatch(/older than what it pictures: .*changed/);
+    }
   });
 
   it("is not refused after a timing that the resting picture does not show changes", async () => {
@@ -125,12 +130,6 @@ describe("the hero's still on phones", () => {
     const rule = /  \.hero-stage :global\(\[data-pane="palette"\]\) \{[^}]*\}/;
     edit(root, "src/components/Hero.astro", (text) => text.replace(rule, (found) => `  @media (min-width: 1024px) {\n${found}\n  }`));
     expect(await problemAfter(root)).toMatch(/Hero\.astro \(the windows' styles\)/);
-  });
-
-  it("is refused after text in the code that looks like a comment changes", async () => {
-    const root = copyOfSite();
-    edit(root, "scripts/shoot-hero-still.mjs", (text) => text.replace('"http://x"', '"http://y"'));
-    expect(await problemAfter(root)).toMatch(/shoot-hero-still\.mjs/);
   });
 
   it("is refused when the picture is not the one the record names", async () => {

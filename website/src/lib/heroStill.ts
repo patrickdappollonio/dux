@@ -32,28 +32,6 @@ export const PICTURE_SOURCES = [...PICTURE_FILES, LAYOUT, HERO];
 /** The script that takes the picture, from the site's root. */
 export const SHOOT_SCRIPT = "scripts/shoot-hero-still.mjs";
 
-/** A line that holds nothing but a comment, or the start, middle or end of one. */
-const COMMENT_LINE = /^(?:\/\/.*|(?:\/\*|\*(?!\/))(?:(?!\*\/).)*(?:\*\/)?|\*\/)$/;
-
-/** A script's lines, trimmed, without the blank ones and those that hold only a comment. */
-function codeText(source: string): string {
-  return source
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line && !COMMENT_LINE.test(line))
-    .join("\n");
-}
-
-/** A stylesheet without its comments, its spaces collapsed and none around braces and semicolons. */
-function cssText(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/\s*([{};])\s*/g, "$1")
-    .replace(/;}/g, "}")
-    .trim();
-}
-
 const WINDOW_SELECTOR = /hero-(fold|column|stage|pane|world|shot|web|phone)|data-pane/;
 const TRANSITION = /^transition(?:-[\w-]+)?:/;
 
@@ -66,7 +44,8 @@ export function windowStyles(heroSource: string): string {
   const rules: string[] = [];
   const context: string[] = [];
   let text = "";
-  for (const c of cssText(style)) {
+  // A comment is kept whole, as text of the rule it sits in, so it counts like any other text.
+  for (const c of style.replace(/\s+/g, " ").match(/\/\*[\s\S]*?\*\/|[\s\S]/g) ?? []) {
     if (c === "{") {
       context.push(text.trim());
       text = "";
@@ -74,6 +53,7 @@ export function windowStyles(heroSource: string): string {
       const selector = context.pop() ?? "";
       const body = text
         .split(";")
+        .map((declaration) => declaration.trim())
         .filter((declaration) => declaration && !TRANSITION.test(declaration))
         .join(";");
       const animation = context.some((at) => at.startsWith("@keyframes"));
@@ -106,21 +86,15 @@ async function restingWindows(root: string): Promise<string> {
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 
-function fileInput(root: string, file: string): string {
-  if (/\.(?:ts|mjs)$/.test(file)) return hash(codeText(readFileSync(resolve(root, file), "utf8")));
-  if (file.endsWith(".css")) return hash(cssText(readFileSync(resolve(root, file), "utf8")));
-  return hash(readFileSync(resolve(root, file)));
-}
-
 export type Inputs = Record<string, string>;
 
 /** The hash of each input of the picture, by name, as of the files under `root`. */
 export async function stillInputs(root: string): Promise<Inputs> {
   const inputs: Inputs = {};
-  for (const file of PICTURE_FILES) inputs[file] = fileInput(root, file);
+  for (const file of PICTURE_FILES) inputs[file] = hash(readFileSync(resolve(root, file)));
   inputs[`${LAYOUT} (the windows at rest)`] = hash(await restingWindows(root));
   inputs[`${HERO} (the windows' styles)`] = hash(windowStyles(readFileSync(resolve(root, HERO), "utf8")));
-  inputs[SHOOT_SCRIPT] = fileInput(root, SHOOT_SCRIPT);
+  inputs[SHOOT_SCRIPT] = hash(readFileSync(resolve(root, SHOOT_SCRIPT)));
   return inputs;
 }
 
