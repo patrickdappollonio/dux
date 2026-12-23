@@ -541,7 +541,7 @@ fn a_branch_the_worktree_manager_is_removing_does_not_stay() {
     drop(held);
     let outcome = running.join().unwrap();
     assert!(outcome.is_ok(), "{outcome:?}");
-    assert!(engine.project_delete_branches("p1").leaving.is_empty());
+    assert_eq!(engine.project_delete_branches("p1").leaving, Vec::new());
 }
 
 /// A removal in another repository deletes a branch that happens to be
