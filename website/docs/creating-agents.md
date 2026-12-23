@@ -181,9 +181,10 @@ exists on `origin`.
 1. Delete that agent with its worktree, and untick the box that also deletes the branch.
 2. For a worktree no agent holds any more, remove it from the project's worktree manager,
    again with that box unticked.
-3. For a worktree whose folder is gone, run `git worktree remove` with its path in the
-   project folder. It makes git forget the worktree and leaves the branch alone. (Git
-   still counts such a worktree as holding its branch until then.)
+3. For a worktree whose folder is gone, remove it from the project's worktree manager too.
+   That only unregisters it from git and leaves the branch alone. Deleting its agent does
+   not unregister it: dux leaves a worktree whose folder is not there as git has it. (Git
+   still counts such a worktree as holding its branch until it is unregistered.)
 
 The error dux shows names the way out that applies.
 
@@ -835,12 +836,23 @@ taken for one you made. The project's worktree manager still lists it as dux's a
 it.
 
 A record ends for good when its worktree does. If you delete dux's worktree by hand, or put
-a worktree of your own in its place, dux takes whatever is at that path afterwards for one
-it cannot tell who made, never for its own, however often it looks. Only recreating an
-agent's working copy, which dux does itself, brings the same worktree back as dux's.
+a worktree of your own in its place, dux takes whatever is at that path afterwards, inside
+its `worktrees/` directory, for one it cannot tell who made, never for its own, however
+often it looks. Recreating an agent's working copy brings the same worktree back as dux's
+only until dux has found it gone; after that, dux refuses to recreate it. While an agent
+runs, dux notices a worktree of yours put where the agent's was: the agent keeps the branch
+dux gave it, and its delete dialog offers none of your branches.
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
 only while it is still the one dux made; one you put in its place stays with its files and
 its branch, and dux says it kept it and why.
+
+When the worktree's folder is not there, say because the disk it is on is not mounted,
+deleting the agent or its project, and a factory reset, leave git's registration of that
+worktree as it is, whoever made it, and say so. dux still deletes the agent's branch when
+you ticked its box, but only one it shows it created for the agent that no worktree git
+lists has checked out. Unregister the worktree from the worktree manager once you are sure
+the folder is not coming back. An agent whose worktree was already deleted and pruned is
+deleted saying its worktree was already gone.
 
 dux knows the folder it made, not just its path. If you restore dux's `worktrees/` directory
 from a backup, or copy it somewhere else, dux can no longer tell which worktrees in it it
@@ -931,16 +943,21 @@ one never deletes its branch: its confirmation has no branch box, and
 
 A worktree reached through a link, one elsewhere in dux's `worktrees/` directory, or, while
 dux cannot read its own records of the worktrees it made, one that looks like yours or lies
-in its project's folder there, is one dux cannot tell who made too. So is one at a path where
-dux once made a worktree that is gone, and one whose folder does not answer when dux looks.
-dux starts no agent in it, and removes it only once its folder is gone, as the next
-paragraph says.
+in its project's folder there, is one dux cannot tell who made too. So is one inside dux's
+`worktrees/` directory at a path where dux once made a worktree that is gone, and one whose
+folder does not answer when dux looks. Outside that directory, a worktree you put where dux's
+was is yours once dux has seen that its folder is not the one dux made. dux starts no agent
+in a worktree it cannot tell who made. The worktree manager removes one in the project's
+folder in dux's directory, one where dux made a worktree once included, after the
+confirmation above and keeping its branch; any other only once its folder is gone, as the
+next paragraph says.
 
 Once the folder of a worktree dux cannot tell who made is gone, anywhere in dux's
 `worktrees/` directory, the worktree manager lists it saying so and offers to remove it.
-Removing any worktree whose folder is gone, dux's own included, only drops git's
-registration of it: the folder may be on a disk that is not mounted, so nothing on disk is
-touched, its confirmation has no branch box, and its branch stays.
+Removing any worktree whose folder is gone, dux's own included, only deletes git's own
+entry for it: the folder may be on a disk that is not mounted, so nothing in your folders is
+touched, its confirmation has no branch box, and its branch stays. dux looks once more right
+before it deletes the entry, and refuses if something is at the path again.
 
 Every surface lists each worktree dux cannot tell who made apart from dux's and yours, and
 says why dux cannot tell: the browser's manager and the terminal UI's picker under a heading

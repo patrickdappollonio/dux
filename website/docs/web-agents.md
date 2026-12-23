@@ -218,7 +218,7 @@ branch and its path on disk. It sorts them into groups:
   each saying why dux cannot tell. dux starts no agent in one; its `⋯` menu has **Copy path**
   and, while nothing is using it, **Delete worktree…** for one in dux's own folder for the
   project, or anywhere in dux's directory once its folder is gone. Deleting any worktree whose
-  folder is gone, dux's own included, only drops git's registration of it and keeps its
+  folder is gone, dux's own included, only deletes git's own entry for it and keeps its
   branch.
 - **Already has an agent**, **In use**, **Made by dux, not removed here**, **Being removed**
   and **Left over after a delete** follow, described below.
