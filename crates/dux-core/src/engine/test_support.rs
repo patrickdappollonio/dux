@@ -22,6 +22,17 @@ use crate::storage::SessionStore;
 pub(crate) fn test_engine() -> (Engine, ScratchDir) {
     let tmp = ScratchDir::new();
     let engine = test_engine_at(tmp.path());
+    // The process registry's writer thread and its prune outlive the test: what they were
+    // handed is written before the folder goes, and nothing after, so neither writes into the
+    // folder as it is removed.
+    let registry = engine.process_registry.clone();
+    tmp.stop_before_removal(move || {
+        if registry.stop_saving_for_tests(std::time::Duration::from_secs(10)) {
+            Ok(())
+        } else {
+            Err("the process registry was still saving when the test's folder went".to_string())
+        }
+    });
     (engine, tmp)
 }
 

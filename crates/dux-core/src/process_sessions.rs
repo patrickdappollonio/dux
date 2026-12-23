@@ -1914,6 +1914,44 @@ impl AgentProcessRegistry {
         true
     }
 
+    /// Test builds only: waits, at most `timeout`, for every recording in flight and every change
+    /// handed to the database so far to be written, and from then on writes nothing more, so no
+    /// write lands in a test's folder while it is removed. Answers whether all was written.
+    ///
+    /// # Panics
+    ///
+    /// Never: the writer's progress is only locked to read or advance it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn stop_saving_for_tests(&self, timeout: Duration) -> bool {
+        self.wait_for_all_recordings(timeout);
+        let (target, progress) = {
+            let mut inner = self.lock();
+            let queued = inner.queued;
+            match inner.writer.take() {
+                Some(writer) => (queued, Arc::clone(&writer.progress)),
+                None => return true,
+            }
+        };
+        let deadline = Instant::now() + timeout;
+        let mut done = progress
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *done < target {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            done = progress
+                .advanced
+                .wait_timeout(done, deadline - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
     /// Attach the session database: read back what an earlier run started in this
     /// boot, write every change from now on, and prune dead sessions off-thread.
     ///

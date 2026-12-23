@@ -390,6 +390,17 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         removal_coordination: RemovalCoordination::default(),
     };
     let app_live_status_keys = engine.live_status_keys.clone();
+    let scratch = dux_core::test_scratch::ScratchDir::from(tmp);
+    // A start this test runs gives the process registry a writer thread and a prune that outlive
+    // the test: what they were handed is written before the folder goes, and nothing after.
+    let registry = engine.process_registry.clone();
+    scratch.stop_before_removal(move || {
+        if registry.stop_saving_for_tests(std::time::Duration::from_secs(10)) {
+            Ok(())
+        } else {
+            Err("the process registry was still saving when the test's folder went".to_string())
+        }
+    });
     let mut app = App {
         engine,
         bindings,
@@ -576,7 +587,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         project_list_reload: crate::app::ProjectListReload::NotAsked,
         pending_branch_listing: None,
         agent_filter: None,
-        test_scratch_dirs: tmp.into(),
+        test_scratch_dirs: scratch.into(),
         panes: PaneFlags {
             left_collapsed: false,
             right_collapsed: false,
