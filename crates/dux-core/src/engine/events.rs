@@ -5408,9 +5408,9 @@ impl Engine {
             unsaved.into_iter().map(EventReaction::Status).collect();
         if moved.is_empty() {
             // A birth branch identified, or a record unread, has the plan read again.
-            let unread_changed = (identified || !self.unread_worktrees.is_empty())
-                && self.rebuild_plan_reporting_unread();
-            if verdict_changed || unread_changed {
+            let rebuilt_changed = (identified || !self.unread_worktrees.is_empty())
+                && self.rebuild_plan_reporting_verdicts();
+            if verdict_changed || rebuilt_changed {
                 reactions.push(EventReaction::RebuildLeftItems);
             }
         } else {
@@ -5431,11 +5431,12 @@ impl Engine {
     }
 
     /// Rebuild the branch-sync plan, which reads every agent's worktree record; answers
-    /// whether which records are unread changed.
-    fn rebuild_plan_reporting_unread(&mut self) -> bool {
+    /// whether which records are unread, or which worktrees were replaced, changed.
+    fn rebuild_plan_reporting_verdicts(&mut self) -> bool {
         let unread = self.unread_worktrees.clone();
+        let replaced = self.replaced_worktrees.clone();
         self.update_branch_sync_sessions();
-        self.unread_worktrees != unread
+        self.unread_worktrees != unread || self.replaced_worktrees != replaced
     }
 
     /// Record that a pass found another folder at agent `session_id`'s worktree while record

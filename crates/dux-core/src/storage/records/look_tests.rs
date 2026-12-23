@@ -2131,6 +2131,71 @@ fn the_refusal_for_an_unread_record_says_when_dux_reads_it_again() {
     );
 }
 
+/// An agent whose record could not be read, once a plan reads it, has its checkout's
+/// repository read again.
+#[test]
+fn an_agent_whose_record_reads_again_has_its_repository_read_again() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let record = record_id_at(&engine.session_store, &worktrees[0]);
+    let set_dev = |engine: &crate::engine::Engine, dev: Option<&str>| {
+        engine
+            .session_store
+            .conn
+            .execute(
+                "update worktree_records set dev = ?2 where id = ?1",
+                rusqlite::params![record, dev],
+            )
+            .unwrap();
+    };
+    set_dev(&engine, Some("not a number"));
+    engine.update_branch_sync_sessions();
+    while engine.worker_rx.try_recv().is_ok() {}
+
+    set_dev(&engine, None);
+    engine.update_branch_sync_sessions();
+
+    pump_until(&mut engine, |event| {
+        matches!(
+            event,
+            crate::worker::WorkerEvent::CheckoutRepositoryRead { session_id, .. }
+                if session_id == "s-agent"
+        )
+    });
+}
+
+/// A branch-sync pass that rebuilds the plan, while another agent's record stays unread, and
+/// learns from the records that an agent's worktree was replaced, has the agents list drawn
+/// again.
+#[test]
+fn a_rebuild_that_learns_a_replaced_worktree_redraws_the_agents_list() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["unread", "agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    engine
+        .session_store
+        .conn
+        .execute(
+            "update worktree_records set dev = 'not a number' where id = ?1",
+            rusqlite::params![record_id_at(&engine.session_store, &worktrees[0])],
+        )
+        .unwrap();
+    engine.update_branch_sync_sessions();
+    replaced_in_the_records(&engine.session_store, &worktrees[1]);
+
+    let reaction =
+        engine.process_worker_event(crate::worker::WorkerEvent::BranchSyncReady(Vec::new()));
+
+    assert!(engine.worktree_replaced("s-agent"));
+    let redraws = |reaction: &crate::engine::EventReaction| {
+        matches!(reaction, crate::engine::EventReaction::RebuildLeftItems)
+    };
+    let redrawn = match &reaction {
+        crate::engine::EventReaction::Multi(reactions) => reactions.iter().any(redraws),
+        reaction => redraws(reaction),
+    };
+    assert!(redrawn, "{reaction:?}");
+}
+
 /// The sentences of every status the engine has sent so far.
 fn statuses_sent(engine: &crate::engine::Engine) -> Vec<String> {
     let mut said = Vec::new();
