@@ -6827,20 +6827,28 @@ exec /bin/sleep 30"#;
             "-i".to_string(),
         ];
         // bash unavailable on this host; skip.
-        let Ok(client) = PtyClient::spawn("bash", &args, Path::new("."), 24, 80, 100) else {
+        let Ok(mut client) = PtyClient::spawn("bash", &args, Path::new("."), 24, 80, 100) else {
             return;
         };
 
-        // Make sure the shell is up and responsive before signaling it.
+        // bash loses a SIGHUP that arrives while it is still starting up and then
+        // waits at its prompt, so the signals go only to a shell that has run a
+        // command. The marker is split in the typed text because the terminal
+        // echoes typed input before bash reads it: only the command's own output
+        // spells it whole.
         client
-            .write_bytes(b"echo shell-ready\n")
+            .write_bytes(b"echo shell-''ready\n")
             .expect("write to the shell");
         wait_for_viewport(&client, "shell-ready");
 
         client.terminate();
 
+        // The exit is read from the child's status, not from the end of the
+        // terminal's output: a process another thread starts while this terminal
+        // opens can inherit the terminal and keep that output open after bash
+        // exits.
         let deadline = Instant::now() + std::time::Duration::from_secs(8);
-        while !client.is_exited() {
+        while client.try_wait().is_none() {
             assert!(
                 Instant::now() < deadline,
                 "terminate() did not end the interactive shell: it ignores \
