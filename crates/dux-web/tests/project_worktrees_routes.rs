@@ -143,9 +143,29 @@ async fn boot_with_agents(
     }
     std::fs::write(dirty.join("scratch.txt"), "unsaved work").expect("write the test file");
 
+    // A second project with nothing but its own checkout.
+    let solo = root.join("solo");
+    std::fs::create_dir_all(&solo).expect("create the test directory");
+    git(&solo, &["init", "-q", "-b", "main"]);
+    git(&solo, &["config", "user.email", "t@example.com"]);
+    git(&solo, &["config", "user.name", "Test"]);
+    git(&solo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
     let paths = paths_in(&root);
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "solo".to_string(),
+                path: solo.to_string_lossy().into_owned(),
+                name: Some("solo".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .expect("save the test project");
         store
             .upsert_project(&ProjectConfig {
                 id: "p1".to_string(),
@@ -407,6 +427,15 @@ async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_
 /// uncommitted files counted, never offers it for adoption, and the delete
 /// refuses it unless the request says the person was told, and then keeps its
 /// branch whatever the branch box said.
+/// A project with nothing but its own checkout has no worktree of the person's.
+#[tokio::test]
+async fn a_project_with_only_its_own_checkout_lists_no_worktree_of_the_persons() {
+    let f = boot().await;
+    let (status, body) = list(f.addr, "solo").await;
+    assert_eq!(status, 200, "got {body}");
+    assert_eq!(body["persons"], serde_json::json!([]), "got {body}");
+}
+
 #[tokio::test]
 async fn a_worktree_dux_cannot_tell_it_made_is_listed_as_such_and_removed_keeping_its_branch() {
     let f = boot().await;

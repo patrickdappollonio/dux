@@ -24,7 +24,7 @@ import {
   worktreeFilesNote,
 } from "@/lib/deleteAgent"
 import { formatRegularCount } from "@/lib/formatRegularCount"
-import { errorNotice } from "@/lib/jsonRequest"
+import { errorNotice, spoken } from "@/lib/jsonRequest"
 import { type DeleteWorktreesPlan, projectsApi } from "@/lib/projectsApi"
 import { sessionsApi } from "@/lib/sessionsApi"
 import {
@@ -64,13 +64,16 @@ function useDeletePlan(open: boolean, projectId: string | null, agents: string) 
       },
       (e: unknown) => {
         if (!live) return
-        const notice = errorNotice(
-          e,
-          "dux could not ask git which worktrees this delete removes.",
-        )
+        const reason = spoken(errorNotice(e, ""))
         setAnswer({
           for: key,
-          state: { kind: "failed", prose: typeof notice === "string" ? [notice] : notice },
+          state: {
+            kind: "failed",
+            prose: [
+              "dux could not ask git which worktrees this delete removes.",
+              ...(reason === null ? [] : [" ", ...(typeof reason === "string" ? [reason] : reason)]),
+            ],
+          },
         })
       },
     )

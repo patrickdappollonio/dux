@@ -169,7 +169,9 @@ describe("DeleteProjectDialog", () => {
     seed("p1", [project1], [sessionA])
     render(<DeleteProjectDialog />)
     const failed = await screen.findByTestId("delete-project-plan-failed")
-    expect(failed.textContent).toBe("Caution: dux's engine could not be reached. Try again.")
+    expect(failed.textContent).toBe(
+      "Caution: dux could not ask git which worktrees this delete removes. dux's engine could not be reached. Try again.",
+    )
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })),
     )
@@ -355,7 +357,7 @@ describe("DeleteProjectDialog", () => {
         (_, el) =>
           el?.tagName === "P" &&
           el.textContent ===
-            "This deletes duck-pond, its 3 agents, and the worktrees dux made for them on disk from dux. This is irreversible. The source checkout is kept.",
+            "This deletes duck-pond and its 3 agents from dux. This is irreversible. The source checkout is kept.",
       ),
     ).toBeTruthy()
     expect(screen.getByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()

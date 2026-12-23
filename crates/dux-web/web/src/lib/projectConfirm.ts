@@ -74,7 +74,7 @@ export function deleteProjectLeadProse(
 }
 
 /** The browser's description of the delete: what goes from dux, with the
- * count of worktrees left to the callout (`deleteProjectGoingProse`). With
+ * worktrees left to the callout (`deleteProjectGoingProse`) whenever any stays. With
  * `worktrees` null, git has not answered, so no worktree is claimed. */
 export function deleteProjectDescriptionProse(
   name: string | undefined,
@@ -85,11 +85,9 @@ export function deleteProjectDescriptionProse(
   const cascade =
     agentCount === 0
       ? ""
-      : worktrees === null || worktrees.removed.length === 0
+      : worktrees === null || worktrees.removed.length === 0 || keepsAny(worktrees)
         ? ` and its ${agents}`
-        : !keepsAny(worktrees)
-          ? `, its ${agents}, and ${agentCount === 1 ? "its worktree" : "their worktrees"} on disk`
-          : `, its ${agents}, and the worktrees dux made for them on disk`
+        : `, its ${agents}, and ${agentCount === 1 ? "its worktree" : "their worktrees"} on disk`
   return deletesProse(name, cascade)
 }
 

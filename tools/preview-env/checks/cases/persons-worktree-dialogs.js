@@ -167,8 +167,8 @@ async function deleteProject(H, dev, what, agentHash, going, takeOver) {
     "Delete project to say what stays and what is lost",
   )
   H.expect(
-    seen.text.includes(`its ${going + 2} agents, and the worktrees dux made for them on disk from dux`),
-    `on ${what} Delete project should say its ${going + 2} agents and the worktrees dux made go, without a count; it reads "${seen.text}"`,
+    seen.text.includes(`and its ${going + 2} agents from dux`),
+    `on ${what} Delete project should say it deletes the project and its ${going + 2} agents from dux, with worktrees left to the callout; it reads "${seen.text}"`,
   )
   const [kept] = one(seen, "caution")
   H.expect(
