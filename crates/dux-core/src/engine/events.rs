@@ -1686,7 +1686,8 @@ impl KeptReason {
 
     /// How this reason is worded: a worktree that was already gone, with every branch the
     /// removal was asked to delete gone, is a success said in whole sentences; one asked for
-    /// that stayed, for any reason, keeps it a warning that names it and says why.
+    /// that stayed, for any reason, keeps it a warning that names it and says why. A branch
+    /// that stays because its box was unticked or nobody asked is no reason to warn.
     pub fn said(&self) -> KeptSaid {
         match self {
             Self::FolderGone {
@@ -1695,7 +1696,7 @@ impl KeptReason {
                 ..
             } if !branches
                 .iter()
-                .any(crate::branch_history::BranchOutcome::still_there) =>
+                .any(crate::branch_history::BranchOutcome::stayed_though_asked) =>
             {
                 KeptSaid::AlreadyGone
             }

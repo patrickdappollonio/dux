@@ -1189,6 +1189,73 @@ fn an_agent_delete_whose_worktree_was_already_gone_and_whose_ticked_branch_staye
     assert!(crate::git::branch_exists(&repo, "moved").is_some());
 }
 
+/// An agent deleted with its worktree, whose worktree the person deleted and pruned and whose
+/// branch box the person left unticked, ends as a success that is not left on screen, and the
+/// branch stays.
+#[test]
+fn an_agent_delete_whose_worktree_was_already_gone_and_whose_branch_was_kept_is_a_success() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["kept"]);
+    deleted_and_pruned(&engine, &repo, &worktrees[0]);
+    let mut branches = ticking_the_current_branch(&engine, "s-kept");
+    let current = branches.current.as_mut().expect("the first box");
+    current.delete = false;
+    current.branches.clear();
+
+    let (_view, statuses) = followed(
+        &mut engine,
+        crate::wire::WireCommand::DeleteSession {
+            session_id: "s-kept".to_string(),
+            delete_worktree: true,
+            delete_branch: None,
+            branches: Some(branches),
+            delete_folder: None,
+        },
+        crate::operations::OperationKind::AgentDelete,
+    );
+
+    let last = statuses.last().expect("the delete's final");
+    assert!(last.message.contains("already gone"), "{statuses:?}");
+    assert_eq!(last.tone, "info", "{statuses:?}");
+    assert!(!last.sticky, "{statuses:?}");
+    assert!(crate::git::branch_exists(&repo, "kept").is_some());
+}
+
+/// A project deleted with its worktrees, one of which the person deleted and pruned and whose
+/// agent works on a branch dux did not create, ends as a success that is not left on screen:
+/// nobody asked for that branch to go, so its staying is no reason to warn.
+#[test]
+fn a_project_delete_whose_worktree_was_already_gone_and_whose_branch_nobody_asked_for_is_a_success()
+ {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["theirs"]);
+    let session = engine.sessions.first_mut().expect("the agent");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("a managed agent")
+        .branch_provenance = crate::model::BranchProvenance::AttachedExisting;
+    let session = session.clone();
+    engine.session_store.upsert_session(&session).unwrap();
+    deleted_and_pruned(&engine, &repo, &worktrees[0]);
+
+    let (_view, statuses) = followed(
+        &mut engine,
+        crate::wire::WireCommand::DeleteProject {
+            project_id: "p1".to_string(),
+        },
+        crate::operations::OperationKind::ProjectRemove,
+    );
+
+    let last = statuses
+        .iter()
+        .rev()
+        .find(|status| status.message.contains("Deleted project"))
+        .expect("the delete's final");
+    assert!(last.message.contains("already gone"), "{statuses:?}");
+    assert_eq!(last.tone, "info", "{statuses:?}");
+    assert!(!last.sticky, "{statuses:?}");
+    assert!(crate::git::branch_exists(&repo, "theirs").is_some());
+}
+
 /// A project deleted with its worktrees, one of which the person deleted and pruned, ends as a
 /// success that is not left on screen, and its record says that worktree was already gone and
 /// its branch deleted.

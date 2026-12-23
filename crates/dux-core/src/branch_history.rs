@@ -703,6 +703,24 @@ pub enum KeptBecause {
 }
 
 impl KeptBecause {
+    /// Whether a branch kept for this reason was one the person ticked or the plan was to
+    /// delete: a pinned branch dux would not take (protected, unrecorded) or a branch the
+    /// removal could not prove or read, as against one whose box was unticked, that nobody
+    /// asked about, or that is not dux's to delete unasked.
+    pub fn asked_to_delete(&self) -> bool {
+        match self {
+            Self::NotProven | Self::Unverifiable | Self::Protected | Self::Unrecorded => true,
+            Self::UserDeclined
+            | Self::NotTicked
+            | Self::NotDuxs { .. }
+            | Self::NobodyAsked
+            | Self::NotOffered
+            | Self::Replaced
+            | Self::Unconfirmed
+            | Self::NotChecked { .. } => false,
+        }
+    }
+
     /// Why the branch was kept, as a clause for a one-line report (the
     /// command line's `branch: x kept (…)`).
     pub fn reason(&self) -> String {
@@ -1071,6 +1089,16 @@ impl BranchOutcome {
         match self.fate {
             BranchFate::Deleted | BranchFate::AlreadyGone => false,
             BranchFate::Moved | BranchFate::Refused { .. } | BranchFate::Kept(_) => true,
+        }
+    }
+
+    /// Whether the branch is still there though the person ticked it for deletion or the plan
+    /// was to delete it: one kept because its box was unticked or nobody asked is not.
+    pub fn stayed_though_asked(&self) -> bool {
+        match &self.fate {
+            BranchFate::Deleted | BranchFate::AlreadyGone => false,
+            BranchFate::Moved | BranchFate::Refused { .. } => true,
+            BranchFate::Kept(because) => because.asked_to_delete(),
         }
     }
 }
