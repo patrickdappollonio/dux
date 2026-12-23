@@ -4141,14 +4141,18 @@ impl Engine {
                 ". Open the agent's startup command logs to view the latest run."
             ])
         })
-        .on_failure(move |err: &StatusText| {
+        .on_failure(move |failed: &crate::startup::StartupRunFailed| {
+            // A run that kept no log says it all in its own sentence.
+            if !failed.log_kept {
+                return crate::engine::Final::error(failed.said.clone());
+            }
             // STICKY: provisioning stopped part-way, so the worktree is in an unknown state and
             // the message sends the user to the logs.
             crate::engine::Final::error(crate::status_text![
                 "Startup command failed for project ",
                 q(failure_name),
                 ": ",
-                err.clone(),
+                failed.said.clone(),
                 ". Open the startup command logs for details."
             ])
             .sticky()
@@ -4167,7 +4171,7 @@ impl Engine {
                 hold,
             } = claim;
             let _hold = hold;
-            crate::startup::run_claimed_startup_command(&paths, run, run_claim).status
+            crate::startup::run_claimed_startup_command(&paths, run, run_claim).ended()
         });
         // `spawn_status_op` returns the pending busy as a status; surface it so the originating
         // client shows the spinner, which the same-key final replaces when the run ends.

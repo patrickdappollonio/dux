@@ -3675,14 +3675,14 @@ fn create_launch_env(
     repo_path: &Path,
     config: &Config,
 ) -> anyhow::Result<LaunchEnv> {
-    let with_project = crate::config::resolve_agent_env(&config.env, &project.env)?;
     if session.workspace.persons_worktree().is_none() {
+        let with_project = crate::config::resolve_agent_env(&config.env, &project.env)?;
         return Ok((with_project, None));
     }
     let global = crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new())?;
     let gate = crate::worker::ProjectEnvGate {
         check: crate::engine::FolderCheck::new(session, Some(repo_path.to_path_buf())),
-        env: with_project,
+        env: crate::engine::project_env_or_refusal(&config.env, project, session),
         project: project.name.clone(),
     };
     Ok((global, Some(Box::new(gate))))
@@ -4147,16 +4147,19 @@ fn run_create_startup_command(
         ],
     });
     let result = run_startup_command(paths, run, registry);
+    let log = if result.log_kept {
+        format!(" (log: {})", result.log_path.display())
+    } else {
+        String::new()
+    };
     match &result.status {
         Ok(()) => logger::info(&format!(
-            "startup command succeeded for {} (log: {})",
-            result.session_id,
-            result.log_path.display()
+            "startup command succeeded for {}{log}",
+            result.session_id
         )),
         Err(err) => logger::error(&format!(
-            "startup command failed for {}: {err} (log: {})",
-            result.session_id,
-            result.log_path.display()
+            "startup command failed for {}: {err}{log}",
+            result.session_id
         )),
     }
     result
@@ -4377,11 +4380,13 @@ fn folder_to_start_in(
 ) -> Result<(), crate::status_text::StatusText> {
     let session = &request.session;
     let comes_back = request.kind.comes_back();
-    match crate::folder_wait::place_now(Path::new(session.directory())) {
-        Some(place) if place.is_gone() && comes_back => {
+    match crate::folder_wait::place_now_and_when(Path::new(session.directory())) {
+        Some((place, looked)) if place.is_gone() && comes_back => {
             let _ = worker_tx.send(WorkerEvent::FolderRepoStatusReady {
                 session_id: session.id.clone(),
                 status: git::FolderRepoStatus::Missing,
+                looked,
+                probe: None,
             });
             Err(crate::engine::reconnect_directory_missing_message(session))
         }
@@ -4422,35 +4427,43 @@ fn withhold_cli_variables(request: &mut AgentLaunchRequest) {
 }
 
 /// The variables a launch runs with, once [`open_project_env_gate`] has
-/// decided whether its project's are among them.
+/// decided whether its project's are among them, and why they are not when
+/// they were held back.
+///
+/// # Errors
+///
+/// The refusal naming the project's variable that cannot be resolved, once git
+/// has confirmed the folder.
 fn gated_launch_variables(
     request: &mut AgentLaunchRequest,
-    worker_tx: &Sender<WorkerEvent>,
-) -> Vec<(String, String)> {
-    open_project_env_gate(request, worker_tx);
-    launch_variables(&request.env, &request.plan.env)
+) -> Result<crate::engine::HeldBackEnv, crate::status_text::StatusText> {
+    let held_back = open_project_env_gate(request)?;
+    Ok((launch_variables(&request.env, &request.plan.env), held_back))
 }
 
 /// Give the launch the project's variables once git confirms, here in the
 /// launch's own work, that the agent's folder is the project's worktree;
-/// otherwise it keeps the global variables alone and the person is told why.
-fn open_project_env_gate(request: &mut AgentLaunchRequest, worker_tx: &Sender<WorkerEvent>) {
+/// otherwise it keeps the global variables alone, and this answers why.
+///
+/// # Errors
+///
+/// The refusal naming the project's variable that cannot be resolved, once git
+/// has confirmed the folder: the agent never starts without them.
+fn open_project_env_gate(
+    request: &mut AgentLaunchRequest,
+) -> Result<Option<crate::prose::Prose>, crate::status_text::StatusText> {
     let Some(gate) = request.project_env.take() else {
-        return;
+        return Ok(None);
     };
-    let doing = format!("add the variables of project \"{}\"", gate.project);
-    match gate.check.confirm(&doing) {
-        Ok(()) => request.env = gate.env,
-        Err(refused) => {
-            let said = crate::prose::Prose::new()
-                .text("Agent ")
-                .quoted(request.session.display_label())
-                .text(" started with the global environment variables only. ")
-                .then(refused.into_prose());
-            let _ = worker_tx.send(WorkerEvent::PollerStatus(
-                crate::engine::StatusUpdate::warning(said),
-            ));
+    match gate
+        .check
+        .confirm(crate::engine::adding_project_variables(&gate.project))
+    {
+        Ok(()) => {
+            request.env = gate.env?;
+            Ok(None)
         }
+        Err(refused) => Ok(Some(refused.into_prose())),
     }
 }
 
@@ -4462,7 +4475,6 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let mut launch_env = gated_launch_variables(&mut request, worker_tx);
     withhold_cli_variables(&mut request);
 
     // Every failure ends the same way: take back what the create made, then
@@ -4472,6 +4484,14 @@ fn run_agent_launch_job_with(
         let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
             AgentLaunchFailedData { request, message },
         )));
+    };
+
+    let (mut launch_env, held_back) = match gated_launch_variables(&mut request) {
+        Ok(gated) => gated,
+        Err(message) => {
+            fail(request, message);
+            return;
+        }
     };
 
     if let Err(message) = check_provider_available(&request.provider_config) {
@@ -4533,16 +4553,7 @@ fn run_agent_launch_job_with(
         },
     ) {
         Ok(client) => {
-            let held = client.held_back_variables();
-            if !held.is_empty() {
-                logger::info(&format!(
-                    "tab {} of {} started without {} inherited variables, by name: {}",
-                    request.tab_id,
-                    request.session.id,
-                    held.len(),
-                    held.join(", ")
-                ));
-            }
+            log_held_back_variables(&request, &client);
             client
         }
         Err(err) => {
@@ -4571,8 +4582,24 @@ fn run_agent_launch_job_with(
             request,
             client,
             spawn_ticket: Some(spawn_ticket),
+            held_back,
         },
     )));
+}
+
+/// Write to dux.log, by name, the inherited variables `client`, the launch of
+/// `request`, started without.
+fn log_held_back_variables(request: &AgentLaunchRequest, client: &crate::pty::PtyClient) {
+    let held = client.held_back_variables();
+    if !held.is_empty() {
+        logger::info(&format!(
+            "tab {} of {} started without {} inherited variables, by name: {}",
+            request.tab_id,
+            request.session.id,
+            held.len(),
+            held.join(", ")
+        ));
+    }
 }
 
 /// The status for a pull before a create that dux's own guard refused, worded for what
@@ -4648,6 +4675,64 @@ mod tests {
 
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
+
+    /// dux.log's line for a create's startup run names a log only when the
+    /// run kept one: here git refuses the folder, so nothing ran and no log
+    /// was written.
+    #[test]
+    fn a_create_startup_run_that_kept_no_log_names_none_in_dux_log() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("not-a-worktree");
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths = DuxPaths {
+            root: root.path().join("dux"),
+            config_path: root.path().join("dux/config.toml"),
+            sessions_db_path: root.path().join("dux/sessions.sqlite3"),
+            worktrees_root: root.path().join("dux/worktrees"),
+            lock_path: root.path().join("dux/dux.lock"),
+            socket_path: root.path().join("dux/dux.sock"),
+        };
+        let mut session = crate::engine::test_support::sample_session("s1", "p1", "feature");
+        if let crate::model::AgentWorkspace::Managed(copy) = &mut session.workspace {
+            copy.worktree_path = folder.to_string_lossy().into_owned();
+        }
+        let run = StartupCommandRun {
+            project: crate::engine::test_support::sample_project(
+                "p1",
+                root.path().to_string_lossy().as_ref(),
+            ),
+            worktree: session
+                .workspace
+                .project_worktree()
+                .expect("a managed agent")
+                .into(),
+            session,
+            command: "true".to_string(),
+            terminal: crate::config::StartupCommandTerminalConfig {
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string()],
+            },
+            env: Vec::new(),
+        };
+        let (tx, _rx) = mpsc::channel();
+
+        let (result, logged) = crate::logger::capture_for_test(|| {
+            run_create_startup_command(
+                &paths,
+                run,
+                &crate::process_sessions::AgentProcessRegistry::default(),
+                &tx,
+                "create-1",
+            )
+        });
+
+        assert!(!result.log_kept, "{:?}", result.status);
+        let line = logged
+            .iter()
+            .find(|line| line.contains("startup command"))
+            .unwrap_or_else(|| panic!("{logged:?}"));
+        assert!(!line.contains("log:"), "{line}");
+    }
 
     #[test]
     fn the_launch_sees_duxs_report_secret_over_one_the_person_set() {

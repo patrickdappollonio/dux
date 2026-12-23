@@ -1295,12 +1295,13 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
     // `.git` switches the pane on this refresh rather than waiting for the next poll.
     if !access.supports_branch_git() {
         let dir = worktree.clone();
+        let looked = std::time::Instant::now();
         if let Ok(observed) =
             tokio::task::spawn_blocking(move || dux_core::git::folder_repo_status(&dir)).await
         {
             let _ = state
                 .engine
-                .record_folder_repo_status(session_id.clone(), observed)
+                .record_folder_repo_status(session_id.clone(), observed, looked)
                 .await;
         }
     }
@@ -2391,6 +2392,29 @@ mod tests {
             !out.status.success(),
             "a commit landed in the checkout around it"
         );
+    }
+
+    /// The changes listing of a working copy that became a folder inside
+    /// another checkout is refused as the other reads are: 422 with the
+    /// folder's sentence, never git's listing of the checkout around it.
+    #[tokio::test]
+    async fn the_changes_listing_refuses_a_working_copy_that_became_a_folder_inside_another_checkout()
+     {
+        let (tmp, app, _state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
+        run_git(tmp.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(tmp.path().join("loose.txt"), "loose\n").unwrap();
+
+        let resp = app
+            .clone()
+            .oneshot(get_req("/api/v1/sessions/s1/changes"))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let text = body_text(resp).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("no longer a git worktree"), "{text}");
     }
 
     /// A stage from the browser waits its turn behind a change to the same

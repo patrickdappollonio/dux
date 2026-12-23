@@ -4317,7 +4317,7 @@ impl App {
         &self,
         branch: &str,
         project_name: &str,
-    ) -> dux_core::engine::StatusOp<(), dux_core::status_text::StatusText> {
+    ) -> dux_core::engine::StatusOp<(), crate::startup::StartupRunFailed> {
         // Resolve the palette key here and bake it into the op's outcomes; the
         // status rides a separate event from the worker.
         let palette_key = self.bindings.label_for(Action::OpenPalette);
@@ -4337,12 +4337,16 @@ impl App {
                 )
             ])
         })
-        .on_failure(move |err: &dux_core::status_text::StatusText| {
+        .on_failure(move |failed: &crate::startup::StartupRunFailed| {
+            // A run that kept no log says it all in its own sentence.
+            if !failed.log_kept {
+                return dux_core::engine::Final::error(failed.said.clone());
+            }
             dux_core::engine::Final::error(dux_core::status_text![
                 "Startup command failed for project ",
                 q(&failure_name),
                 ": ",
-                err,
+                &failed.said,
                 ". Run read-startup-command-logs for details."
             ])
         })
@@ -4426,7 +4430,7 @@ impl App {
                     },
                     run_claim,
                 );
-                let resolved = op.resolve(&result.status);
+                let resolved = op.resolve(&result.ended());
                 let _ = tx.send(WorkerEvent::StatusOpCompleted { resolved });
             },
             move |reason| {
@@ -7344,6 +7348,7 @@ mod tests {
             start_folders: dux_core::engine::StartFolders::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
+            folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
@@ -7869,6 +7874,7 @@ mod tests {
             start_folders: dux_core::engine::StartFolders::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
+            folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
@@ -9062,6 +9068,21 @@ mod tests {
             app.status.message()
         );
         assert!(!app.engine.process_registry.startup_running("session-1"));
+    }
+
+    /// A rerun git refuses, because the agent's working copy is no git
+    /// worktree of its own, says why and sends nobody to a log no run wrote.
+    #[test]
+    fn a_refused_startup_rerun_points_at_no_log() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        app.engine.projects[0].startup_command = Some("true".to_string());
+
+        app.rerun_startup_command_on_agent();
+
+        let said = crate::app::test_support::wait_for_status(&mut app, "no longer a git worktree");
+        assert!(!said.contains("logs"), "{said}");
     }
 
     /// The way out of a working copy the agent deleted from under itself. It is
@@ -20760,7 +20781,10 @@ mod tests {
             ("completed", Ok(())),
             (
                 "failed",
-                Err(dux_core::status_text::StatusText::plain("it exited 1")),
+                Err(crate::startup::StartupRunFailed {
+                    said: dux_core::status_text::StatusText::plain("it exited 1"),
+                    log_kept: true,
+                }),
             ),
         ] {
             let op = app.startup_rerun_op("fix-it", &project.name);
@@ -20777,6 +20801,33 @@ mod tests {
                 "the rerun's ending when it {what}"
             );
         }
+    }
+
+    /// A rerun that kept no log ends on its own sentence and sends nobody to
+    /// the logs.
+    #[test]
+    fn a_startup_rerun_that_kept_no_log_points_at_none() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op = app.startup_rerun_op("fix-it", &project.name);
+        let pending = app.engine.begin_status_op(&op);
+        app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+
+        app.apply_reaction(
+            op.resolve(&Err(crate::startup::StartupRunFailed {
+                said: dux_core::status_text::StatusText::plain(
+                    "it exited 1, and its log was not kept",
+                ),
+                log_kept: false,
+            }))
+            .into_reaction(),
+        );
+
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the rerun's ending is on the line");
+        assert_eq!(shown.message(), "it exited 1, and its log was not kept");
     }
 
     fn clipboard_fail(_: &str) -> anyhow::Result<()> {

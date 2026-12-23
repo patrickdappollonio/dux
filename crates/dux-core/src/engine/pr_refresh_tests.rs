@@ -793,7 +793,11 @@ fn a_gone_working_copy_keeps_its_attached_pull_requests_refreshing_and_reads_no_
         .apply_pr_attach("s1", HOST, "acme/repo", 78, "Mine", "OPEN", "")
         .expect("attach");
     for id in ["s1", "s2"] {
-        let _ = engine.record_managed_worktree_status(id, crate::git::FolderRepoStatus::Missing);
+        let _ = engine.record_managed_worktree_status(
+            id,
+            crate::git::FolderRepoStatus::Missing,
+            std::time::Instant::now(),
+        );
     }
     engine.update_pr_sync_sessions();
 

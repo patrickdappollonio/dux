@@ -537,6 +537,7 @@ mod tests {
                     request,
                     client: spawn_sleeper(),
                     spawn_ticket: None,
+                    held_back: None,
                 },
             )))
             .expect("send the launch");

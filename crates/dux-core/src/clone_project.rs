@@ -757,6 +757,12 @@ impl ClonedFor {
             ". Open the startup command logs for details."
         ]
     }
+
+    /// The agent exists but its startup command failed and kept no log, after
+    /// what the clone did; `error` is the whole sentence.
+    pub(crate) fn startup_failed_unlogged(&self, error: &StatusText) -> StatusText {
+        crate::status_text![self.done_so_far(), ". ", error.clone()]
+    }
 }
 
 /// A clone ready to be added as a project, as the follow-up receives it.

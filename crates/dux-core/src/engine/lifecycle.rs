@@ -7290,7 +7290,7 @@ mod tests {
             };
             if matches!(
                 event,
-                crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+                crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
             ) {
                 seen += 1;
             }
@@ -7447,6 +7447,7 @@ mod tests {
 
         engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),

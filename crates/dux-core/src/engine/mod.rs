@@ -15,6 +15,7 @@ mod conversations;
 pub mod destructive_guard;
 mod events;
 mod folder_check;
+mod folder_looks;
 mod folder_removal;
 mod followup;
 mod in_flight;
@@ -142,7 +143,9 @@ pub(crate) use events::{
 };
 #[cfg(test)]
 pub(crate) use events::{remove_after_last_look, wait_then_last_look};
+pub(crate) use folder_check::adding_project_variables;
 pub use folder_check::{FolderCheck, FolderRefused};
+pub use folder_looks::{FolderLooks, ProbeToken};
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};
 pub use in_flight::{
@@ -559,6 +562,7 @@ fn read_plain_folder_event_with(
         max_bytes,
         read,
     } = target;
+    let looked = Instant::now();
     let status = repo_status(&path);
     if status != crate::git::FolderRepoStatus::NoRepo {
         if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
@@ -577,7 +581,12 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+        return WorkerEvent::FolderRepoStatusReady {
+            session_id,
+            status,
+            looked,
+            probe: None,
+        };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -1070,6 +1079,8 @@ pub struct Engine {
     /// The live repository verdict for each standalone agent's folder, by session id; absent
     /// means "not probed yet". Read it through [`Engine::folder_repo_status`], never directly.
     pub folder_repo_statuses: HashMap<String, crate::git::FolderRepoStatus>,
+    /// When the looks behind those verdicts began, and the probe under way.
+    pub folder_looks: FolderLooks,
     /// Agents whose worktree branch sync last found with no branch checked out (a
     /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
@@ -1270,8 +1281,10 @@ pub enum CreateLaunchOutcome {
     StartupFailed {
         /// The agent's name.
         branch_name: String,
-        /// Why the startup command failed.
+        /// Why the startup command failed: a whole sentence when no log was kept.
         error: StatusText,
+        /// Whether the run's log is there to open.
+        log_kept: bool,
         /// What the create's notes said, when it had any.
         notes: Option<StatusText>,
     },
@@ -4002,12 +4015,15 @@ fn report_missing_directory(
     session_id: &str,
     directory: &Path,
 ) {
+    let looked = Instant::now();
     if crate::git::directory_presence(directory) != crate::git::DirectoryPresence::Missing {
         return;
     }
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
+        looked,
+        probe: None,
     });
 }
 
@@ -4544,8 +4560,14 @@ impl Engine {
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
+        looked: Instant,
     ) -> bool {
         if self.session_by_id(session_id).is_none() {
+            return false;
+        }
+        // A look that began before the one behind the verdict held says
+        // nothing newer about the folder.
+        if !self.folder_looks.hold(session_id, looked) {
             return false;
         }
         // Compared against the effective previous verdict, not the raw map entry:
@@ -4591,13 +4613,15 @@ impl Engine {
     }
 
     /// Apply a live repository verdict a surface read with [`crate::git::folder_repo_status`]
-    /// for a standalone folder or a worktree the person made, returning whether its effective
-    /// status changed. That read cannot tell whose repository a worktree's top level is, so
-    /// for a worktree the person made it starts the engine's own probe instead.
+    /// in a look that began at `looked`, for a standalone folder or a worktree the person
+    /// made, returning whether its effective status changed. That read cannot tell whose
+    /// repository a worktree's top level is, so for a worktree the person made it starts the
+    /// engine's own probe instead.
     pub fn record_folder_repo_status(
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
+        looked: Instant,
     ) -> bool {
         let Some(session) = self.session_by_id(session_id) else {
             return false;
@@ -4612,15 +4636,16 @@ impl Engine {
                 }
             }
         }
-        self.apply_folder_repo_status(session_id, status)
+        self.apply_folder_repo_status(session_id, status, looked)
     }
 
-    /// Apply a disk-existence verdict for a managed agent, returning whether its
-    /// effective status changed.
+    /// Apply a disk-existence verdict for a managed agent from a look that began at
+    /// `looked`, returning whether its effective status changed.
     pub fn record_managed_worktree_status(
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
+        looked: Instant,
     ) -> bool {
         if self
             .session_by_id(session_id)
@@ -4628,7 +4653,7 @@ impl Engine {
         {
             return false;
         }
-        self.apply_folder_repo_status(session_id, status)
+        self.apply_folder_repo_status(session_id, status, looked)
     }
 
     /// Ask, off the engine thread, what is at the directory an agent lives in, and post the
@@ -4644,9 +4669,12 @@ impl Engine {
         let session_id = session_id.to_string();
         let key = InFlightKey::FolderRepoProbe(session_id.clone());
         if self.is_in_flight(&key) {
+            // The probe under way began before this ask, so another follows it.
+            self.folder_looks.ask_again(&session_id);
             return;
         }
         self.mark_in_flight(key);
+        let token = self.folder_looks.begin_probe(&session_id);
         let label = format!("folder-repo-probe:{session_id}");
         let probed_session = session_id.clone();
         let started = self.spawn_loop_worker(
@@ -4675,24 +4703,31 @@ impl Engine {
                     written: written.clone(),
                     lead,
                 });
+                if let (crate::model::WorkspaceProbe::ProjectRepository, Some(project)) =
+                    (probe, &project)
+                {
+                    // Looked at first, so the engine can say when it is the
+                    // project's own folder that is gone.
+                    let _ = crate::folder_wait::look(project).wait();
+                }
+                // The finding is git's, so it is as new as git's look, however
+                // long the waits above took.
+                let looked = Instant::now();
                 let status = match probe {
                     crate::model::WorkspaceProbe::Presence => {
                         crate::git::managed_worktree_status(&folder)
                     }
                     crate::model::WorkspaceProbe::Folder => crate::git::folder_repo_status(&folder),
                     crate::model::WorkspaceProbe::ProjectRepository => match &project {
-                        Some(project) => {
-                            // Looked at first, so the engine can say when it is
-                            // the project's own folder that is gone.
-                            let _ = crate::folder_wait::look(project).wait();
-                            crate::git::external_worktree_status(&folder, project)
-                        }
+                        Some(project) => crate::git::external_worktree_status(&folder, project),
                         None => crate::git::FolderRepoStatus::Indeterminate,
                     },
                 };
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
+                    looked,
+                    probe: Some(token),
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -7108,10 +7143,6 @@ impl Engine {
                 (self.session_env(session), None)
             }
             crate::model::WorkspaceProbe::ProjectRepository => {
-                let resolve = |project_env| {
-                    crate::config::resolve_agent_env(&self.config.env, project_env)
-                        .unwrap_or_default()
-                };
                 let gate = session
                     .workspace
                     .project_worktree()
@@ -7123,11 +7154,16 @@ impl Engine {
                     .map(|project| {
                         Box::new(crate::worker::ProjectEnvGate {
                             check: self.folder_check(session),
-                            env: resolve(&project.env),
+                            env: project_env_or_refusal(&self.config.env, project, session),
                             project: project.name.clone(),
                         })
                     });
-                (resolve(&std::collections::BTreeMap::new()), gate)
+                let global = crate::config::resolve_agent_env(
+                    &self.config.env,
+                    &std::collections::BTreeMap::new(),
+                )
+                .unwrap_or_default();
+                (global, gate)
             }
         }
     }
@@ -7136,15 +7172,21 @@ impl Engine {
     /// ones for an agent in a project worktree whose project is known and that
     /// [`Self::project_env_reaches`], the global ones alone otherwise.
     pub(crate) fn session_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
-        let project = session
-            .workspace
-            .project_worktree()
-            .filter(|_| self.project_env_reaches(session))
-            .and_then(|worktree| {
-                self.projects
-                    .iter()
-                    .find(|project| project.id == worktree.project_id)
-            });
+        if self.project_env_reaches(session) {
+            self.project_env_overlay(session)
+        } else {
+            EnvOverlay::GlobalOnly
+        }
+    }
+
+    /// The variables of `session`'s project overlaid on the global ones, whatever dux
+    /// last found at its folder; the global ones alone when it has no known project.
+    pub(crate) fn project_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
+        let project = session.workspace.project_worktree().and_then(|worktree| {
+            self.projects
+                .iter()
+                .find(|project| project.id == worktree.project_id)
+        });
         match project {
             Some(project) => EnvOverlay::Project {
                 name: &project.name,
@@ -7157,9 +7199,17 @@ impl Engine {
     /// The refusal a launch of `session` gets when its environment cannot be
     /// resolved, or `None` when it can.
     pub(crate) fn launch_env_refusal(&self, session: &AgentSession) -> Option<StatusText> {
+        // An agent in the person's worktree starts with the global variables,
+        // and its project's are resolved only once git confirms its folder.
+        let overlay = match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => {
+                self.session_env_overlay(session)
+            }
+            crate::model::WorkspaceProbe::ProjectRepository => EnvOverlay::GlobalOnly,
+        };
         resolve_env_or_refuse(
             &self.config.env,
-            self.session_env_overlay(session),
+            overlay,
             status_text!["start agent ", q(session.display_label())],
         )
         .err()
@@ -8666,6 +8716,29 @@ fn env_variable_fault(name: &str, value: &str) -> Option<&'static str> {
     }
 }
 
+/// The environment a start in the person's worktree runs with, and why its
+/// project's variables were held back when they were.
+pub(crate) type HeldBackEnv = (Vec<(String, String)>, Option<crate::prose::Prose>);
+
+/// The global variables with `project`'s overlaid, which a launch of `session`
+/// in the person's worktree gets once git confirms its folder, or the refusal
+/// of that start naming the variable that cannot be resolved.
+pub(crate) fn project_env_or_refusal(
+    global_env: &std::collections::BTreeMap<String, String>,
+    project: &crate::model::Project,
+    session: &AgentSession,
+) -> Result<Vec<(String, String)>, StatusText> {
+    resolve_env_or_refuse(
+        global_env,
+        EnvOverlay::Project {
+            name: &project.name,
+            env: &project.env,
+        },
+        status_text!["start agent ", q(session.display_label())],
+    )
+    .map_err(|refusal| StatusText::from_error(&refusal))
+}
+
 /// The environment a process dux starts runs with, or a refusal rather than a start with no
 /// variables: a sentence saying what dux did not `act`, which variable failed, why, and where to fix it.
 ///
@@ -9462,8 +9535,16 @@ mod tests {
         );
 
         // Probed as NoRepo: dux-created folder gets PlainFolder; user-chosen stays NoRepository.
-        assert!(engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
-        assert!(!engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
+        assert!(engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now()
+        ));
+        assert!(!engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now()
+        ));
         let access = engine.session_git_access("made").unwrap();
         assert!(
             matches!(access, SessionGitAccess::PlainFolder { .. }),
@@ -9484,9 +9565,11 @@ mod tests {
         assert!(!chosen_access.lists_plain_folder());
 
         // Once git init runs, WorkingRepo upgrades PlainFolder to ChangesOnly.
-        assert!(
-            engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::WorkingRepo)
-        );
+        assert!(engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::WorkingRepo,
+            std::time::Instant::now()
+        ));
         let git_access = engine.session_git_access("made").unwrap();
         assert!(matches!(git_access, SessionGitAccess::ChangesOnly { .. }));
         assert!(!git_access.lists_plain_folder());
@@ -9522,7 +9605,11 @@ mod tests {
             origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
         });
         engine.sessions.push(session);
-        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
         assert_eq!(
             engine.set_watched_session(Some("made")).as_deref(),
             Some(created.path.as_path())
@@ -9603,7 +9690,11 @@ mod tests {
             origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
         });
         engine.sessions.push(session);
-        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
         assert_eq!(
             engine.set_watched_session(Some("made")).as_deref(),
             Some(created.path.as_path())
@@ -9689,7 +9780,11 @@ mod tests {
             origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
         });
         engine.sessions.push(session);
-        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
         assert_eq!(
             engine.set_watched_session(Some("made")).as_deref(),
             Some(created.path.as_path())
@@ -9746,7 +9841,11 @@ mod tests {
         engine.branch_sync_sessions.lock().expect("lock").clear();
         engine.pr_sync_sessions.lock().expect("lock").clear();
 
-        assert!(engine.record_folder_repo_status("sa1", crate::git::FolderRepoStatus::WorkingRepo));
+        assert!(engine.record_folder_repo_status(
+            "sa1",
+            crate::git::FolderRepoStatus::WorkingRepo,
+            std::time::Instant::now()
+        ));
         assert_eq!(
             engine.branch_sync_sessions.lock().expect("lock").len(),
             1,
@@ -9759,7 +9858,11 @@ mod tests {
         );
 
         // Moving the managed session to Missing through the same shared recorder withdraws it.
-        assert!(engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing));
+        assert!(engine.record_managed_worktree_status(
+            "s1",
+            crate::git::FolderRepoStatus::Missing,
+            std::time::Instant::now()
+        ));
         assert!(
             engine.branch_sync_sessions.lock().expect("lock").is_empty(),
             "missing managed worktree must leave branch sync"
@@ -9773,6 +9876,8 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            looked: std::time::Instant::now(),
+            probe: None,
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);
@@ -10140,31 +10245,50 @@ mod tests {
             )]
         );
 
-        assert!(
-            !engine.record_managed_worktree_status("sa1", crate::git::FolderRepoStatus::Missing)
-        );
-        assert!(
-            !engine
-                .record_managed_worktree_status("missing", crate::git::FolderRepoStatus::Missing)
-        );
+        assert!(!engine.record_managed_worktree_status(
+            "sa1",
+            crate::git::FolderRepoStatus::Missing,
+            std::time::Instant::now()
+        ));
+        assert!(!engine.record_managed_worktree_status(
+            "missing",
+            crate::git::FolderRepoStatus::Missing,
+            std::time::Instant::now()
+        ));
         assert!(!engine.folder_repo_statuses.contains_key("sa1"));
         assert!(!engine.folder_repo_statuses.contains_key("missing"));
 
         assert!(
-            !engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::WorkingRepo),
+            !engine.record_managed_worktree_status(
+                "s1",
+                crate::git::FolderRepoStatus::WorkingRepo,
+                std::time::Instant::now()
+            ),
             "repeating the effective verdict is not a transition"
         );
         assert!(
-            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing),
+            engine.record_managed_worktree_status(
+                "s1",
+                crate::git::FolderRepoStatus::Missing,
+                std::time::Instant::now()
+            ),
             "moving to Missing is a transition"
         );
         assert!(engine.working_copy_missing("s1"));
         assert!(
-            !engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing),
+            !engine.record_managed_worktree_status(
+                "s1",
+                crate::git::FolderRepoStatus::Missing,
+                std::time::Instant::now()
+            ),
             "staying Missing is not a second transition"
         );
         assert!(
-            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::WorkingRepo),
+            engine.record_managed_worktree_status(
+                "s1",
+                crate::git::FolderRepoStatus::WorkingRepo,
+                std::time::Instant::now()
+            ),
             "recovering to WorkingRepo is a transition"
         );
         assert!(!engine.working_copy_missing("s1"));
@@ -10597,6 +10721,7 @@ mod tests {
                 .unwrap();
         let _ = engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
@@ -14188,9 +14313,14 @@ mod tests {
         // to be evidence rather than coincidence.
         engine.config.ui.branch_sync_interval = 1;
         engine.spawn_branch_sync_worker();
-        let first = worker_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("an enabled loop sweeps");
+        // The sweep's confirmation of the folder reports first.
+        let first = std::iter::repeat_with(|| {
+            worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an enabled loop sweeps")
+        })
+        .find(|event| !matches!(event, WorkerEvent::FolderRepoStatusReady { .. }))
+        .expect("an event");
         assert!(matches!(first, WorkerEvent::BranchSyncReady(_)));
 
         let waits_before = engine
@@ -17260,6 +17390,7 @@ mod tab_ops_tests {
         engine.close_tab("s1", "s1-slot").expect("promotion");
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });
@@ -17947,6 +18078,7 @@ mod tab_ops_tests {
         );
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });
@@ -17980,6 +18112,7 @@ mod tab_ops_tests {
         );
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });

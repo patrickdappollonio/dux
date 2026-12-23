@@ -6169,6 +6169,7 @@ mod tests {
                     request,
                     client,
                     spawn_ticket: None,
+                    held_back: None,
                 },
             )))
             .unwrap();

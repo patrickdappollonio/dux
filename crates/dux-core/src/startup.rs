@@ -74,8 +74,35 @@ pub struct StartupCommandResult {
     pub project_name: String,
     /// The log file the run wrote.
     pub log_path: PathBuf,
-    /// `Ok` when the command succeeded, else the sentence saying how it failed.
+    /// `Ok` when the command succeeded, else how it failed.
     pub status: Result<(), StatusText>,
+    /// Whether the run's log is there to open. Without one, `status` is a
+    /// whole sentence of its own.
+    pub log_kept: bool,
+}
+
+/// How a run that did not succeed ended, as a status reads it.
+#[derive(Clone, Debug)]
+pub struct StartupRunFailed {
+    /// How it failed: a whole sentence when no log was kept, else the part
+    /// a sentence that sends the person to the log takes in.
+    pub said: StatusText,
+    /// Whether the run's log is there to open.
+    pub log_kept: bool,
+}
+
+impl StartupCommandResult {
+    /// How the run ended, with whether its log is there to open.
+    ///
+    /// # Errors
+    ///
+    /// How the run failed, when it did.
+    pub fn ended(&self) -> Result<(), StartupRunFailed> {
+        self.status.clone().map_err(|said| StartupRunFailed {
+            said,
+            log_kept: self.log_kept,
+        })
+    }
 }
 
 /// One recorded startup command run.
@@ -301,6 +328,7 @@ pub(crate) fn run_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path,
+            log_kept: false,
         }
     }
 }
@@ -473,13 +501,14 @@ pub fn run_claimed_startup_command(
         ));
         return StartupCommandResult {
             status: Err(crate::status_text![
-                "agent ",
+                "Agent ",
                 q(run.session.display_label()),
-                " was deleted before its startup command started, so dux did not run it"
+                " was deleted before its startup command started, so dux did not run it."
             ]),
             session_id: run.session.id,
             project_name: run.project.name,
             log_path: log_dir.join("not-run.log"),
+            log_kept: false,
         };
     };
     // A re-run is asked for long after dux last looked at the worktree: one the
@@ -495,6 +524,7 @@ pub fn run_claimed_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path: log_dir.join("not-run.log"),
+            log_kept: false,
         };
     }
     // The folders above the run's own are dux's too: the project's folder and
@@ -525,26 +555,28 @@ pub fn run_claimed_startup_command(
         };
         return StartupCommandResult {
             status: Err(crate::status_text![
-                "agent ",
+                "Agent ",
                 q(label),
                 format!(
                     " was deleted while its startup command was running: {how}, and no log of \
-                     the run was kept because the agent's logs were deleted with it"
+                     the run was kept because the agent's logs were deleted with it."
                 )
             ]),
             session_id: run.session.id,
             project_name: run.project.name,
             log_path,
+            log_kept: false,
         };
     }
 
-    let status = run_status(&log_path, &run, result, timestamp).map_err(StatusText::plain);
+    let (status, log_kept) = run_status(&log_path, &run, result, timestamp);
 
     StartupCommandResult {
         session_id: run.session.id,
         project_name: run.project.name,
         log_path,
         status,
+        log_kept,
     }
 }
 
@@ -585,16 +617,23 @@ fn claim_log_path(log_dir: &Path, file_stamp: &str, safe_branch: &str) -> PathBu
     }
 }
 
-/// What the run's result says: the command's own failure first, with a log that
-/// could not be kept said beside it rather than in its place, and the write's
-/// failure alone when the command succeeded. `timestamp` is when the run started,
+/// What the run's result says, and whether its log was kept: the command's own
+/// failure first, with a log that could not be kept said beside it rather than
+/// in its place, in a whole sentence then. `timestamp` is when the run started,
 /// for the log a run that could not be followed still keeps.
 fn run_status(
     log_path: &Path,
     run: &StartupCommandRun,
     result: Result<CommandOutcome>,
     timestamp: DateTime<Utc>,
-) -> std::result::Result<(), String> {
+) -> (std::result::Result<(), StatusText>, bool) {
+    let unlogged = |what: String| {
+        Err(crate::status_text![
+            "The startup command of agent ",
+            q(run.session.display_label()),
+            what
+        ])
+    };
     match result {
         Ok(outcome) => {
             let run_failure = (!outcome.success).then(|| {
@@ -607,12 +646,20 @@ fn run_status(
                 )
             });
             match (write_log(log_path, run, &outcome), run_failure) {
-                (Err(write_error), Some(failure)) => {
-                    Err(format!("{failure} (its log was not kept: {write_error:#})"))
-                }
-                (Err(write_error), None) => Err(format!("{write_error:#}")),
-                (Ok(()), Some(failure)) => Err(failure),
-                (Ok(()), None) => Ok(()),
+                (Err(write_error), Some(failure)) => (
+                    unlogged(format!(
+                        " failed ({failure}), and its log was not kept: {write_error:#}."
+                    )),
+                    false,
+                ),
+                (Err(write_error), None) => (
+                    unlogged(format!(
+                        " finished, but its log was not kept: {write_error:#}."
+                    )),
+                    false,
+                ),
+                (Ok(()), Some(failure)) => (Err(StatusText::plain(failure)), true),
+                (Ok(()), None) => (Ok(()), true),
             }
         }
         Err(err) => {
@@ -629,10 +676,15 @@ fn run_status(
                 stdout_uncaptured: None,
                 stderr_uncaptured: None,
             };
-            let unlogged = write_log(log_path, run, &fallback)
-                .err()
-                .map_or_default(|write_error| format!(" (its log was not kept: {write_error:#})"));
-            Err(format!("{err:#}{unlogged}"))
+            match write_log(log_path, run, &fallback) {
+                Ok(()) => (Err(StatusText::plain(format!("{err:#}"))), true),
+                Err(write_error) => (
+                    unlogged(format!(
+                        " did not run ({err:#}), and its log was not kept: {write_error:#}."
+                    )),
+                    false,
+                ),
+            }
         }
     }
 }
@@ -1379,6 +1431,7 @@ mod tests {
         );
 
         assert!(result.status.is_err());
+        assert!(result.log_kept, "the failure sends the person to its log");
         let log = read_log(&result.log_path).expect("log");
         assert!(log.contains("success = false"));
         assert!(log.contains("exit_code = 7"));
@@ -1449,6 +1502,7 @@ mod tests {
 
         let result = handle.join().expect("run thread");
 
+        assert!(!result.log_kept, "no log to send anyone to");
         let err = result.status.expect_err("the command failed");
         assert!(err.contains("exit status 7"), "{err}");
         assert!(err.contains("its log was not kept"), "{err}");
@@ -1786,6 +1840,10 @@ mod tests {
         delete_agent_logs(&paths, "project-1", "session-1").expect("delete logs");
         let _ = registry.forget_agent("session-1");
         let result = handle.join().expect("run thread");
+        assert!(
+            !result.log_kept,
+            "the deleted agent's log is not there to open"
+        );
         let err = result.status.expect_err("the run reports the deletion");
         assert!(err.contains("was deleted"), "{err}");
         assert_eq!(
@@ -1823,6 +1881,7 @@ mod tests {
             sleeper_run(tmp.path(), &format!("touch '{}'", marker.display())),
             guard,
         );
+        assert!(!result.log_kept, "no log of a run that never started");
         let ran = marker.exists();
         let log_dir_back = agent_log_dir(&paths, "project-1", "session-1").exists();
         assert!(

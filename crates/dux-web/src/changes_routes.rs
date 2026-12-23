@@ -545,6 +545,7 @@ async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> R
         // The session vanished between the resolve and the read.
         Err(GitError::SessionNotFound) => session_missing_or_deleting(&state, id).into_response(),
         Err(GitError::Unanswered(unanswered)) => unanswered.into_response(),
+        Err(GitError::Refused(refused)) => Answer::prose(Reason::Refused, refused).into_response(),
         // A git lock/rebase (or other git failure): the service already logged it.
         Err(GitError::Git) => Answer::prose(Reason::Unavailable, changes_unreadable_prose())
             .retry_after(RETRY_AFTER_SECS)

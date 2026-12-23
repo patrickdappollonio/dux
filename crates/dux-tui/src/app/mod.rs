@@ -5390,6 +5390,7 @@ impl App {
             start_folders,
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
+            folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: HashSet::new(),

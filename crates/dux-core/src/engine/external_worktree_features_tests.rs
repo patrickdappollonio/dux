@@ -127,13 +127,18 @@ fn pump_until(engine: &mut Engine, mut done: impl FnMut(&mut Engine, &WorkerEven
     panic!("the awaited worker event never came");
 }
 
-/// Run the engine's own probe of agent `x1`'s folder and apply its verdict.
+/// Run the engine's own probe of agent `x1`'s folder and apply its verdict,
+/// waiting for the probe's own answer, not another look's.
 fn probe(engine: &mut Engine) -> FolderRepoStatus {
     engine.spawn_folder_repo_probe("x1");
-    pump_until(
-        engine,
-        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
-    );
+    let probing = crate::engine::InFlightKey::FolderRepoProbe("x1".to_string());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while engine.is_in_flight(&probing) {
+        assert!(Instant::now() < deadline, "the probe never answered");
+        if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+            let _ = engine.process_worker_event(event);
+        }
+    }
     engine.folder_repo_status("x1")
 }
 
@@ -301,6 +306,208 @@ fn a_persons_worktree_that_is_gone_or_not_the_projects_is_left_alone() {
     }
 }
 
+/// A verdict another look reports while the engine's probe runs does not
+/// end the probe: whoever waits for the fresh look asked for gets the probe's
+/// answer, not the answer of a look that began before it was asked for.
+#[test]
+fn another_looks_verdict_does_not_end_the_probe() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let session = engine.session_by_id("x1").unwrap().clone();
+    assert!(engine.folder_check(&session).confirm("push").is_err());
+
+    engine.spawn_folder_repo_probe("x1");
+    let reported = engine
+        .worker_rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert!(
+        matches!(reported, WorkerEvent::FolderRepoStatusReady { .. }),
+        "{reported:?}"
+    );
+    engine.process_worker_event(reported);
+
+    assert!(
+        engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+            "x1".to_string()
+        ))
+    );
+}
+
+/// A verdict from a look that began before the one behind the verdict held,
+/// arriving after it, is dropped: the folder is never judged by the older look.
+#[test]
+fn a_late_verdict_from_an_older_look_is_dropped() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let older = Instant::now();
+    let newer = older + Duration::from_millis(1);
+
+    for (status, looked) in [
+        (FolderRepoStatus::NoRepo, newer),
+        (FolderRepoStatus::WorkingRepo, older),
+    ] {
+        engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+            session_id: "x1".to_string(),
+            status,
+            looked,
+            probe: None,
+        });
+    }
+
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+}
+
+/// A verdict the browser's own look records is ordered by when that look
+/// began, as every other look's is: an older look never replaces the verdict
+/// of a newer one, whichever records it.
+#[test]
+fn a_verdict_the_browser_records_is_ordered_by_when_its_look_began() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let oldest = Instant::now();
+    let older = oldest + Duration::from_millis(1);
+    let newer = older + Duration::from_millis(1);
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: older,
+        probe: None,
+    });
+
+    assert!(!engine.record_folder_repo_status("x1", FolderRepoStatus::Missing, oldest));
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+
+    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::Missing, newer));
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: older,
+        probe: None,
+    });
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::Missing);
+
+    let mut managed = crate::engine::test_support::sample_session("s1", "p1", "feature");
+    if let AgentWorkspace::Managed(copy) = &mut managed.workspace {
+        copy.worktree_path = persons.repo.to_string_lossy().into_owned();
+    }
+    engine.sessions.push(managed);
+    assert!(engine.record_managed_worktree_status("s1", FolderRepoStatus::Missing, newer));
+    assert!(!engine.record_managed_worktree_status("s1", FolderRepoStatus::WorkingRepo, older));
+    assert_eq!(engine.folder_repo_status("s1"), FolderRepoStatus::Missing);
+}
+
+/// git's confirmation that the folder is the project's worktree is a look of
+/// its own: a probe that began before it cannot put back that the folder is
+/// not a worktree.
+#[test]
+fn a_confirmation_outranks_a_look_that_began_before_it() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let before = Instant::now();
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: before,
+        probe: None,
+    });
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let between = Instant::now();
+
+    engine
+        .folder_check(&session)
+        .confirm("push")
+        .expect("the worktree is the project's");
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        engine.process_worker_event(event);
+    }
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: between,
+        probe: None,
+    });
+
+    assert_eq!(
+        engine.folder_repo_status("x1"),
+        FolderRepoStatus::WorkingRepo
+    );
+}
+
+/// The probe's finding is ordered by when its own look at the folder began,
+/// not by when it was asked for: a confirmation that began and ended while
+/// the probe waited for the folder cannot hide that the folder is gone since.
+#[test]
+fn a_probe_that_waited_for_the_folder_is_not_outranked_by_an_earlier_confirmation() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    let session = engine.session_by_id("x1").unwrap().clone();
+
+    let silenced = crate::folder_wait::silence(&persons.worktree);
+    engine.spawn_folder_repo_probe("x1");
+    engine
+        .folder_check(&session)
+        .confirm("push")
+        .expect("the worktree is the project's");
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    drop(silenced);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
+    );
+
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::Missing);
+}
+
+/// A verdict that arrives after its agent was deleted is dropped and leaves
+/// nothing behind about the folder.
+#[test]
+fn a_late_verdict_for_a_deleted_agent_leaves_nothing_behind() {
+    let (mut engine, _tmp) = test_engine();
+
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "deleted".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: Instant::now(),
+        probe: None,
+    });
+
+    assert!(!engine.folder_looks.knows("deleted"));
+}
+
+/// A probe asked for while one runs is followed by another once that one
+/// answers, so the ask is answered by a look that began after it.
+#[test]
+fn a_probe_asked_for_while_one_runs_is_followed_by_another() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.spawn_folder_repo_probe("x1");
+    engine.spawn_folder_repo_probe("x1");
+
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
+    );
+
+    assert!(
+        engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+            "x1".to_string()
+        ))
+    );
+}
+
 /// The browser's own look at the folder may record what it found; a look
 /// that only says the folder is a repository's top level cannot say whose,
 /// so it hands the question to the engine's own probe.
@@ -310,13 +517,21 @@ fn the_browsers_look_records_a_persons_worktree_status() {
     let (mut engine, _tmp) = persons.engine();
     assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
 
-    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    assert!(engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now()
+    ));
     assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
 
-    assert!(!engine.record_folder_repo_status("x1", FolderRepoStatus::WorkingRepo));
+    assert!(!engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::WorkingRepo,
+        std::time::Instant::now()
+    ));
     pump_until(
         &mut engine,
-        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
     );
     assert_eq!(
         engine.folder_repo_status("x1"),
@@ -488,7 +703,14 @@ fn stage_and_discard_touch_only_the_file_asked_for() {
     std::fs::write(persons.worktree.join("a.txt"), "a changed\n").unwrap();
     std::fs::write(persons.worktree.join("b.txt"), "b changed\n").unwrap();
     std::fs::write(persons.worktree.join("c.txt"), "untracked\n").unwrap();
-    let status = |worktree: &Path| git(worktree, &["status", "--porcelain=v1"]);
+    // Without the index lock git status takes to refresh the index, which
+    // would make the stage it waits on fail.
+    let status = |worktree: &Path| {
+        git(
+            worktree,
+            &["--no-optional-locks", "status", "--porcelain=v1"],
+        )
+    };
 
     engine
         .apply_wire(WireCommand::StageFile {
@@ -554,6 +776,51 @@ fn the_startup_command_reruns_in_a_persons_worktree_with_the_projects_environmen
         Some("from the project".to_string()),
         "{said}"
     );
+}
+
+/// A rerun git refuses, because a plain folder is in the worktree's place
+/// since the last look, says why with the folder's sentence and sends nobody
+/// to a log no run wrote.
+#[test]
+fn a_refused_startup_rerun_points_at_no_log() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    engine.projects[0].startup_command = Some("true".to_string());
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("no longer a git worktree"), "{said}");
+    assert!(!said.contains("logs"), "{said}");
+}
+
+/// A rerun that ran but whose log could not be kept, here because its log
+/// folder was gone by the time the log was written, says so and sends nobody
+/// to the logs.
+#[test]
+fn a_startup_rerun_that_kept_no_log_points_at_none() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    engine.projects[0].startup_command =
+        Some("rm -rf \"$(dirname \"$DUX_STARTUP_COMMAND_LOG\")\"; exit 7".to_string());
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("its log was not kept"), "{said}");
+    assert!(!said.contains("Open the startup command logs"), "{said}");
 }
 
 /// A project whose person's worktree lives inside the main checkout, at
@@ -781,7 +1048,7 @@ fn a_persons_worktree_swapped_for_a_plain_folder_inside_the_checkout_is_never_wr
         if engine.folder_repo_status("x1") == FolderRepoStatus::WorkingRepo {
             pump_until(
                 &mut engine,
-                |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+                |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, status, .. } if session_id == "x1" && *status != FolderRepoStatus::WorkingRepo),
             );
         }
         assert_eq!(
@@ -882,26 +1149,10 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
             |env: &[(String, String)]| env.iter().any(|(name, _)| name == "PROJECT_ONLY");
         assert!(!has_secret(&request.env), "nothing before git confirms");
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
-        let mut told = Vec::new();
-        let env = loop {
-            match rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("a launch answer")
-            {
-                WorkerEvent::AgentLaunchReady(ready) => {
-                    ready.client.terminate();
-                    break ready.request.env;
-                }
-                WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
-                WorkerEvent::PollerStatus(status) => told.push(status.message),
-                _ => {}
-            }
-        };
+        let (env, said) = launched(&mut engine, request);
+        let env = env.unwrap_or_else(|failed| panic!("{failed}"));
 
         assert_eq!(has_secret(&env), !swapped, "swapped: {swapped}");
-        let said = told.join(" ");
         assert_eq!(
             said.contains("started with the global environment variables only"),
             swapped,
@@ -909,6 +1160,143 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
         );
         if swapped {
             assert!(said.contains("no longer a worktree of"), "{said}");
+        }
+    }
+}
+
+/// Run the launch `request` to its end, handing a launch that started to the
+/// engine: the environment its agent started with, or the sentence it failed
+/// with, and everything posted meanwhile.
+fn launched(
+    engine: &mut Engine,
+    request: crate::worker::AgentLaunchRequest,
+) -> (Result<Vec<(String, String)>, String>, String) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    let mut told = Vec::new();
+    let mut ended = None;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            WorkerEvent::AgentLaunchReady(ready) => {
+                ended = Some(Ok(ready.request.env.clone()));
+                engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+                told.extend(posted(engine));
+            }
+            WorkerEvent::AgentLaunchFailed(failed) => {
+                ended = Some(Err(failed.message.message().to_string()));
+            }
+            WorkerEvent::PollerStatus(status) => told.push(status.message),
+            _ => {}
+        }
+    }
+    (ended.expect("a launch answer"), told.join(" "))
+}
+
+/// A launch the engine does not keep, here because its agent was deleted
+/// while it ran, is never said to have started, though git did not confirm
+/// the folder.
+#[test]
+fn a_launch_the_engine_drops_is_never_said_to_have_started() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    crate::test_provider::defuse_config(&mut engine.config);
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "a secret".to_string());
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    swap_for_a_plain_folder(&persons);
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    engine.sessions.retain(|session| session.id != "x1");
+
+    let (ended, said) = launched(&mut engine, request);
+
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(!said.contains("started with"), "{said}");
+}
+
+/// A launch that fails after git did not confirm the folder, here because
+/// its provider's command is not there, is never said to have started.
+#[test]
+fn a_launch_that_fails_is_never_said_to_have_started() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    crate::test_provider::defuse_config(&mut engine.config);
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "a secret".to_string());
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    swap_for_a_plain_folder(&persons);
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let mut request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    request.provider_config.command = "dux-test-no-such-provider".to_string();
+
+    let (ended, said) = launched(&mut engine, request);
+
+    assert!(ended.is_err(), "the agent started");
+    assert!(!said.contains("started with"), "{said}");
+}
+
+/// A project variable that cannot be resolved stops only a launch that would
+/// give it to the agent: once git confirms the folder the start is refused
+/// and the variable named; with a plain folder in the worktree's place the
+/// agent starts with the global variables, never with none, and the person
+/// is told why.
+#[test]
+fn a_broken_project_variable_stops_only_a_launch_that_would_get_it() {
+    for swapped in [false, true] {
+        let persons = nested();
+        let (mut engine, _tmp) = persons.engine();
+        crate::test_provider::defuse_config(&mut engine.config);
+        engine.projects[0]
+            .env
+            .insert("BROKEN_ONE".to_string(), "${".to_string());
+        engine
+            .config
+            .env
+            .insert("GLOBAL_ONE".to_string(), "global".to_string());
+        assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+        if swapped {
+            swap_for_a_plain_folder(&persons);
+        }
+        let session = engine.session_by_id("x1").unwrap().clone();
+        assert!(
+            engine.launch_env_refusal(&session).is_none(),
+            "refused before git was asked"
+        );
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+
+        let (ended, said) = launched(&mut engine, request);
+
+        if swapped {
+            let env = ended.expect("the agent starts with the global variables");
+            assert!(
+                env.iter()
+                    .any(|(name, value)| name == "GLOBAL_ONE" && value == "global"),
+                "{env:?}"
+            );
+            assert!(
+                said.contains("started with the global environment variables only"),
+                "{said}"
+            );
+        } else {
+            let refused = ended.expect_err("the agent started without its project's variables");
+            assert!(refused.contains("BROKEN_ONE"), "{refused}");
         }
     }
 }
@@ -961,7 +1349,11 @@ fn a_branch_sync_answer_read_before_the_verdict_changed_is_not_applied() {
     )
     .expect("the pass saw the switch");
 
-    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    assert!(engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now()
+    ));
     engine.process_worker_event(WorkerEvent::BranchSyncReady(vec![update]));
 
     assert_eq!(
@@ -1059,6 +1451,191 @@ fn the_projects_environment_is_withheld_while_the_worktree_is_not_the_projects()
         engine.session_env_overlay(&session),
         crate::engine::EnvOverlay::GlobalOnly
     ));
+}
+
+/// A terminal opened for the agent gets the project's variables only once git,
+/// in the terminal's own start, confirms the folder is the project's worktree:
+/// with a plain folder in its place since the last look, the terminal starts
+/// with the global variables alone and the person is told why.
+#[test]
+fn an_agent_terminal_gets_the_projects_environment_only_once_git_confirms_its_folder() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"project=[$PROJECT_ONLY]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+
+    let (confirmed, _) = engine.create_companion_terminal("x1", 24, 80).unwrap();
+    let screen = terminal_text_once(&engine, &confirmed, "project=[");
+    assert!(screen.contains("project=[secret]"), "{screen}");
+
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let (replaced, _) = engine.create_companion_terminal("x1", 24, 80).unwrap();
+    let screen = terminal_text_once(&engine, &replaced, "project=[");
+    assert!(screen.contains("project=[]"), "{screen}");
+    let mut said = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event {
+            said.push(status.message);
+        }
+    }
+    assert!(
+        said.iter()
+            .any(|said| said.contains("global environment variables only")
+                && said.contains("no longer a git worktree")),
+        "{said:?}"
+    );
+}
+
+/// The warnings and other statuses the engine has posted so far.
+fn posted(engine: &Engine) -> Vec<String> {
+    let mut said = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event {
+            said.push(status.message);
+        }
+    }
+    said
+}
+
+/// A terminal dux refuses to open after git did not confirm the folder, here
+/// because the folder is gone, gets the refusal alone: nothing says it opened.
+#[test]
+fn a_refused_terminal_is_never_said_to_have_opened() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec!["-c".to_string(), "sleep 5".to_string()];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+
+    let refused = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect_err("a terminal opened in a folder that is gone");
+
+    assert!(refused.to_string().contains("is gone"), "{refused}");
+    let said = posted(&engine);
+    assert!(
+        !said.iter().any(|said| said.contains("opened with")),
+        "{said:?}"
+    );
+}
+
+/// A worktree on a drive that does not answer holds the terminal's start no
+/// longer than the engine's thread may wait for a folder, the folder's look
+/// and git's confirmation together, and git is not asked at all.
+#[test]
+fn a_terminal_in_a_persons_worktree_that_does_not_answer_waits_once_and_runs_no_git() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"project=[$PROJECT_ONLY]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    let hangs = crate::folder_wait::GitHangs::at(&persons.repo);
+    let silenced = crate::folder_wait::silence(&persons.worktree);
+
+    let began = Instant::now();
+    let opened = {
+        // As on the engine's thread, which asks no folder anything itself.
+        let _engine_thread = crate::folder_wait::ask_nothing();
+        engine.create_companion_terminal("x1", 24, 80)
+    };
+    let took = began.elapsed();
+    let git_asked = hangs.git_has_it_open();
+    drop(silenced);
+
+    assert!(
+        !git_asked,
+        "git was asked about a folder that does not answer"
+    );
+    let wait = crate::folder_wait::short_wait();
+    assert!(took < wait + wait / 2, "the start waited {took:?}");
+    let (id, _) = opened.expect("the terminal opens with the global variables");
+    let screen = terminal_text_once(&engine, &id, "project=[");
+    assert!(screen.contains("project=[]"), "{screen}");
+    let said = posted(&engine);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("global environment variables only")
+                && said.contains("did not answer")),
+        "{said:?}"
+    );
+}
+
+/// A project variable that cannot be resolved stops only a terminal that
+/// would get it: once git confirms the folder the terminal is refused and the
+/// variable named; with a plain folder in the worktree's place the terminal
+/// opens with the global variables and the person is told why.
+#[test]
+fn a_broken_project_variable_stops_only_a_terminal_that_would_get_it() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("BROKEN_ONE".to_string(), "${".to_string());
+    engine
+        .config
+        .env
+        .insert("GLOBAL_ONE".to_string(), "global".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"global=[$GLOBAL_ONE]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+
+    let refused = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect_err("the project's variables do not resolve");
+    assert!(refused.to_string().contains("BROKEN_ONE"), "{refused}");
+
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let (id, _) = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect("the terminal opens with the global variables");
+    let screen = terminal_text_once(&engine, &id, "global=[");
+    assert!(screen.contains("global=[global]"), "{screen}");
+    let said = posted(&engine);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("global environment variables only")),
+        "{said:?}"
+    );
+}
+
+/// What terminal `id` shows once `needle` is on its screen, or after ten seconds.
+fn terminal_text_once(engine: &Engine, id: &str, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = engine.companion_terminals[id]
+            .client
+            .visible_text_excerpt(usize::MAX);
+        if text.contains(needle) || Instant::now() >= deadline {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// When it is the project's own folder that is gone, the sentence says so

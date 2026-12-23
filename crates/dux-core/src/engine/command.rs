@@ -2075,8 +2075,8 @@ impl Engine {
         let timeout = self.config.git.network_timeout();
         let rule = self.remote_rule_at(&repo_path);
         let check = match &target {
-            PullTarget::Project { .. } => None,
-            PullTarget::Session => self.folder_check_at(&repo_path),
+            PullTarget::Project { .. } => Ok(None),
+            PullTarget::Session => self.git_check_at(&repo_path, "pull"),
         };
         self.spawn_command_worker(
             CommandWorkerSpec {
@@ -2101,7 +2101,7 @@ impl Engine {
                         run_project_refresh(&repo_path, leading_branch.clone(), &guard, timeout)
                     }
                     PullTarget::Session => {
-                        run_session_pull(&repo_path, check.as_ref(), &guard, timeout, rule)
+                        run_session_pull(&repo_path, check, &guard, timeout, rule)
                     }
                 };
                 let status = op.resolve(&result).with_scope(origin.clone());
@@ -2985,15 +2985,18 @@ fn session_pull_status_op(
 }
 
 /// A pull of the agent's branch in `repo_path`, under `rule`, once `check`
-/// finds the folder still what the agent's verdict says.
+/// finds the folder still what the agent's verdict says; refused, as
+/// [`Engine::git_check_at`] answers, in a folder no agent or project has.
 fn run_session_pull(
     repo_path: &std::path::Path,
-    check: Option<&crate::engine::FolderCheck>,
+    check: Result<Option<crate::engine::FolderCheck>, crate::engine::FolderRefused>,
     guard: &crate::checkout_move::CheckoutMoveGuard,
     timeout: Option<std::time::Duration>,
     rule: crate::git::RemoteRule,
 ) -> anyhow::Result<PullOutcome> {
-    if let Some(Err(refused)) = check.map(|check| check.confirm("pull")) {
+    if let Err(refused) =
+        check.and_then(|check| check.map_or(Ok(()), |check| check.confirm("pull")))
+    {
         return Err(anyhow::Error::new(crate::answer::Refused::prose(
             refused.into_prose(),
         )));
@@ -3195,21 +3198,23 @@ pub(super) fn create_launch_final(
         CreateLaunchOutcome::StartupFailed {
             branch_name,
             error,
+            log_kept,
             notes,
         } => {
             // Sticky: provisioning stopped part-way, so the message sends the
-            // user to the startup command logs, an action outside the toast; the
-            // create's notes follow the failure.
-            let failure = if let Some(cloned) = cloned {
-                cloned.startup_failed(branch_name, error)
-            } else {
-                crate::status_text![
+            // user to the startup command logs, an action outside the toast, or
+            // says why there is none; the create's notes follow the failure.
+            let failure = match (cloned, *log_kept) {
+                (Some(cloned), true) => cloned.startup_failed(branch_name, error),
+                (Some(cloned), false) => cloned.startup_failed_unlogged(error),
+                (None, true) => crate::status_text![
                     "Startup command failed for agent ",
                     q(branch_name),
                     ": ",
                     error.clone(),
                     ". Open the startup command logs for details."
-                ]
+                ],
+                (None, false) => error.clone(),
             };
             Final::error(match notes {
                 Some(notes) => {
@@ -4956,6 +4961,125 @@ mod tests {
             update.message
         );
         assert!(!staged_names(repo.path()).contains("new.txt"));
+    }
+
+    /// A create whose startup command kept no log, here because the agent was
+    /// deleted while it ran, sends nobody to the startup command logs; one
+    /// that kept its log does.
+    #[test]
+    fn a_create_whose_startup_command_kept_no_log_sends_nobody_to_it() {
+        let final_of = |log_kept| {
+            let outcome = crate::engine::CreateLaunchOutcome::StartupFailed {
+                branch_name: "otter".to_string(),
+                error: crate::status_text::StatusText::plain(
+                    "Agent otter was deleted while its startup command was running.",
+                ),
+                log_kept,
+                notes: None,
+            };
+            format!("{:?}", create_launch_final(&outcome, None))
+        };
+
+        assert!(
+            !final_of(false).contains("startup command logs"),
+            "{}",
+            final_of(false)
+        );
+        assert!(
+            final_of(true).contains("startup command logs"),
+            "{}",
+            final_of(true)
+        );
+    }
+
+    /// A pull asked in a folder no agent or project checkout has pulls
+    /// nothing there, as a push does not push: one answer for both.
+    #[test]
+    fn a_pull_in_a_folder_no_agent_or_project_has_runs_no_git() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let ok = crate::git::test_support::git_command()
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .expect("spawn git")
+                .success();
+            assert!(ok, "git {args:?} failed");
+        };
+        let origin = root.path().join("origin.git");
+        run(
+            root.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        let ahead = root.path().join("ahead");
+        run(root.path(), &["clone", "-q", "origin.git", "ahead"]);
+        run(
+            &ahead,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
+        run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
+        let behind = root.path().join("behind");
+        run(
+            root.path(),
+            &["clone", "-q", origin.to_str().unwrap(), "behind"],
+        );
+        run(
+            &ahead,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "two",
+            ],
+        );
+        run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
+        let head = |dir: &std::path::Path| {
+            let out = crate::git::test_support::git_command()
+                .args(["rev-parse", "HEAD"])
+                .current_dir(dir)
+                .output()
+                .expect("git rev-parse");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let before = head(&behind);
+        let (mut engine, _tmp) = test_engine();
+
+        engine
+            .apply(Command::Pull {
+                repo_path: behind.clone(),
+                target: PullTarget::Session,
+                busy_message: "Pulling...".into(),
+                already_running_message: "Already pulling.".into(),
+            })
+            .expect("dispatched");
+        let result = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the pull reports");
+            if let WorkerEvent::PullCompleted { result, .. } = event {
+                break result;
+            }
+        };
+
+        let refused = result.expect_err("the pull is refused");
+        assert!(refused.contains("no agent dux knows works in"), "{refused}");
+        assert_eq!(head(&behind), before);
     }
 
     fn staged_names(repo: &std::path::Path) -> String {

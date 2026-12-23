@@ -357,16 +357,20 @@ pub(crate) enum EngineRequest {
         Vec<String>,
         oneshot::Sender<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>>,
     ),
-    /// Record an existence-check verdict for a managed working copy.
+    /// Record an existence-check verdict for a managed working copy, from a
+    /// look that began at the instant given.
     RecordManagedWorktreeStatus(
         String,
         dux_core::git::FolderRepoStatus,
+        std::time::Instant,
         oneshot::Sender<bool>,
     ),
-    /// Record a live repository verdict for a standalone folder.
+    /// Record a live repository verdict for a standalone folder, from a look
+    /// that began at the instant given.
     RecordFolderRepoStatus(
         String,
         dux_core::git::FolderRepoStatus,
+        std::time::Instant,
         oneshot::Sender<bool>,
     ),
     /// The sentence a route owes before it touches an agent's directory, or `None`
@@ -2154,10 +2158,11 @@ impl EngineHandle {
         &self,
         session_id: String,
         status: dux_core::git::FolderRepoStatus,
+        looked: std::time::Instant,
     ) -> Result<bool, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(
-            EngineRequest::RecordManagedWorktreeStatus(session_id, status, tx),
+            EngineRequest::RecordManagedWorktreeStatus(session_id, status, looked, tx),
             rx,
         )
         .await
@@ -2167,10 +2172,11 @@ impl EngineHandle {
         &self,
         session_id: String,
         status: dux_core::git::FolderRepoStatus,
+        looked: std::time::Instant,
     ) -> Result<bool, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(
-            EngineRequest::RecordFolderRepoStatus(session_id, status, tx),
+            EngineRequest::RecordFolderRepoStatus(session_id, status, looked, tx),
             rx,
         )
         .await
@@ -5515,14 +5521,17 @@ fn handle_request(
         EngineRequest::ManagedWorkingCopies(session_ids, reply) => {
             answer(reply, engine.managed_working_copies(&session_ids));
         }
-        EngineRequest::RecordManagedWorktreeStatus(session_id, status, reply) => {
+        EngineRequest::RecordManagedWorktreeStatus(session_id, status, looked, reply) => {
             answer(
                 reply,
-                engine.record_managed_worktree_status(&session_id, status),
+                engine.record_managed_worktree_status(&session_id, status, looked),
             );
         }
-        EngineRequest::RecordFolderRepoStatus(session_id, status, reply) => {
-            answer(reply, engine.record_folder_repo_status(&session_id, status));
+        EngineRequest::RecordFolderRepoStatus(session_id, status, looked, reply) => {
+            answer(
+                reply,
+                engine.record_folder_repo_status(&session_id, status, looked),
+            );
         }
         EngineRequest::ProjectPath(project_id, reply) => {
             answer(reply, project_path(engine, &project_id));
@@ -12432,6 +12441,7 @@ mod tests {
                 EngineRequest::RecordManagedWorktreeStatus(
                     "s1".into(),
                     dux_core::git::FolderRepoStatus::Missing,
+                    std::time::Instant::now(),
                     dead_reply(),
                 ),
                 true,
@@ -12441,6 +12451,7 @@ mod tests {
                 EngineRequest::RecordFolderRepoStatus(
                     "sa1".into(),
                     dux_core::git::FolderRepoStatus::WorkingRepo,
+                    std::time::Instant::now(),
                     dead_reply(),
                 ),
                 true,

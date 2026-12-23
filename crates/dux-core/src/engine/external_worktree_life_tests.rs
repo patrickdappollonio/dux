@@ -183,7 +183,7 @@ fn probe(engine: &mut Engine, id: &str) -> crate::git::FolderRepoStatus {
     engine.spawn_folder_repo_probe(id);
     let _ = pump_until(
         engine,
-        |event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == id),
+        |event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == id),
     );
     engine.folder_repo_status(id)
 }
@@ -333,8 +333,10 @@ impl Life {
             })
             .unwrap();
         let mine = self.mine.clone();
+        // Without the index lock git status takes to refresh the index, which
+        // would make the stage it waits on fail.
         let _ = pump_until(&mut self.engine, |_| {
-            git(&mine, &["status", "--porcelain=v1"]).contains("A  b.txt")
+            git(&mine, &["--no-optional-locks", "status", "--porcelain=v1"]).contains("A  b.txt")
         });
         let before_commit = git(&mine, &["rev-parse", "HEAD"]);
         self.engine

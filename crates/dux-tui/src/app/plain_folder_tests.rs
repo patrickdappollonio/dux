@@ -74,12 +74,16 @@ fn plain_fixture() -> PlainFixture {
         "chosen",
         FolderWorkspace::chosen(chosen.to_string_lossy().into_owned()),
     ));
-    let _ = app
-        .engine
-        .record_folder_repo_status("made", FolderRepoStatus::NoRepo);
-    let _ = app
-        .engine
-        .record_folder_repo_status("chosen", FolderRepoStatus::NoRepo);
+    let _ = app.engine.record_folder_repo_status(
+        "made",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now(),
+    );
+    let _ = app.engine.record_folder_repo_status(
+        "chosen",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now(),
+    );
     app.rebuild_left_items();
     select_session(&mut app, "made");
     app.panes.right_hidden = false;
@@ -966,10 +970,11 @@ fn only_a_managed_worktree_lists_the_fork_command() {
     let mut fx = plain_fixture();
     // The folder the user chose is a repository's top level here, so it is no
     // longer a plain folder and this is the case the plain-folder rule missed.
-    let _ = fx
-        .app
-        .engine
-        .record_folder_repo_status("chosen", FolderRepoStatus::WorkingRepo);
+    let _ = fx.app.engine.record_folder_repo_status(
+        "chosen",
+        FolderRepoStatus::WorkingRepo,
+        std::time::Instant::now(),
+    );
     for standalone in ["chosen", "made"] {
         select_session(&mut fx.app, standalone);
         let actions = palette_actions(&fx.app);
@@ -1029,10 +1034,11 @@ fn no_action_is_listed_as_both_git_only_and_standalone_absent() {
 #[test]
 fn a_standalone_agent_in_a_repository_hides_the_branch_commands_from_hints_and_help() {
     let mut fx = plain_fixture();
-    let _ = fx
-        .app
-        .engine
-        .record_folder_repo_status("chosen", FolderRepoStatus::WorkingRepo);
+    let _ = fx.app.engine.record_folder_repo_status(
+        "chosen",
+        FolderRepoStatus::WorkingRepo,
+        std::time::Instant::now(),
+    );
     select_session(&mut fx.app, "chosen");
 
     let help_text: String = fx

@@ -230,6 +230,11 @@ impl<T: Clone> Look<T> {
         }
     }
 
+    /// When the look began, whoever began it.
+    pub(crate) fn started(&self) -> Instant {
+        lock(&self.0.state).started
+    }
+
     /// Whether the folder has gone [`SILENT_AFTER`] without answering.
     pub fn is_silent(&self) -> bool {
         self.waits_for(SILENT_AFTER)
@@ -466,12 +471,19 @@ pub(crate) fn look_again_after(path: &Path, long: Duration) {
 /// What is at `path` now, or `None` when it does not answer. Blocking, for at
 /// most [`SILENT_AFTER`]; test builds panic on a thread marked by [`ask_nothing`].
 pub fn place_now(path: &Path) -> Option<Place> {
+    place_now_and_when(path).map(|(place, _)| place)
+}
+
+/// [`place_now`], with when the look that found it began: a look already under
+/// way when this was asked began before it.
+pub(crate) fn place_now_and_when(path: &Path) -> Option<(Place, Instant)> {
     may_reach_disk(&path.display().to_string());
     if silent_folder_holding(path).is_some() {
         return None;
     }
-    match look(path).wait_within(SILENT_AFTER) {
-        Late::Answered(place) => Some(place),
+    let look = look(path);
+    match look.wait_within(SILENT_AFTER) {
+        Late::Answered(place) => Some((place, look.started())),
         Late::Waiting | Late::Never => None,
     }
 }
@@ -1035,6 +1047,12 @@ impl GitHangs {
         }
     }
 
+    /// Whether a git has the config open or waits to open it now. A git found
+    /// there is handed the end of the pipe and reads an empty config.
+    pub(crate) fn git_has_it_open(&self) -> bool {
+        matches!(Self::reader_at(&self.pipe), Reader::There(_))
+    }
+
     /// Hand the text to whoever has the pipe open, through `writer`, an open of
     /// the pipe to write that a reader allowed. The text is written only when
     /// nothing written before is still unread, and `writer` is held until all
@@ -1459,5 +1477,27 @@ mod tests {
             .expect("the late reader is still waiting on the pipe")
             .expect("the pipe read");
         assert_eq!(String::from_utf8_lossy(&read), "text\n");
+    }
+
+    /// Whoever joins a look already under way is told when that look began,
+    /// not when it joined.
+    #[test]
+    fn a_place_found_by_a_look_joined_under_way_carries_that_looks_start() {
+        let root = ScratchDir::new();
+        let slow = folder(&root, "slow");
+        let silenced = silence(&slow);
+        let under_way = look(&slow);
+        let began = under_way.started();
+        std::thread::sleep(Duration::from_millis(20));
+        let speaks = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(silenced);
+        });
+
+        let joined = place_now_and_when(&slow);
+        speaks.join().expect("the folder speaks");
+
+        let (_, looked) = joined.expect("an answer");
+        assert_eq!(looked, began);
     }
 }

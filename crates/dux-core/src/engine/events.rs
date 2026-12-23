@@ -2541,6 +2541,7 @@ impl Engine {
             mut request,
             client,
             spawn_ticket: _spawn_ticket,
+            held_back,
         } = data;
         self.tracked_launch_ready(&mut request);
         let session = request.session.clone();
@@ -2557,7 +2558,12 @@ impl Engine {
 
         if let AgentLaunchKind::Create { status_op_id, .. } = &request.kind {
             let status_op_id = status_op_id.clone();
-            return self.process_create_launch_ready(request, client, &status_op_id);
+            let created = self.process_create_launch_ready(request, client, &status_op_id);
+            // A create's tab is new, so a committed create kept its launch.
+            if matches!(created.0.view, AgentLaunchReadyView::CreateCommitted { .. }) {
+                self.say_started_with_global_variables_only(&created.0.session, held_back);
+            }
+            return created;
         }
 
         // Non-Create branches share the "drop on missing session" guard.
@@ -2612,6 +2618,7 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
+            self.say_started_with_global_variables_only(&session, held_back);
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
             // A tracked reopen that fails shows its card; only an untracked
@@ -2651,6 +2658,25 @@ impl Engine {
             },
             None,
         )
+    }
+
+    /// Tell the person why agent `session`, whose launch the engine kept,
+    /// started with the global environment variables only, when `held_back`
+    /// says they were.
+    fn say_started_with_global_variables_only(
+        &self,
+        session: &AgentSession,
+        held_back: Option<crate::prose::Prose>,
+    ) {
+        if let Some(why) = held_back {
+            self.post_status(crate::engine::StatusUpdate::warning(
+                crate::prose::Prose::new()
+                    .text("Agent ")
+                    .quoted(session.display_label())
+                    .text(" started with the global environment variables only. ")
+                    .then(why),
+            ));
+        }
     }
 
     fn pin_launched_provider_if_different(
@@ -2796,14 +2822,15 @@ impl Engine {
             // request, so ask once now; a pinned copy was resolved moments ago.
             self.spawn_pr_check_for_session(&session.id, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
-        let startup_result_error = startup_result.and_then(|r| r.status.err());
+        let startup_failed = startup_result.and_then(|r| r.ended().err());
 
         // Resolve the shared create op engine-side so both surfaces replace the
         // create busy with the SAME final (success line or startup-failure).
-        let create_outcome = match &startup_result_error {
-            Some(error) => CreateLaunchOutcome::StartupFailed {
+        let create_outcome = match &startup_failed {
+            Some(failed) => CreateLaunchOutcome::StartupFailed {
                 branch_name: session.display_label(),
-                error: error.clone(),
+                error: failed.said.clone(),
+                log_kept: failed.log_kept,
                 notes: status_notes.map(|notes| *notes),
             },
             None => CreateLaunchOutcome::Committed {
@@ -2824,7 +2851,7 @@ impl Engine {
                 status_quiet,
                 view: AgentLaunchReadyView::CreateCommitted {
                     status_message,
-                    startup_result_error,
+                    startup_result_error: startup_failed.map(|failed| failed.said),
                 },
             },
             create_final,
@@ -3340,6 +3367,7 @@ impl Engine {
         // later is dropped by the `FolderRepoStatusReady` handler's own
         // still-exists check; this clears the one already stored.
         self.folder_repo_statuses.remove(&session.id);
+        self.folder_looks.forget(&session.id);
         // And where its folder led, unless another agent writes it the same way.
         self.forget_real_folder_of(&session);
         // So does the changed-files failure streak: an agent that is gone owes
@@ -6180,9 +6208,9 @@ impl Engine {
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
+        looked: std::time::Instant,
     ) -> EventReaction {
-        self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.to_string()));
-        let changed = self.apply_folder_repo_status(session_id, status);
+        let changed = self.apply_folder_repo_status(session_id, status, looked);
         if !changed || self.watched_session_id.as_deref() != Some(session_id) {
             return EventReaction::Nothing;
         }
@@ -6297,7 +6325,31 @@ impl Engine {
                 worktree,
                 read,
             } => self.process_changed_files_ready(outcome, &worktree, read),
-            WorkerEvent::FolderRepoStatusReady { session_id, status } => {
+            WorkerEvent::FolderRepoStatusReady {
+                session_id,
+                status,
+                looked,
+                probe,
+            } => {
+                // A verdict for an agent that is gone leaves nothing behind.
+                if self.session_by_id(&session_id).is_none() {
+                    self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id));
+                    return EventReaction::Nothing;
+                }
+                if let Some(token) = probe {
+                    let answered = self.folder_looks.probe_answered(&session_id, token);
+                    if answered.ends_probe {
+                        self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.clone()));
+                    }
+                    if answered.probe_again {
+                        self.spawn_folder_repo_probe(&session_id);
+                    }
+                }
+                // A look that began before the one behind the verdict held
+                // says nothing newer about the folder.
+                if !self.folder_looks.is_newest(&session_id, looked) {
+                    return EventReaction::Nothing;
+                }
                 // A look that finds the folder gone ends what was known of
                 // where it led.
                 let gone = (status == crate::git::FolderRepoStatus::Missing)
@@ -6308,7 +6360,7 @@ impl Engine {
                     crate::folder_wait::note_gone(std::path::Path::new(written));
                     self.learn_real_folder(written.clone(), super::FolderLead::NoSuchFolder);
                 }
-                let reaction = self.process_folder_repo_status_ready(&session_id, status);
+                let reaction = self.process_folder_repo_status_ready(&session_id, status, looked);
                 if gone.is_some() {
                     self.with_parked_launches_dispatched(reaction)
                 } else {
@@ -9878,6 +9930,8 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
             session_id: "deleted".into(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            looked: std::time::Instant::now(),
+            probe: None,
         });
 
         assert!(matches!(reaction, EventReaction::Nothing));
@@ -11343,6 +11397,7 @@ mod tests {
                 .expect("spawn cat");
         let data = AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: AgentLaunchRequest {
                 tab_id: tab.clone(),
                 provider: session.provider.clone(),
@@ -11402,6 +11457,7 @@ mod tests {
         );
         let data = AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: AgentLaunchRequest {
                 tab_id: tab.clone(),
                 provider: session.provider.clone(),

@@ -282,9 +282,11 @@ pub(crate) fn managed_not_a_worktree_prose(worktree: &Path) -> Prose {
 /// The refusal when git, asked right before a command, found an agent's
 /// folder no longer what dux last found it: dux did not `doing` ("push",
 /// "stage the file"), then `state` says what is there.
-pub(crate) fn folder_check_refusal(agent_name: &str, doing: &str, state: Prose) -> Prose {
+pub(crate) fn folder_check_refusal(agent_name: &str, doing: Prose, state: Prose) -> Prose {
     Prose::new()
-        .text(format!("dux did not {doing} for agent "))
+        .text("dux did not ")
+        .then(doing)
+        .text(" for agent ")
         .quoted(agent_name)
         .text(". ")
         .then(state)

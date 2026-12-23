@@ -654,8 +654,9 @@ pub struct AgentLaunchRequest {
 pub struct ProjectEnvGate {
     /// What git must find at the agent's folder.
     pub check: crate::engine::FolderCheck,
-    /// The global variables with the project's overlaid.
-    pub env: Vec<(String, String)>,
+    /// The global variables with the project's overlaid, or the refusal
+    /// naming the one that cannot be resolved.
+    pub env: Result<Vec<(String, String)>, crate::status_text::StatusText>,
     /// The project's name, for the sentence when its variables are held back.
     pub project: String,
 }
@@ -802,6 +803,9 @@ pub struct AgentLaunchReadyData {
     /// The spawn's ticket, kept until the engine has registered the new
     /// session (see [`crate::process_sessions::SpawnGate`]).
     pub spawn_ticket: Option<crate::process_sessions::SpawnTicket>,
+    /// Why the launch started with the global environment variables only,
+    /// told once the engine keeps it; `None` when nothing was held back.
+    pub held_back: Option<crate::prose::Prose>,
 }
 
 impl std::fmt::Debug for AgentLaunchReadyData {
@@ -809,6 +813,7 @@ impl std::fmt::Debug for AgentLaunchReadyData {
         f.debug_struct("AgentLaunchReadyData")
             .field("request", &self.request)
             .field("spawn_ticket", &self.spawn_ticket)
+            .field("held_back", &self.held_back)
             .finish_non_exhaustive()
     }
 }
@@ -1104,6 +1109,11 @@ pub enum WorkerEvent {
         session_id: String,
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
+        /// When the look that found it began: a verdict from a look older than
+        /// the one behind the verdict held is dropped.
+        looked: std::time::Instant,
+        /// The engine's probe this answers; `None` for every other look.
+        probe: Option<crate::engine::ProbeToken>,
     },
     /// Where an agent's folder leads, sent by the folder probe before it asks
     /// git about the folder.
