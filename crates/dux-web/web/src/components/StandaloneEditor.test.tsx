@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import {
@@ -42,9 +42,14 @@ vi.mock("@/lib/store", async (importOriginal) => {
     ...actual,
     useDux: () => mockState,
     leaveStandaloneEditor: (...a: unknown[]) => leaveStandaloneEditor(...a),
+    editorSyncActiveTab: (...a: Parameters<typeof actual.editorSyncActiveTab>) => {
+      editorSyncActiveTab(...a)
+      actual.editorSyncActiveTab(...a)
+    },
   }
 })
 const leaveStandaloneEditor = vi.fn()
+const editorSyncActiveTab = vi.fn()
 
 vi.mock("@/lib/fileApi", () => ({
   fileApi: {
@@ -825,6 +830,44 @@ describe("the phone's explorer", () => {
   it("hides when a file opens in place of the preview tab", async () => {
     await openTreeThen(() => ({ ...tabs("src/other.ts"), editorFileOpens: mockState.editorFileOpens + 1 }))
     await waitFor(() => expect(explorerHidden()).toBe(true))
+  })
+
+  // Back from a file lands on the tree's address with the file's tab still
+  // open, and Forward lands on the file again.
+  it("shows when the address goes back to the tree, and hides when it comes back to the file", async () => {
+    const { StandaloneEditorShell } = await import("@/components/StandaloneEditor")
+    const { rerender } = await mount(true, false)
+    await waitFor(() => expect(explorerHidden()).toBe(true))
+    const route = (path: string | null) =>
+      act(() => {
+        baseState({ editorRoute: { root: agentRoot(SESSION), mode: "file", path } })
+        rerender(<StandaloneEditorShell />)
+      })
+    route(null)
+    await waitFor(() => expect(explorerHidden()).toBe(false))
+    route(PATH)
+    await waitFor(() => expect(explorerHidden()).toBe(true))
+  })
+
+  // Picking the file already in front changes no tab, so nothing else tells
+  // the address that the tree was left for it.
+  it("tells the address when the file picked from the tree is the one already open", async () => {
+    const { fileApi } = await import("@/lib/fileApi")
+    vi.mocked(fileApi.tree).mockResolvedValue({
+      dir: "",
+      entries: [{ name: "a.ts", path: PATH, is_dir: false, is_symlink: false, expandable: false }],
+    })
+    const { StandaloneEditorShell } = await import("@/components/StandaloneEditor")
+    const { rerender } = await mount(true, false)
+    act(() => {
+      baseState({ editorRoute: { root: agentRoot(SESSION), mode: "file", path: null } })
+      rerender(<StandaloneEditorShell />)
+    })
+    await waitFor(() => expect(explorerHidden()).toBe(false))
+    editorSyncActiveTab.mockClear()
+    fireEvent.click(await within(screen.getByTestId("editor-explorer")).findByText("a.ts"))
+    await waitFor(() => expect(explorerHidden()).toBe(true))
+    expect(editorSyncActiveTab).toHaveBeenCalledWith(agentRoot(SESSION), "file", PATH, expect.anything())
   })
 
   // The panel library reports a collapse to the toggle from the browser's

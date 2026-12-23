@@ -2,10 +2,12 @@
 // mirror `config_schema()` in `crates/dux-tui/src/config.rs` (curated safe subset).
 
 import type { Bootstrap } from "./bootstrapApi"
+import { isApplePlatform } from "./platform"
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
 } from "./terminalFont"
+import { primaryModifierLabel } from "./termkeys"
 
 /** Which surface a setting affects; `signin` is the shared web login
  * gate rather than a per-surface preference. */
@@ -106,6 +108,12 @@ export const DEFAULT_HINT_TOAST_LIMIT = 12
 const MAX_UPLOAD_PASTED_TEXT_CHARS = 100_000
 const MIN_UPLOAD_PASTED_TEXT_CHARS = 200
 const DEFAULT_UPLOAD_PASTED_TEXT_CHARS = 4_000
+
+/** The long-paste help names the paste-as-text chord (`forcesTextPaste`), which
+ * is fixed rather than a binding, with the modifier of the machine the page runs on. */
+export function uploadPastedTextDescription(isMac: boolean): string {
+  return `Paste more than this many characters into an agent and dux saves the text as a .txt file in the upload folder and pastes that file's path instead, into the message box on a phone or straight at the prompt otherwise. An agent's context window is finite, but it can read a document when it needs to, so a path costs it almost nothing while a wall of text costs the window either way. To paste text as text just this once, hold ${primaryModifierLabel(isMac)} and Shift while you press V. Never applies to a terminal, where a long paste is usually a command. Anything between 1 and ${MIN_UPLOAD_PASTED_TEXT_CHARS} is raised to ${MIN_UPLOAD_PASTED_TEXT_CHARS}; use 0 to switch it off.`
+}
 
 export const SETTINGS: SettingDescriptor[] = [
   {
@@ -245,8 +253,7 @@ export const SETTINGS: SettingDescriptor[] = [
   {
     key: "ui.upload_pasted_text_chars",
     label: "Save long pastes as a file",
-    description:
-      `Paste more than this many characters into an agent and dux saves the text as a .txt file in the upload folder and pastes that file's path instead, into the message box on a phone or straight at the prompt otherwise. An agent's context window is finite, but it can read a document when it needs to, so a path costs it almost nothing while a wall of text costs the window either way. Press Ctrl+Shift+v (Cmd+Shift+v on a Mac) to paste text as text just this once. Never applies to a terminal, where a long paste is usually a command. Anything between 1 and ${MIN_UPLOAD_PASTED_TEXT_CHARS} is raised to ${MIN_UPLOAD_PASTED_TEXT_CHARS}; use 0 to switch it off.`,
+    description: uploadPastedTextDescription(isApplePlatform()),
     surface: "web",
     topic: "typing",
     control: {

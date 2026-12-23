@@ -1146,7 +1146,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-2 px-2 pt-2 pb-3">
+      {/* A phone's toasts start below this header, so its Sort and search stay reachable. */}
+      <div data-toast-clear className="flex flex-col gap-2 px-2 pt-2 pb-3">
         <div className="@container/list-header flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">
             Agents &amp; Terminals
