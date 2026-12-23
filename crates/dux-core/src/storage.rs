@@ -11,6 +11,14 @@ use crate::config::ProjectConfig;
 use crate::model::{AgentSession, AgentTab, ProviderKind, SessionStatus};
 use crate::text::count_of;
 
+mod records;
+
+pub use records::{
+    DuxMadeWorktree, NewWorktreeRecord, RecordProject, UnsettledWorktree, WorktreeBranchOrigin,
+    WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow, WorktreeState,
+    WorktreeStateReason,
+};
+
 /// A stored PR association loaded from the database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredPr {
@@ -363,6 +371,7 @@ impl SessionStore {
         self.migrate_housekeeping_tables()?;
         self.migrate_branch_history()?;
         self.migrate_session_pull_requests()?;
+        records::migrate(&self.conn)?;
         // The slot-tab passes run last, after `agent_tabs` exists; a failure in one
         // aborts the open rather than leaving the workspace unaddressable.
         self.sweep_orphan_agent_tabs()?;
