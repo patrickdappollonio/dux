@@ -1154,6 +1154,52 @@ impl Engine {
             || self.pending_deletions.contains(session_id)
     }
 
+    /// Other projects' agents whose delete, or whose project's, has not yet
+    /// decided which branches it removes, each with its project's checkout.
+    pub(crate) fn undecided_deletes_elsewhere(
+        &self,
+        project_id: &str,
+    ) -> Vec<(String, std::path::PathBuf)> {
+        self.sessions
+            .iter()
+            .filter_map(|session| {
+                let managed = session.workspace.as_managed()?;
+                if managed.project_id == project_id {
+                    return None;
+                }
+                let own = self
+                    .removal_coordination
+                    .mount_checks
+                    .contains_key(&session.id)
+                    || (self.delete_is_under_way(&session.id)
+                        && !self
+                            .removal_coordination
+                            .running_in_project
+                            .contains_key(&session.id)
+                        && !self
+                            .pending_group_removals
+                            .iter()
+                            .any(|group| group.removal.session_id == session.id));
+                let projects = self
+                    .removal_coordination
+                    .project_deletions
+                    .get(&managed.project_id)
+                    .is_some_and(|deletion| deletion.phase != DeletionPhase::Removing);
+                if !own && !projects {
+                    return None;
+                }
+                let checkout = self
+                    .projects
+                    .iter()
+                    .find(|project| project.id == managed.project_id)
+                    .map_or(managed.worktree_path.as_str(), |project| {
+                        project.path.as_str()
+                    });
+                Some((session.id.clone(), std::path::PathBuf::from(checkout)))
+            })
+            .collect()
+    }
+
     /// Save the project list without the project being deleted.
     fn persist_project_removal(&mut self, project_id: &str) -> crate::engine::ProjectSave {
         let subject = self

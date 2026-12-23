@@ -401,6 +401,15 @@ const VETTED: &[(&str, Vetted, &str)] = &[
          its paths shortened against the home folder",
     ),
     (
+        "dux_core::project_prose::project_lost_commits_prose",
+        Vetted::Function(
+            "crates/dux-core/src/project_prose.rs",
+            "project_lost_commits_prose",
+        ),
+        "the sentence for the commits a project delete loses with an agent's branches, or why \
+         dux could not count them; it only formats",
+    ),
+    (
         "dux_core::worktree_manager::DirtyState",
         Vetted::Type("crates/dux-core/src/worktree_manager.rs", "DirtyState"),
         "what git said of a worktree's uncommitted files, and whether that means work to lose",

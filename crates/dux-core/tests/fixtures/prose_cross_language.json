@@ -629,6 +629,24 @@
       ]
     },
     {
+      "what": "the commits a project delete loses while another delete in the repository has not decided its branches",
+      "sentence": "delete_project_lost_commits",
+      "args": {
+        "agent": "cache-warmup",
+        "lost": {
+          "failed": "another delete is under way in this repository"
+        }
+      },
+      "segments": [
+        "dux could not count the commits in ",
+        {
+          "name": "cache-warmup",
+          "quoted": false
+        },
+        " that are on no branch that stays (another delete is under way in this repository); check its branches before deleting the project."
+      ]
+    },
+    {
       "what": "removing a project with no agents",
       "sentence": "remove_project_confirm",
       "args": {

@@ -448,7 +448,7 @@ pub fn remove_managed_worktree(
     requested: &Path,
     asked: RemovalAsked,
 ) -> Result<RemovalOutcome, String> {
-    remove_managed_worktree_once(project, paths, sessions, requested, asked)
+    remove_managed_worktree_once(project, paths, sessions, requested, asked, None)
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -464,13 +464,15 @@ fn refused_for_its_maker(maker: ManagerMaker, asked: RemovalAsked) -> Option<Rem
 }
 
 /// [`remove_managed_worktree`], one git attempt, its error kept typed so a caller
-/// can tell a failure worth another try.
+/// can tell a failure worth another try; on `lease`, the branch it deletes is
+/// said again as git's listing names it right before the deletion.
 fn remove_managed_worktree_once(
     project: &Project,
     paths: &DuxPaths,
     sessions: &[AgentSession],
     requested: &Path,
     asked: RemovalAsked,
+    lease: Option<&crate::worktree_ops::RemovalLease>,
 ) -> anyhow::Result<RemovalOutcome> {
     let repo_path = PathBuf::from(&project.path);
     let worktrees = git::list_worktrees(&repo_path)?;
@@ -493,6 +495,9 @@ fn remove_managed_worktree_once(
                 return Ok(refused);
             }
             if let Some(branch) = branch_to_delete(asked.branch(), branch.as_deref()) {
+                if let Some(lease) = lease {
+                    lease.note_deleting_branch(&repo_path, branch);
+                }
                 // The user asked for the branch too: `remove_worktree` deletes the
                 // branch the worktree is on, and an unheld worktree has no recorded birth.
                 let removed = git::remove_worktree(&repo_path, &path, branch, None)?;
@@ -1051,8 +1056,8 @@ impl AdmittedRemoval {
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked).map_err(
-                    |err| {
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked, Some(&lease))
+                    .map_err(|err| {
                         crate::leftover_folders::record_if_leftover(
                             &paths.sessions_db_path,
                             Path::new(&project.path),
@@ -1060,8 +1065,7 @@ impl AdmittedRemoval {
                             None,
                             err,
                         )
-                    },
-                )
+                    })
             },
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),

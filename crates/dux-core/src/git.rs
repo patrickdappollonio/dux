@@ -577,18 +577,45 @@ pub fn top_level_common_dir(path: &Path) -> Option<PathBuf> {
 /// not name both, as for a folder in no work tree, a bare repository or git's
 /// own internals.
 pub fn work_tree_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let out = git_program()
-        .arg("-C")
-        .arg(path)
-        .args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-        ])
+    let out = work_tree_identity_command(path)
         .stdin(Stdio::null())
         .output()
         .ok()?;
+    work_tree_identity_from(&out)
+}
+
+/// [`work_tree_identity`], with git stopped at `timeout`: `None` too when git
+/// has not answered by then.
+pub(crate) fn work_tree_identity_within(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Option<(PathBuf, PathBuf)> {
+    match crate::bounded_command::run_command_with_timeout(
+        work_tree_identity_command(path),
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(out) => work_tree_identity_from(&out),
+        crate::bounded_command::CommandOutcome::TimedOut
+        | crate::bounded_command::CommandOutcome::Failed(_)
+        | crate::bounded_command::CommandOutcome::NotFound(_) => None,
+    }
+}
+
+fn work_tree_identity_command(path: &Path) -> Command {
+    let mut command = git_program();
+    command.arg("-C").arg(path).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ]);
+    command
+}
+
+fn work_tree_identity_from(out: &std::process::Output) -> Option<(PathBuf, PathBuf)> {
     if !out.status.success() {
         return None;
     }

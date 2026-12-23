@@ -1828,7 +1828,14 @@ pub struct ProjectDeleteBranches {
     /// leaves the removals be, and a branch they may delete in the project's
     /// repository does not stay.
     pub(crate) leaving: Vec<Leaving>,
+    /// The checkouts of projects with a delete under way that has not yet
+    /// decided which branches it removes, sorted.
+    pub(crate) undecided: Vec<std::path::PathBuf>,
 }
+
+/// Why dux cannot count an agent's commits while a delete under way in the
+/// repository has not decided which branches it removes.
+const ANOTHER_DELETE_UNDECIDED: &str = "another delete is under way in this repository";
 
 /// The branches one worktree removal under way may delete.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2024,7 +2031,14 @@ pub fn project_lost_commits(
         ));
     }
     // A commit on two branches that may both go is counted as lost with each.
-    let leaving: Vec<String> = leaving_in(repo, &inputs.leaving);
+    let mut ours = SameRepository::as_checkout(repo);
+    let leaving: Vec<String> = inputs
+        .leaving
+        .iter()
+        .filter(|removal| ours.holds(&removal.repo))
+        .flat_map(|removal| removal.branches.iter().cloned())
+        .collect();
+    let undecided = inputs.undecided.iter().any(|checkout| ours.holds(checkout));
     let all_going: Vec<&str> = going
         .iter()
         .flat_map(|going| going.may_go.iter().map(String::as_str))
@@ -2043,7 +2057,22 @@ pub fn project_lost_commits(
                 (Ok(branches), Ok(local)) => {
                     let oids: Vec<&str> =
                         branches.iter().map(|branch| branch.oid.as_str()).collect();
-                    count_at(repo, &oids, &all_going, local)
+                    let counted = count_at(repo, &oids, &all_going, local);
+                    if undecided {
+                        counted.and_then(|counted| {
+                            // The count stands only when it is the same with
+                            // every branch of the repository gone.
+                            let every: Vec<&str> = local.iter().map(String::as_str).collect();
+                            let most = count_at(repo, &oids, &every, local)?;
+                            if most.count == counted.count {
+                                Ok(counted)
+                            } else {
+                                Err(ANOTHER_DELETE_UNDECIDED.to_string())
+                            }
+                        })
+                    } else {
+                        counted
+                    }
                 }
                 (Ok(_), Err(err)) => Err(crate::git::unpushed_count_failure_reason(err)),
             },
@@ -2051,29 +2080,49 @@ pub fn project_lost_commits(
         .collect()
 }
 
-/// The branches of `leaving` that go from the repository checked out at
-/// `repo`. A removal whose checkout git cannot name a repository for is
-/// counted as in it, so the commits it may take are not said to stay.
-/// Blocking: runs git.
-fn leaving_in(repo: &Path, leaving: &[Leaving]) -> Vec<String> {
-    use crate::worktree_ops::path_key;
-    let common_dir = |path: &Path| crate::git::work_tree_identity(path).map(|(_, common)| common);
-    let ours = common_dir(repo);
-    let mut in_ours: std::collections::HashMap<std::path::PathBuf, bool> =
-        std::collections::HashMap::new();
-    leaving
-        .iter()
-        .filter(|removal| {
-            *in_ours.entry(path_key(&removal.repo)).or_insert_with(|| {
-                path_key(&removal.repo) == path_key(repo)
-                    || match (common_dir(&removal.repo), &ours) {
-                        (Some(its), Some(ours)) => its == *ours,
-                        _ => true,
-                    }
-            })
-        })
-        .flat_map(|removal| removal.branches.iter().cloned())
-        .collect()
+/// Which checkouts are of the repository checked out at one path, asked of
+/// git once for each.
+struct SameRepository {
+    checkout: std::path::PathBuf,
+    common_dir: Option<std::path::PathBuf>,
+    asked: std::collections::HashMap<std::path::PathBuf, bool>,
+}
+
+impl SameRepository {
+    /// For the repository checked out at `checkout`. Blocking: runs git.
+    fn as_checkout(checkout: &Path) -> Self {
+        Self {
+            checkout: crate::worktree_ops::path_key(checkout),
+            common_dir: common_dir_answering(checkout),
+            asked: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Whether `checkout` is of the same repository; one git cannot name, or
+    /// whose folder does not answer, counts as of it. Blocking: runs git.
+    fn holds(&mut self, checkout: &Path) -> bool {
+        let key = crate::worktree_ops::path_key(checkout);
+        if let Some(holds) = self.asked.get(&key) {
+            return *holds;
+        }
+        let holds = key == self.checkout
+            || match (common_dir_answering(checkout), &self.common_dir) {
+                (Some(its), Some(ours)) => its == *ours,
+                _ => true,
+            };
+        self.asked.insert(key, holds);
+        holds
+    }
+}
+
+/// The git common directory of the checkout at `path`; `None` when git names none
+/// or it or the folder does not answer within [`crate::folder_wait::SILENT_AFTER`].
+fn common_dir_answering(path: &Path) -> Option<std::path::PathBuf> {
+    if crate::folder_wait::silent_folder_holding(path).is_some() {
+        return None;
+    }
+    crate::git::work_tree_identity_within(path, crate::folder_wait::SILENT_AFTER)
+        .map(|(_, common)| common)
 }
 
 /// Counts uncommitted files in `worktree` without resolving or recording

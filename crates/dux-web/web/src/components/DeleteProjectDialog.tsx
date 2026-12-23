@@ -181,7 +181,8 @@ export function DeleteProjectDialog() {
   const agentCount = projectSessions.length
   const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
   // An agent's own delete starting or ending changes what this delete does
-  // with its branches, so git is asked again then too.
+  // with its branches, and another project's delete deciding which branches
+  // it removes changes which stay, so git is asked again then too.
   const agents = [
     ...projectSessions.map((s, index) => {
       const worktree = worktrees[index]

@@ -3437,7 +3437,9 @@ impl Engine {
     /// removal waiting or running may delete, of any project's agent or of
     /// the worktree manager, which the project delete leaves to them and
     /// which [`crate::branch_history::project_lost_commits`] keeps to the
-    /// project's repository. Read from memory only; the plans are made off
+    /// project's repository; and the checkouts of other projects with a delete
+    /// under way that has not yet decided which branches it removes, in whose
+    /// repository no count is certain. Read from memory only; the plans are made off
     /// this thread, from the agents' recorded branches, by
     /// [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
@@ -3500,16 +3502,25 @@ impl Engine {
                 })
             })
             .collect();
+        let mut undecided: Vec<std::path::PathBuf> = self
+            .undecided_deletes_elsewhere(project_id)
+            .into_iter()
+            .map(|(_, checkout)| checkout)
+            .collect();
+        undecided.sort();
+        undecided.dedup();
         crate::branch_history::ProjectDeleteBranches {
             db_path: self.paths.sessions_db_path.clone(),
             agents,
             leaving,
+            undecided,
         }
     }
 
     /// The ids of `project_id`'s agents whose own delete is under way: looking
     /// for a mount, ending what runs in the worktree, or removing it. An agent
-    /// whose removal is waiting or running is no longer among the agents.
+    /// whose removal is waiting or running is no longer among the agents. With
+    /// them, other projects' agents whose delete has not decided its branches.
     pub fn project_deletes_under_way(&self, project_id: &str) -> Vec<String> {
         let listed = self
             .sessions
@@ -3535,7 +3546,15 @@ impl Engine {
             .iter()
             .filter(|(_, running)| running.project_id == project_id)
             .map(|(session_id, _)| session_id.clone());
-        let mut ids: Vec<String> = listed.chain(parked).chain(running).collect();
+        let elsewhere = self
+            .undecided_deletes_elsewhere(project_id)
+            .into_iter()
+            .map(|(session_id, _)| session_id);
+        let mut ids: Vec<String> = listed
+            .chain(parked)
+            .chain(running)
+            .chain(elsewhere)
+            .collect();
         ids.sort();
         ids.dedup();
         ids

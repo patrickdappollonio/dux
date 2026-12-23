@@ -513,9 +513,11 @@ pub struct ProjectView {
     /// When the project was first added, RFC 3339, empty when no store row exists
     /// yet.
     pub created_at: String,
-    /// The ids of its agents whose own delete is under way, sorted; one whose
-    /// removal is waiting or running is no longer among the agents. A client
-    /// asks again what a delete of the project would lose when this changes.
+    /// The ids of its agents whose own delete is under way, and of other
+    /// projects' agents whose delete, or whose project's, has not yet decided
+    /// which branches it removes, sorted; one whose removal is waiting or
+    /// running is no longer among the agents. A client asks again what a
+    /// delete of the project would lose when this changes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deletes_under_way: Vec<String>,
 }

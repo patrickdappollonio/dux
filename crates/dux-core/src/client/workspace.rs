@@ -1887,12 +1887,40 @@ struct DeleteWorktreesPlan {
     holding: Vec<String>,
     #[serde(default)]
     holding_others: Vec<String>,
+    #[serde(default)]
+    lost_commits: Vec<LostCommitsReply>,
+}
+
+/// What a project delete loses in commits with one agent's branches, as the
+/// running dux answers: the count, or why it could not count.
+#[derive(Deserialize)]
+struct LostCommitsReply {
+    session_id: String,
+    count: Option<u32>,
+    has_remote_refs: Option<bool>,
+    error: Option<String>,
+}
+
+impl LostCommitsReply {
+    fn answer(&self) -> crate::delete_agent_prose::UnpushedAnswer {
+        match (self.count, self.has_remote_refs) {
+            (Some(count), Some(has_remote_refs)) => Ok(crate::git::UnpushedCommits {
+                count,
+                has_remote_refs,
+            }),
+            _ => Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "no count came back".to_string())),
+        }
+    }
 }
 
 /// `dux projects rm <p>`.
 ///
-/// With the worktrees deleted, each agent's uncommitted files are noted before the question, in
-/// the agent delete dialogs' words; a count that fails is noted, not a reason to stop the removal.
+/// With the worktrees deleted, the worktrees that go, each agent's uncommitted files and the
+/// commits its branches take with them are noted before the question, in the delete dialogs'
+/// words; a count that fails is noted, not a reason to stop the removal.
 ///
 /// # Errors
 ///
@@ -1982,20 +2010,50 @@ pub fn projects_rm(
     )
     .forced(if_attached);
     if delete_worktrees {
-        let notes: Vec<String> = agents
+        planned.notice = delete_notice(client, &project.id, &agents, &plan);
+    }
+    Ok(planned)
+}
+
+/// What `dux projects rm --delete-worktrees` says before it asks: the
+/// worktrees that go, then each agent's uncommitted files and the commits its
+/// branches take with them; `None` when there is nothing to say.
+fn delete_notice(
+    client: &Client,
+    project_id: &str,
+    agents: &[Agent],
+    plan: &DeleteWorktreesPlan,
+) -> Option<String> {
+    let mut notes: Vec<String> = Vec::new();
+    match plan.removed.as_slice() {
+        [] => {}
+        [path] => notes.push(format!("The worktree at {path} is deleted.")),
+        [rest @ .., last] => notes.push(format!(
+            "The worktrees at {} and {last} are deleted.",
+            rest.join(", ")
+        )),
+    }
+    notes.extend(
+        agents
             .iter()
             .filter(|agent| {
                 agent.workspace.is_managed()
-                    && agent.workspace.belongs_to_project(&project.id)
+                    && agent.workspace.belongs_to_project(project_id)
                     && plan.removed.iter().any(|path| path == agent.directory())
             })
             .filter_map(|agent| {
                 uncommitted_note(&agent.name(), &read_uncommitted_files(client, agent))
-            })
-            .collect();
-        planned.notice = (!notes.is_empty()).then(|| notes.join("\n"));
-    }
-    Ok(planned)
+            }),
+    );
+    notes.extend(plan.lost_commits.iter().filter_map(|lost| {
+        let name = agents
+            .iter()
+            .find(|agent| agent.id == lost.session_id)
+            .map_or_else(|| lost.session_id.clone(), Agent::name);
+        crate::project_prose::project_lost_commits_prose(&name, &lost.answer())
+            .map(|prose| prose.plain())
+    }));
+    (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
 /// `dux projects set-base <p> <branch>`: switch the project's folder to
@@ -6812,7 +6870,11 @@ mod projects_rm_tests {
             "/api/v1/projects/p1/delete-worktrees" => Reply::json(
                 200,
                 r#"{"removed":["/wt/dirty","/wt/clean","/wt/stuck"],"holding":[],
-                    "holding_others":[],"persons":[]}"#,
+                    "holding_others":[],"persons":[],"lost_commits":[
+                    {"session_id":"dirty","count":2,"has_remote_refs":true,"error":null},
+                    {"session_id":"clean","count":0,"has_remote_refs":true,"error":null},
+                    {"session_id":"stuck","count":null,"has_remote_refs":null,
+                     "error":"another delete is under way in this repository"}]}"#,
             ),
             "/api/v1/sessions/dirty/uncommitted-files"
             | "/api/v1/sessions/elsewhere/uncommitted-files"
@@ -6892,19 +6954,27 @@ mod projects_rm_tests {
         assert!(!notice.contains("in dirty"), "{notice}");
     }
 
-    /// Deleting the worktrees says first, one line per worktree of the
-    /// project's agents, how many files in it are not committed, in the
-    /// delete dialogs' words, or that dux could not look; a clean worktree,
+    /// Deleting the worktrees says first which of them go, then, one line per
+    /// worktree of the project's agents, how many files in it are not
+    /// committed, in the delete dialogs' words, or that dux could not look,
+    /// and per agent the commits its branches take with them, or why dux
+    /// could not count them; a clean worktree, a branch that loses nothing,
     /// another project's agent and a standalone agent say nothing.
     #[test]
-    fn deleting_the_worktrees_says_how_many_uncommitted_files_go_with_them() {
+    fn deleting_the_worktrees_says_what_goes_with_them() {
         let (planned, asked) = plan(Worktrees::Delete);
         assert_eq!(
             planned.notice.as_deref(),
             Some(
-                "3 files in dirty aren't committed and will be deleted.\n\
+                "The worktrees at /wt/dirty, /wt/clean and /wt/stuck are deleted.\n\
+                 3 files in dirty aren't committed and will be deleted.\n\
                  dux could not look for uncommitted files in stuck (git timed out); check it \
-                 before deleting it."
+                 before deleting it.\n\
+                 2 commits in dirty are on no branch that stays and on no remote, and will be \
+                 deleted.\n\
+                 dux could not count the commits in stuck that are on no branch that stays \
+                 (another delete is under way in this repository); check its branches before \
+                 deleting the project."
             )
         );
         assert!(
@@ -10606,7 +10676,10 @@ mod external_worktree_tests {
         });
         assert_eq!(
             planned.notice.as_deref(),
-            Some("3 files in feat aren't committed and will be deleted.")
+            Some(
+                "The worktree at /wt/feat is deleted.\n\
+                 3 files in feat aren't committed and will be deleted."
+            )
         );
         assert_eq!(
             planned.question,
