@@ -37,14 +37,20 @@ export interface Placement {
 export const LEFT_WINDOWS_OPACITY = 0.65;
 
 /**
+ * The terminal UI window's top, as a fraction of the stage's height: the lower, the more shows
+ * of the web UI window behind it. The agents list under it follows, its heading kept in view.
+ */
+export const TUI_TOP = 0.27;
+
+/**
  * The order they arrive in. On the right, the palette, the window nearest the text, is the
  * furthest away and the faintest, so it never competes with the words.
  */
 export const PLACEMENTS: Record<PaneKey, Placement> = {
   palette: { side: "right", x: 0.02, y: 0.03, z: -620, ry: 8, rx: 6, opacity: 0.35 },
   web: { side: "right", x: 0.4, y: 0.02, z: -340, ry: -18, rx: 5, opacity: 0.9 },
-  roster: { side: "right", x: 0.02, y: 0.6, z: -200, ry: 12, rx: -4, opacity: 0.8 },
-  tui: { side: "right", x: 0.08, y: 0.21, z: 0, ry: -14, rx: 3, opacity: 1 },
+  roster: { side: "right", x: 0.02, y: TUI_TOP + 0.4, z: -200, ry: 12, rx: -4, opacity: 0.8 },
+  tui: { side: "right", x: 0.08, y: TUI_TOP, z: 0, ry: -14, rx: 3, opacity: 1 },
   changes: { side: "right", x: 0.7, y: 0.16, z: 150, ry: -22, rx: 2, opacity: 1 },
   phone: { side: "right", x: 0.72, y: 0.46, z: 190, ry: -16, rx: -2, opacity: 1 },
   conversation: { side: "left", x: -70, y: 0.08, z: 0, ry: 18, rx: 4, opacity: LEFT_WINDOWS_OPACITY },

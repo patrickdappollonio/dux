@@ -67,3 +67,54 @@ describe("the hero's windows", () => {
     for (const key of right) expect(PLACEMENTS[nearest].opacity).toBeLessThanOrEqual(PLACEMENTS[key].opacity);
   });
 });
+
+// Where a window's top and bottom edges land on the screen at rest, with the stage's
+// perspective and the windows' scale but not their small turns, which move an edge by a few
+// pixels. The sizes are the windows' own, as Hero.astro and heroStage.ts draw them.
+const PERSPECTIVE = 1400;
+const HEIGHTS: Partial<Record<PaneKey, number>> = {
+  web: 560 * (900 / 1440),
+  tui: 36 * (4 / 0.6) * 1.32,
+  roster: 14 * (6 / 0.6) * 1.32,
+  changes: 7 * (6 / 0.6) * 1.32,
+  phone: 8 + 150 * (844 / 390),
+};
+const FADE = 144;
+
+function edges(key: PaneKey, stage: Stage) {
+  const { scale } = area(stage);
+  const place = PLACEMENTS[key];
+  const originY = stage.height * 0.45;
+  const depth = PERSPECTIVE / (PERSPECTIVE - place.z);
+  const onScreen = (y: number) => {
+    const scaled = stage.height * 0.4 + (y - stage.height * 0.4) * scale;
+    return originY + (scaled - originY) * depth;
+  };
+  const top = place.y * stage.height;
+  return { top: onScreen(top), bottom: onScreen(top + HEIGHTS[key]! * scale) };
+}
+
+// The hero is the screen less the site's 56-pixel header.
+const screens = [
+  [1024, 768],
+  [1280, 800],
+  [1440, 900],
+  [1920, 1080],
+].map(([width, height]) => stageAt(width, height - 56));
+
+describe("the terminal UI and the web UI windows", () => {
+  it.each(screens.map((stage) => [stage.width, stage]))("show the web UI's top bar, agents list and terminal above the terminal UI at %i wide", (_, stage) => {
+    const web = edges("web", stage);
+    const shown = (edges("tui", stage).top - web.top) / (web.bottom - web.top);
+    expect(shown).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it("keep the terminal UI in front of the web UI", () => {
+    expect(PLACEMENTS.tui.z).toBeGreaterThan(PLACEMENTS.web.z);
+  });
+
+  it.each(screens.map((stage) => [stage.width, stage]))("keep the terminal UI clear of the hero's fade and every window on the right inside the hero at %i wide", (_, stage) => {
+    expect(edges("tui", stage).bottom).toBeLessThanOrEqual(stage.height - FADE);
+    for (const key of Object.keys(HEIGHTS) as PaneKey[]) expect(edges(key, stage).bottom).toBeLessThanOrEqual(stage.height);
+  });
+});
