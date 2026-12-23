@@ -1453,6 +1453,86 @@ fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktr
     assert_eq!(a_terminal_opens_for(&mut engine, "s-fresh"), Ok(()));
 }
 
+/// A branch-sync pass begun before a recreate, whose write matches no record because the
+/// record holds the recreated folder by then, says nothing of programs left running in a
+/// folder dux cannot confirm, though a terminal of the agent runs there.
+#[test]
+fn a_pass_whose_write_matched_no_record_says_nothing_of_programs_left_running() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["fresh"]);
+    let worktree = worktrees[0].clone();
+    record_folder_identity(&engine.session_store, &worktree);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, &worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    let (took_tx, took_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    crate::engine::branch_sync_hooks::before_look(
+        &worktree,
+        Box::new(move || {
+            took_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+        }),
+    );
+    engine.spawn_branch_sync_worker();
+    took_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a pass took its plan");
+    moved_aside(&repo, &worktree);
+    recreated_on_its_record(&mut engine, "s-fresh", &worktree, before);
+    pump_until(&mut engine, |event| {
+        matches!(
+            event,
+            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+        )
+    });
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    engine
+        .create_companion_terminal("s-fresh", 24, 80)
+        .expect("a terminal runs in the recreated worktree");
+
+    go_tx.send(()).unwrap();
+    let mut said = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut passed = false;
+    loop {
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+        else {
+            if passed {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no pass came back");
+            continue;
+        };
+        passed |= matches!(event, crate::worker::WorkerEvent::BranchSyncReady(_));
+        if let crate::worker::WorkerEvent::PollerStatus(status) = &event {
+            said.push(status.message.clone());
+        }
+        let _ = engine.process_worker_event(event);
+    }
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("present", Some("recreated"))
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|sentence| sentence.contains("cannot confirm is the one it made")),
+        "{said:?}"
+    );
+}
+
 /// A look that read a record before a recreate and found the recreated folder at its path
 /// leaves the record present: it compared the folder with the identity recorded before.
 #[test]
