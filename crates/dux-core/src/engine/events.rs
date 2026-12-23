@@ -2796,14 +2796,16 @@ impl Engine {
             // request, so ask once now; a pinned copy was resolved moments ago.
             self.spawn_pr_check_for_session(&session.id, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
-        let startup_result_error = startup_result.and_then(|r| r.status.err());
+        let startup_failed = startup_result.and_then(|r| r.ended().err());
+        let startup_result_error = startup_failed.as_ref().map(|failed| failed.said.clone());
 
         // Resolve the shared create op engine-side so both surfaces replace the
         // create busy with the SAME final (success line or startup-failure).
-        let create_outcome = match &startup_result_error {
-            Some(error) => CreateLaunchOutcome::StartupFailed {
+        let create_outcome = match startup_failed {
+            Some(failed) => CreateLaunchOutcome::StartupFailed {
                 branch_name: session.display_label(),
-                error: error.clone(),
+                error: failed.said,
+                log_kept: failed.log_kept,
                 notes: status_notes.map(|notes| *notes),
             },
             None => CreateLaunchOutcome::Committed {

@@ -4338,8 +4338,8 @@ impl App {
             ])
         })
         .on_failure(move |failed: &crate::startup::StartupRunFailed| {
-            // A run git refused started nothing and wrote no log: its sentence is the whole answer.
-            if failed.refused {
+            // A run that kept no log says it all in its own sentence.
+            if !failed.log_kept {
                 return dux_core::engine::Final::error(failed.said.clone());
             }
             dux_core::engine::Final::error(dux_core::status_text![
@@ -20783,7 +20783,7 @@ mod tests {
                 "failed",
                 Err(crate::startup::StartupRunFailed {
                     said: dux_core::status_text::StatusText::plain("it exited 1"),
-                    refused: false,
+                    log_kept: true,
                 }),
             ),
         ] {

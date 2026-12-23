@@ -1281,8 +1281,10 @@ pub enum CreateLaunchOutcome {
     StartupFailed {
         /// The agent's name.
         branch_name: String,
-        /// Why the startup command failed.
+        /// Why the startup command failed: a whole sentence when no log was kept.
         error: StatusText,
+        /// Whether the run's log is there to open.
+        log_kept: bool,
         /// What the create's notes said, when it had any.
         notes: Option<StatusText>,
     },

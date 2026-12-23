@@ -4142,8 +4142,8 @@ impl Engine {
             ])
         })
         .on_failure(move |failed: &crate::startup::StartupRunFailed| {
-            // A run git refused started nothing and wrote no log: its sentence is the whole answer.
-            if failed.refused {
+            // A run that kept no log says it all in its own sentence.
+            if !failed.log_kept {
                 return crate::engine::Final::error(failed.said.clone());
             }
             // STICKY: provisioning stopped part-way, so the worktree is in an unknown state and

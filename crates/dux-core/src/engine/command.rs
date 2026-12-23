@@ -3198,21 +3198,23 @@ pub(super) fn create_launch_final(
         CreateLaunchOutcome::StartupFailed {
             branch_name,
             error,
+            log_kept,
             notes,
         } => {
             // Sticky: provisioning stopped part-way, so the message sends the
-            // user to the startup command logs, an action outside the toast; the
-            // create's notes follow the failure.
-            let failure = if let Some(cloned) = cloned {
-                cloned.startup_failed(branch_name, error)
-            } else {
-                crate::status_text![
+            // user to the startup command logs, an action outside the toast, or
+            // says why there is none; the create's notes follow the failure.
+            let failure = match (cloned, *log_kept) {
+                (Some(cloned), true) => cloned.startup_failed(branch_name, error),
+                (Some(cloned), false) => cloned.startup_failed_unlogged(error),
+                (None, true) => crate::status_text![
                     "Startup command failed for agent ",
                     q(branch_name),
                     ": ",
                     error.clone(),
                     ". Open the startup command logs for details."
-                ]
+                ],
+                (None, false) => error.clone(),
             };
             Final::error(match notes {
                 Some(notes) => {
@@ -4959,6 +4961,35 @@ mod tests {
             update.message
         );
         assert!(!staged_names(repo.path()).contains("new.txt"));
+    }
+
+    /// A create whose startup command kept no log, here because the agent was
+    /// deleted while it ran, sends nobody to the startup command logs; one
+    /// that kept its log does.
+    #[test]
+    fn a_create_whose_startup_command_kept_no_log_sends_nobody_to_it() {
+        let final_of = |log_kept| {
+            let outcome = crate::engine::CreateLaunchOutcome::StartupFailed {
+                branch_name: "otter".to_string(),
+                error: crate::status_text::StatusText::plain(
+                    "Agent otter was deleted while its startup command was running.",
+                ),
+                log_kept,
+                notes: None,
+            };
+            format!("{:?}", create_launch_final(&outcome, None))
+        };
+
+        assert!(
+            !final_of(false).contains("startup command logs"),
+            "{}",
+            final_of(false)
+        );
+        assert!(
+            final_of(true).contains("startup command logs"),
+            "{}",
+            final_of(true)
+        );
     }
 
     /// A pull asked in a folder no agent or project checkout has pulls
