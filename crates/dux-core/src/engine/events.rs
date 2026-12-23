@@ -6300,6 +6300,9 @@ impl Engine {
         ) {
             self.record_branch_minted_by_recreate(session_id);
         }
+        if outcome.is_ok() {
+            self.record_recreated_worktree(session_id);
+        }
         let Some(pending) = self.pending_recreate_ops.remove(session_id) else {
             // No op means no spinner is waiting on this checkout, which only a
             // synthesised completion reaches. There is nothing to answer.
@@ -6326,6 +6329,24 @@ impl Engine {
             );
         }
         self.settle_recreate(session_id, pending, outcome)
+    }
+
+    /// Record that the working copy of `session_id` was recreated on its worktree's record,
+    /// with no identity, which a look on this thread cannot read. A failure is logged.
+    fn record_recreated_worktree(&self, session_id: &str) {
+        let recorded = self
+            .session_store
+            .agent_worktree_record(session_id)
+            .and_then(|record| match record {
+                Some(record) => self.session_store.worktree_record_recreated(record, None),
+                None => Ok(()),
+            });
+        if let Err(err) = recorded {
+            logger::warn(&format!(
+                "could not record that the working copy of agent {session_id} was recreated: \
+                 {err:#}"
+            ));
+        }
     }
 
     /// Record that the branch under this agent is one dux minted, in the record

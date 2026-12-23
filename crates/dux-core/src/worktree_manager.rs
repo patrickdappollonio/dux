@@ -267,6 +267,7 @@ fn list_manageable_worktrees_told(
     tell: impl FnOnce(&anyhow::Error) -> String,
 ) -> Result<Vec<ManagedWorktree>, String> {
     let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| tell(&e))?;
+    hold_records(&paths.sessions_db_path, project, &worktrees, ops);
     let classified = crate::project_browser::classify_project_worktrees(
         project,
         paths,
@@ -317,6 +318,148 @@ fn list_manageable_worktrees_told(
             entry
         })
         .collect())
+}
+
+/// Lists the worktrees of `project`'s repository and holds dux's records of them in the
+/// session database at `db` against that listing, as a start does; a git that fails changes
+/// nothing, which dux.log says. Blocking: it runs git.
+pub(crate) fn hold_records_at_start(db: &Path, project: &Project, ops: &WorktreeOps) {
+    match git::list_worktrees(Path::new(&project.path)) {
+        Ok(listed) => hold_records(db, project, &listed, ops),
+        Err(err) => crate::logger::warn(&format!(
+            "could not list the worktrees of project {} to hold dux's records of them against \
+             what git lists, so the records stay as they are: {err:#}",
+            project.name
+        )),
+    }
+}
+
+/// Holds dux's records of `project`'s worktrees in the database at `db` against `listed`, git's
+/// listing just read, leaving a record whose folder a create, removal or recreate holds; a
+/// failure is logged. Blocking: it may look at folders git no longer names.
+pub(crate) fn hold_records(
+    db: &Path,
+    project: &Project,
+    listed: &[git::GitWorktree],
+    ops: &WorktreeOps,
+) {
+    let free = |record: &crate::storage::HeldRecord| {
+        // Compared by what dux has learned, so a silent folder holds nothing up.
+        let _quiet = crate::folder_wait::ask_nothing();
+        ops.holders(&record.path).is_empty() && !ops.is_being_removed(&record.path)
+    };
+    let held = (|| -> anyhow::Result<()> {
+        if !db.try_exists()? {
+            return Ok(());
+        }
+        let store = crate::storage::SessionStore::open_live(db)?;
+        let records = store
+            .worktree_records_to_hold(&project.path, &project.id)?
+            .into_iter()
+            .filter(free)
+            .collect();
+        let seen: Vec<_> = seen_by_git(&store, records, listed)
+            .into_iter()
+            .filter(|(record, _)| free(record))
+            .collect();
+        store.hold_worktree_records(&seen)
+    })();
+    if let Err(err) = held {
+        crate::logger::warn(&format!(
+            "could not hold dux's records of the worktrees of project {} against what git \
+             lists: {err:#}",
+            project.name
+        ));
+    }
+}
+
+/// What `listed` says of each of `records`, matched by path, place, or the real folder the path
+/// leads to; a gone record comes back only for a worktree whose folder git finds, and one whose
+/// answer needs a folder that does not answer is left out. Blocking.
+fn seen_by_git(
+    store: &crate::storage::SessionStore,
+    records: Vec<crate::storage::HeldRecord>,
+    listed: &[git::GitWorktree],
+) -> Vec<(crate::storage::HeldRecord, crate::storage::GitListing)> {
+    use crate::folder_wait::{FolderLead, Late};
+    use crate::storage::{GitListing, WorktreeState};
+    let names: Vec<(String, Option<String>, bool)> = listed
+        .iter()
+        .map(|worktree| {
+            let path = worktree.path.to_string_lossy().into_owned();
+            let place = store.worktree_place(&path);
+            (path, place, worktree.prunable)
+        })
+        .collect();
+    let mut seen = Vec::new();
+    let mut unnamed = Vec::new();
+    for record in records {
+        let prunable = names
+            .iter()
+            .find(|(path, place, _)| {
+                *path == record.path
+                    || (record.path_in_root.is_some() && *place == record.path_in_root)
+            })
+            .map(|(_, _, prunable)| *prunable);
+        match (record.state, prunable) {
+            (WorktreeState::Gone, Some(false)) => seen.push((record, GitListing::Listed)),
+            (WorktreeState::Gone, _) => seen.push((record, GitListing::NotListed)),
+            (_, Some(_)) => seen.push((record, GitListing::Listed)),
+            (_, None) => unnamed.push(record),
+        }
+    }
+    let looks: Vec<_> = unnamed
+        .into_iter()
+        .map(|record| {
+            let look = crate::folder_wait::look(Path::new(&record.path));
+            (record, look)
+        })
+        .collect();
+    let mut listed_folders = None;
+    for (record, look) in looks {
+        let Late::Answered(place) = look.wait_within(crate::folder_wait::START_WAIT) else {
+            continue;
+        };
+        match place.lead {
+            FolderLead::NoSuchFolder => seen.push((record, GitListing::NotListed)),
+            FolderLead::Real(real) => {
+                if let Some(folders) = listed_folders.get_or_insert_with(|| real_folders_of(listed))
+                {
+                    let listing = if folders.contains(&real) {
+                        GitListing::Listed
+                    } else {
+                        GitListing::NotListed
+                    };
+                    seen.push((record, listing));
+                }
+            }
+            FolderLead::Unreadable(_) => {}
+        }
+    }
+    seen
+}
+
+/// The real folder of each worktree in `listed` whose folder is there, or `None` when one
+/// does not answer. Blocking.
+fn real_folders_of(listed: &[git::GitWorktree]) -> Option<Vec<PathBuf>> {
+    use crate::folder_wait::{FolderLead, Late};
+    let looks: Vec<_> = listed
+        .iter()
+        .filter(|worktree| !worktree.prunable)
+        .map(|worktree| crate::folder_wait::look(&worktree.path))
+        .collect();
+    let mut folders = Vec::new();
+    for look in looks {
+        match look.wait_within(crate::folder_wait::START_WAIT) {
+            Late::Answered(place) => match place.lead {
+                FolderLead::Real(real) => folders.push(real),
+                FolderLead::NoSuchFolder => {}
+                FolderLead::Unreadable(_) => return None,
+            },
+            Late::Waiting | Late::Never => return None,
+        }
+    }
+    Some(folders)
 }
 
 /// What a removal request resolves to: three answers decided in one place, so the

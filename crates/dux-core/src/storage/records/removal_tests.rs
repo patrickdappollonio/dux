@@ -356,10 +356,10 @@ fn a_resumed_removal_of_a_listed_agent_is_settled_by_a_look() {
     );
 }
 
-/// With the database held by another writer for the whole removal, the worktree manager's
-/// outcome comes after one wait for it, by the write that records the removal before git
-/// runs, which gives up: nothing after git, the settle of the record included, waits on the
-/// database before the outcome.
+/// With the database held by another writer from the moment the worktree manager's removal has
+/// marked its worktree's record being removed, before git runs, the removal's outcome still
+/// comes at once: the settle of the record after git, which needs the database, waits on a
+/// thread of its own and lands once the writer lets go.
 #[test]
 fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
     use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalAsked};
@@ -372,21 +372,37 @@ fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
         panic!("admitted, got {admission:?}");
     };
     let writer = SessionStore::open_live(&engine.paths.sessions_db_path).unwrap();
-    writer.run_sql_for_tests("begin immediate");
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(ticket.run().is_ok());
     });
-    let outcome = rx.recv_timeout(Duration::from_secs(8));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while record_at(&writer, &worktrees[0]).state != "removing" {
+        assert!(
+            Instant::now() < deadline,
+            "the removal never marked its record"
+        );
+    }
+    writer.run_sql_for_tests("begin immediate");
+    let held_before_the_settle = record_at(&writer, &worktrees[0]).state == "removing";
+    let outcome = rx.recv_timeout(Duration::from_secs(3));
     writer.run_sql_for_tests("rollback");
 
+    assert!(
+        held_before_the_settle,
+        "the settle landed before the database was held"
+    );
     assert_eq!(
         outcome,
         Ok(true),
         "the manager's outcome waited on its record"
     );
     assert!(!worktrees[0].exists());
+    assert_eq!(
+        settled_record_at(&engine.session_store, &worktrees[0]),
+        record("created", "at_create", "removed", Some("worktree_manager"))
+    );
 }
 
 /// What an agent delete does once git ran, before its outcome is sent, clears the removal's

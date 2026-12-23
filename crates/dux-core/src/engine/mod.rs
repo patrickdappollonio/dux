@@ -4988,6 +4988,7 @@ impl Engine {
         let paths = self.paths.clone();
         let sessions = self.sessions.clone();
         let projects = self.projects.clone();
+        let ops = self.worktree_ops().clone();
         let project_id_for_panic = project.id.clone();
         let status_op_id_for_panic = status_op_id.clone();
         let project_id_if_unspawned = project.id.clone();
@@ -5005,6 +5006,12 @@ impl Engine {
             move |tx| {
                 let result = crate::git::list_worktrees(Path::new(&project.path))
                     .map(|worktrees| {
+                        crate::worktree_manager::hold_records(
+                            &paths.sessions_db_path,
+                            &project,
+                            &worktrees,
+                            &ops,
+                        );
                         crate::project_browser::classify_project_worktrees(
                             &project, &paths, &sessions, &projects, worktrees,
                         )
