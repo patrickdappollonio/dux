@@ -227,6 +227,11 @@ fn the_checkout_default_branch_dialog_chips_the_project_and_its_base() {
 fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
     let mut app = test_app(default_bindings());
     let project_id = project_with_agents(&mut app, 2);
+    answered(
+        &mut app,
+        &project_id,
+        dux_core::project_prose::ProjectWorktrees::default(),
+    );
     let entry = |id: &str, label: &str, answer| crate::app::ProjectWorktreeFiles {
         session_id: id.to_string(),
         agent_label: label.to_string(),
@@ -328,7 +333,8 @@ fn the_delete_project_dialog_lists_what_goes_and_stays_and_reds_what_is_lost() {
         "This deletes proj-del and its 2 agents from dux.",
         "Deleted: goes-duck Kept: /elsewhere/mine-duck , which you made",
         "2 files in goes-duck aren't committed and will be deleted.",
-        "4 commits in goes-duck aren't on any other branch or remote and will be deleted.",
+        "4 commits in goes-duck are on no branch that stays and on no remote, and will be \
+         deleted.",
     ] {
         assert!(flat.contains(words), "{words:?} in {flat}");
     }
@@ -385,6 +391,106 @@ fn the_delete_project_dialog_asks_git_again_when_its_agents_change() {
     assert!(app.project_delete_look(&project_id).is_none());
 }
 
+/// Open the Delete Project dialog of `project_id` with git's look at it
+/// replaced by one that answers through the sender returned.
+fn open_asking(
+    app: &mut App,
+    project_id: &str,
+) -> std::sync::mpsc::Sender<crate::app::ProjectDeleteLook> {
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let (look, answer) = std::sync::mpsc::channel();
+    app.project_delete_worktrees_rx = Some(answer);
+    app.project_delete_worktrees = None;
+    look
+}
+
+/// While git is still asked, the dialog says it is asking about worktrees and
+/// commits, names no worktree from its own records, and takes no confirm.
+#[test]
+fn the_delete_project_dialog_takes_no_confirm_before_git_answers() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_persons_worktree(&mut app, 1, &project_id, "/elsewhere/repo-mine");
+    let _look = open_asking(&mut app, &project_id);
+
+    let flat = dialog_text(&render(&mut app), "Delete Project");
+    assert!(
+        flat.contains(
+            "Asking git which worktrees this delete removes and which commits go with them"
+        ),
+        "{flat}"
+    );
+    assert!(
+        !flat.contains("Kept:") && !flat.contains("Deleted:"),
+        "{flat}"
+    );
+
+    app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
+    app.drain_project_delete_worktrees();
+
+    assert!(
+        matches!(app.prompt, PromptState::ConfirmDeleteProject { .. }),
+        "{:?}",
+        app.prompt
+    );
+    assert_eq!(app.engine.sessions.len(), 2, "nothing is deleted");
+    assert_eq!(app.engine.projects.len(), 1, "nothing is deleted");
+    assert!(
+        app.status.text().starts_with("dux is still asking git"),
+        "{}",
+        app.status.text()
+    );
+}
+
+/// A look at git that ends without an answer is said, and the dialog's button
+/// asks again instead of deleting.
+#[test]
+fn a_delete_project_dialog_whose_look_failed_says_so_and_asks_again() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 1);
+    drop(open_asking(&mut app, &project_id));
+    app.drain_project_delete_worktrees();
+
+    let flat = dialog_text(&render(&mut app), "Delete Project");
+    assert!(
+        flat.contains(
+            "dux could not ask git which worktrees this delete removes and which commits go with \
+             them. Its thread stopped before it answered."
+        ),
+        "{flat}"
+    );
+    assert!(flat.contains("Ask again"), "{flat}");
+
+    app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
+
+    assert!(
+        matches!(app.prompt, PromptState::ConfirmDeleteProject { .. }),
+        "{:?}",
+        app.prompt
+    );
+    assert_eq!(app.engine.projects.len(), 1, "nothing is deleted");
+    assert!(app.project_delete_failed.is_none(), "asked again");
+    assert!(app.project_delete_worktrees_rx.is_some(), "asked again");
+}
+
+/// Git has answered the Delete Project dialog of `project_id` with `worktrees`
+/// and no commits lost.
+fn answered(app: &mut App, project_id: &str, worktrees: dux_core::project_prose::ProjectWorktrees) {
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.to_string(),
+        asked_for: app.project_agent_folders(project_id),
+        worktrees,
+        lost_commits: Vec::new(),
+    });
+}
+
 /// Agent `index` of the fixture runs in a worktree the person made at `path`.
 fn in_persons_worktree(app: &mut App, index: usize, project_id: &str, path: &str) {
     app.engine.sessions[index].workspace =
@@ -414,6 +520,8 @@ fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
     let project_id = project_with_agents(&mut app, 3);
     in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
     in_persons_worktree(&mut app, 2, &project_id, "/elsewhere/repo-mine");
+    let records = dux_core::project_prose::ProjectWorktrees::of(&app.engine.sessions, &project_id);
+    answered(&mut app, &project_id, records);
     let buf = open(
         &mut app,
         PromptState::ConfirmDeleteProject {
@@ -454,6 +562,9 @@ fn the_delete_project_dialog_keeps_a_worktree_holding_the_persons_own() {
         .cloned()
         .expect("the fixture's project");
     app.confirm_delete_project(&project, None);
+    let records = dux_core::project_prose::ProjectWorktrees::of(&app.engine.sessions, &project_id);
+    answered(&mut app, &project_id, records);
+    app.drain_project_worktree_files();
     let PromptState::ConfirmDeleteProject { worktree_files, .. } = &app.prompt else {
         panic!("the dialog is open");
     };

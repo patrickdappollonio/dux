@@ -79,7 +79,7 @@ fn a_project_delete_counts_the_commits_only_the_branches_it_removes_hold() {
         engine.sessions.push(session);
     }
     let planned = engine.project_delete_branches("p1");
-    assert_eq!(planned.len(), 3, "{planned:?}");
+    assert_eq!(planned.agents.len(), 3, "{planned:?}");
     let worktrees = ProjectWorktrees {
         removed: vec![
             made.to_str().unwrap().to_string(),
@@ -98,4 +98,156 @@ fn a_project_delete_counts_the_commits_only_the_branches_it_removes_hold() {
     let counted = lost[0].lost.as_ref().expect("git counted");
     assert_eq!(counted.count, 1, "only the commit no other branch holds");
     assert!(!counted.has_remote_refs);
+}
+
+/// A repository with one commit on `main`, the project `p1` over it, and a
+/// worktree on a new branch `feat` holding a commit no other branch has.
+fn repo_with_a_worktree(
+    engine: &mut crate::engine::Engine,
+    root: &Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    commit(&repo, "init");
+    let worktree = root.join("w-feat");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    commit(&worktree, "only on feat");
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    (repo, worktree)
+}
+
+/// An agent of `p1` on branch `feat` in `worktree`, made by `provenance`.
+fn agent_in(id: &str, worktree: &Path, provenance: BranchProvenance) -> crate::model::AgentSession {
+    let mut session = sample_session(id, "p1", "feat");
+    let managed = session.workspace.as_managed_mut().unwrap();
+    managed.worktree_path = worktree.to_str().unwrap().to_string();
+    managed.branch_provenance = provenance;
+    session
+}
+
+/// Only the last agent of a shared worktree removes it, with its own plan: the
+/// first has no branch of its own to remove, and the second's branch, which
+/// dux made, holds a commit found nowhere else, so the dialog counts it.
+#[test]
+fn a_shared_worktree_is_counted_by_the_plan_of_the_agent_that_removes_it() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, worktree) = repo_with_a_worktree(&mut engine, tmp.path());
+    engine
+        .sessions
+        .push(agent_in("s1", &worktree, BranchProvenance::Adopted));
+    engine
+        .sessions
+        .push(agent_in("s2", &worktree, BranchProvenance::CreatedByDux));
+    let worktrees = ProjectWorktrees {
+        removed: vec![worktree.to_str().unwrap().to_string()],
+        ..ProjectWorktrees::default()
+    };
+
+    let lost = project_lost_commits(&repo, &engine.project_delete_branches("p1"), &worktrees);
+
+    let said: Vec<(&str, Option<u32>)> = lost
+        .iter()
+        .map(|agent| {
+            (
+                agent.session_id.as_str(),
+                agent.lost.as_ref().ok().map(|lost| lost.count),
+            )
+        })
+        .collect();
+    assert_eq!(said, [("s2", Some(1))], "{lost:?}");
+}
+
+/// When git cannot say which branch the agent's worktree is on, dux cannot
+/// tell whether the branch it made for the agent goes with the delete, and the
+/// dialog says it could not count instead of saying nothing.
+#[test]
+fn a_branch_whose_origin_git_could_not_check_is_said_to_be_uncounted() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, worktree) = repo_with_a_worktree(&mut engine, tmp.path());
+    let mut session = agent_in("s1", &worktree, BranchProvenance::CreatedByDux);
+    session.created_at = chrono::Utc::now() - chrono::Duration::days(1);
+    engine.sessions.push(session);
+    std::fs::write(worktree.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+    let worktrees = ProjectWorktrees {
+        removed: vec![worktree.to_str().unwrap().to_string()],
+        ..ProjectWorktrees::default()
+    };
+
+    let lost = project_lost_commits(&repo, &engine.project_delete_branches("p1"), &worktrees);
+
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].session_id, "s1");
+    assert!(lost[0].lost.is_err(), "{lost:?}");
+}
+
+/// An agent whose own delete is still looking for a mount when the project
+/// goes is removed with that delete's answers: kept branches lose nothing.
+#[test]
+fn an_agents_own_delete_under_way_is_counted_by_its_own_answers() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, worktree) = repo_with_a_worktree(&mut engine, tmp.path());
+    engine
+        .sessions
+        .push(agent_in("s1", &worktree, BranchProvenance::CreatedByDux));
+    let keep = crate::branch_history::BranchDeleteRequest {
+        current: crate::branch_history::BoxAnswer::Keep,
+        others: crate::branch_history::BoxAnswer::Keep,
+        offered: Vec::new(),
+    };
+    let outcome = engine.begin_delete_session_full(
+        "s1",
+        crate::engine::WorktreeOnDelete::Remove,
+        &keep,
+        crate::engine::FolderOnDelete::Unasked,
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::Checking { .. }
+        ),
+        "{outcome:?}"
+    );
+    let worktrees = ProjectWorktrees {
+        removed: vec![worktree.to_str().unwrap().to_string()],
+        ..ProjectWorktrees::default()
+    };
+
+    let lost = project_lost_commits(&repo, &engine.project_delete_branches("p1"), &worktrees);
+
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// When the agents' recorded branches cannot be read, dux cannot tell which
+/// of them go, and the dialog says it could not count.
+#[test]
+fn branches_that_could_not_be_read_are_said_to_be_uncounted() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, worktree) = repo_with_a_worktree(&mut engine, tmp.path());
+    engine
+        .sessions
+        .push(agent_in("s1", &worktree, BranchProvenance::CreatedByDux));
+    let mut inputs = engine.project_delete_branches("p1");
+    inputs.db_path = tmp.path().join("nowhere").join("sessions.sqlite3");
+    let worktrees = ProjectWorktrees {
+        removed: vec![worktree.to_str().unwrap().to_string()],
+        ..ProjectWorktrees::default()
+    };
+
+    let lost = project_lost_commits(&repo, &inputs, &worktrees);
+
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].lost.is_err(), "{lost:?}");
 }

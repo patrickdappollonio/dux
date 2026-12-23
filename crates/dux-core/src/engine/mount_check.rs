@@ -50,6 +50,13 @@ pub(crate) struct PendingAgentDelete {
     asked_by: DeleteAskedBy,
 }
 
+impl PendingAgentDelete {
+    /// What the delete was asked to do with the agent's branches.
+    pub(crate) fn branches(&self) -> &crate::branch_history::BranchDeleteRequest {
+        &self.branches
+    }
+}
+
 /// The refusal for `worktree` when another filesystem is mounted at or inside
 /// it, or dux cannot tell whether one is. Blocking: walks the folders.
 fn mount_refusal(worktree: &Path) -> Option<Prose> {

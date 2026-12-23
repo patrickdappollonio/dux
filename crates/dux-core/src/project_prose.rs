@@ -179,14 +179,35 @@ pub fn delete_project_description_prose(
 }
 
 /// What the "delete project?" dialog says while git has not said which
-/// worktrees the delete removes.
+/// worktrees the delete removes and which commits go with them.
 pub fn delete_project_asking_git_prose() -> Prose {
-    Prose::new().text("Asking git which worktrees this delete removes\u{2026}")
+    Prose::new().text(
+        "Asking git which worktrees this delete removes and which commits go with them\u{2026}",
+    )
+}
+
+/// Why the "delete project?" dialog does not take a confirm yet: git has not
+/// said which worktrees go and which commits with them.
+pub fn delete_project_still_asking_prose() -> Prose {
+    Prose::new().text(
+        "dux is still asking git which worktrees this delete removes and which commits go \
+         with them; confirm once it has answered.",
+    )
+}
+
+/// What the "delete project?" dialog says when it could not learn which
+/// worktrees the delete removes and which commits go with them; each surface
+/// says why after it, and offers to ask again.
+pub fn delete_project_plan_failed_prose() -> Prose {
+    Prose::new().text(
+        "dux could not ask git which worktrees this delete removes and which commits go with \
+         them.",
+    )
 }
 
 /// What a project delete loses in commits with `agent`'s branches: the
-/// commits on no other branch and no remote, as git counted them, or why it
-/// could not count. `None` when git counted none.
+/// commits on no branch that stays and no remote, as git counted them, or why
+/// dux could not count them. `None` when git counted none.
 pub fn project_lost_commits_prose(
     agent: &str,
     lost: &crate::delete_agent_prose::UnpushedAnswer,
@@ -199,7 +220,7 @@ pub fn project_lost_commits_prose(
                     .text("dux could not count the commits in ")
                     .name(agent)
                     .text(format!(
-                        " that are on no other branch ({reason}); check its branch before \
+                        " that are on no branch that stays ({reason}); check its branches before \
                          deleting the project."
                     )),
             );
@@ -207,13 +228,13 @@ pub fn project_lost_commits_prose(
     };
     let (lead, verb) = match answer.count {
         0 => return None,
-        1 => ("1 commit in ".to_string(), " isn't"),
-        count => (format!("{count} commits in "), " aren't"),
+        1 => ("1 commit in ".to_string(), " is"),
+        count => (format!("{count} commits in "), " are"),
     };
     let tail = if answer.has_remote_refs {
-        " on any other branch or remote and will be deleted."
+        " on no branch that stays and on no remote, and will be deleted."
     } else {
-        " on any other branch and will be deleted; this repository has no remote."
+        " on no branch that stays and will be deleted; this repository has no remote."
     };
     Some(
         Prose::new()

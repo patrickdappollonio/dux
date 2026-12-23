@@ -633,6 +633,9 @@ pub(crate) struct App {
     /// The project and agents the last look at git was asked for, so the dialog
     /// asks again when its agents change.
     pub(crate) project_delete_asked: Option<(String, Vec<(String, String)>)>,
+    /// Why the last look at git for the Delete Project dialog ended without an
+    /// answer; the dialog offers to ask again.
+    pub(crate) project_delete_failed: Option<String>,
     /// The rename dialog's pending "was this branch pushed?" answer, one-shot.
     pub(crate) rename_pushed_rx:
         Option<mpsc::Receiver<(String, Result<bool, dux_core::prose::Prose>)>>,
@@ -5534,6 +5537,7 @@ impl App {
             project_delete_worktrees: None,
             project_delete_worktrees_rx: None,
             project_delete_asked: None,
+            project_delete_failed: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,

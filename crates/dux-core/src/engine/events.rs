@@ -3427,32 +3427,56 @@ impl Engine {
         })
     }
 
-    /// What a delete of project `project_id` plans for the branches of each of
-    /// its agents in a worktree dux made, as the delete itself plans them: no
-    /// dialog asks about branches, so their provenance decides. Git resolves
-    /// the plans, off this thread, through
+    /// What a delete of project `project_id` needs to plan the branches of
+    /// each of its agents in a worktree dux made as the delete itself plans
+    /// them: an agent whose own delete is under way by its answers, any other
+    /// by provenance, as no dialog asks. Read from memory only; the plans are
+    /// made off this thread, from the agents' recorded branches, by
     /// [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
         &self,
         project_id: &str,
-    ) -> Vec<crate::branch_history::AgentDeleteBranches> {
-        self.sessions
+    ) -> crate::branch_history::ProjectDeleteBranches {
+        use crate::branch_history::PlanSource;
+        let agents = self
+            .sessions
             .iter()
             .filter(|session| session.project_id() == Some(project_id))
             .filter_map(|session| {
                 let managed = session.workspace.as_managed()?;
+                let planned =
+                    |request: crate::branch_history::BranchDeleteRequest| PlanSource::Planned {
+                        managed: managed.clone(),
+                        created_at: session.created_at,
+                        protected: self.protected_branches(managed),
+                        request,
+                    };
+                let plan = if self.pending_deletions.contains(&session.id) {
+                    PlanSource::Running
+                } else if let Some(look) = self.removal_coordination.mount_checks.get(&session.id) {
+                    planned(look.branches().clone())
+                } else if self.delete_is_under_way(&session.id) {
+                    self.pending_group_removals
+                        .iter()
+                        .find(|group| group.removal.session_id == session.id)
+                        .map_or(PlanSource::Unseen, |group| {
+                            PlanSource::Made(group.removal.branches.clone())
+                        })
+                } else {
+                    planned(crate::branch_history::BranchDeleteRequest::unasked())
+                };
                 Some(crate::branch_history::AgentDeleteBranches {
                     session_id: session.id.clone(),
                     agent: session.display_label(),
                     worktree: managed.worktree_path.clone(),
-                    plan: self.branch_plan_for(
-                        &session.id,
-                        managed,
-                        &crate::branch_history::BranchDeleteRequest::unasked(),
-                    ),
+                    plan,
                 })
             })
-            .collect()
+            .collect();
+        crate::branch_history::ProjectDeleteBranches {
+            db_path: self.paths.sessions_db_path.clone(),
+            agents,
+        }
     }
 
     /// Record branches a delete dialog's offer found in the agent's HEAD reflog
@@ -3685,7 +3709,7 @@ impl Engine {
         session_id: &str,
         managed: &crate::model::ManagedWorkspace,
     ) -> Vec<crate::branch_history::BranchHistoryEntry> {
-        let mut history = self
+        let history = self
             .session_store
             .load_branch_history(session_id)
             .unwrap_or_else(|err| {
@@ -3694,35 +3718,7 @@ impl Engine {
                 ));
                 Vec::new()
             });
-        if !history.iter().any(|entry| entry.born_here) && !managed.initial_branch.is_empty() {
-            history.retain(|entry| entry.name != managed.initial_branch);
-            history.insert(
-                0,
-                crate::branch_history::BranchHistoryEntry {
-                    name: managed.initial_branch.clone(),
-                    born_here: true,
-                    identity: None,
-                    tip: None,
-                    first_seen_at: None,
-                    former_names: Vec::new(),
-                },
-            );
-        }
-        if !managed.branch_name.is_empty()
-            && !history
-                .iter()
-                .any(|entry| entry.name == managed.branch_name)
-        {
-            history.push(crate::branch_history::BranchHistoryEntry {
-                name: managed.branch_name.clone(),
-                born_here: false,
-                identity: None,
-                tip: None,
-                first_seen_at: None,
-                former_names: Vec::new(),
-            });
-        }
-        history
+        crate::branch_history::delete_history(history, managed)
     }
 
     /// The branches no delete of this agent ever removes: the project's own.

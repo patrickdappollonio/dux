@@ -54,6 +54,8 @@ import {
 import {
   deleteProjectAskingGitProse,
   deleteProjectDescriptionProse,
+  deleteProjectPlanFailedProse,
+  deleteProjectStillAskingProse,
   projectLostCommitsProse,
   removeProjectProse,
 } from "./projectConfirm"
@@ -257,6 +259,10 @@ describe("the sentences both surfaces print", () => {
       }
       case "delete_project_asking_git":
         return deleteProjectAskingGitProse()
+      case "delete_project_still_asking":
+        return deleteProjectStillAskingProse()
+      case "delete_project_plan_failed":
+        return deleteProjectPlanFailedProse()
       case "delete_project_lost_commits":
         return projectLostCommitsProse(args.agent as string, args.lost as UnpushedAnswer) ?? []
       case "unknown_maker_removal":

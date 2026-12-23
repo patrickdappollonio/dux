@@ -840,6 +840,22 @@ struct ProjectConfirmDialog<'a> {
     confirm_focused: bool,
     cancel_target: ButtonPressedTarget,
     confirm_target: ButtonPressedTarget,
+    /// What the confirm button does now.
+    act: ProjectConfirmAct,
+    /// Labels the button row keeps room for, so a label that changes with the
+    /// dialog's state never moves the buttons.
+    reserve_labels: &'a [&'a str],
+}
+
+/// What a project confirmation's confirm button does now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectConfirmAct {
+    /// It deletes or removes.
+    Destroys,
+    /// It waits, drawn disabled, for git to say what the delete removes.
+    Waits,
+    /// It asks git again after a look that failed.
+    Asks,
 }
 
 /// The colored state word on an agent row's second line, read off the same flags as
@@ -10488,6 +10504,7 @@ impl App {
             return;
         };
         let look = self.project_delete_look(project_id);
+        let failed = look.is_none() && self.project_delete_failure(project_id).is_some();
         let body = dux_core::project_prose::delete_project_description_prose(
             Some(project_name),
             *agent_count,
@@ -10500,6 +10517,18 @@ impl App {
             worktree_files,
             confirm_inner_width(frame.area()),
         );
+        // The confirm waits for git's answer; after a look that failed it asks again.
+        let (confirm_label, act) = match (look.is_some(), failed) {
+            (true, _) => (
+                guarded_confirm_label("Delete", &attached),
+                ProjectConfirmAct::Destroys,
+            ),
+            (false, true) => ("Ask again".to_string(), ProjectConfirmAct::Asks),
+            (false, false) => (
+                guarded_confirm_label("Delete", &attached),
+                ProjectConfirmAct::Waits,
+            ),
+        };
         let (cancel_button, confirm_button) = self.render_project_confirm(
             frame,
             &ProjectConfirmDialog {
@@ -10507,10 +10536,12 @@ impl App {
                 body: &body,
                 notes,
                 attached: &attached,
-                confirm_label: &guarded_confirm_label("Delete", &attached),
+                confirm_label: &confirm_label,
                 confirm_focused,
                 cancel_target: ButtonPressedTarget::ConfirmDeleteProjectCancel,
                 confirm_target: ButtonPressedTarget::ConfirmDeleteProjectConfirm,
+                act,
+                reserve_labels: &["Delete", "Ask again"],
             },
         );
         self.overlay_layout.active = OverlayMouseLayout::ConfirmDeleteProject {
@@ -10548,6 +10579,8 @@ impl App {
                 confirm_focused,
                 cancel_target: ButtonPressedTarget::ConfirmRemoveProjectCancel,
                 confirm_target: ButtonPressedTarget::ConfirmRemoveProjectConfirm,
+                act: ProjectConfirmAct::Destroys,
+                reserve_labels: &[],
             },
         );
         self.overlay_layout.active = OverlayMouseLayout::ConfirmRemoveProject {
@@ -10607,15 +10640,26 @@ impl App {
                 ),
                 act: ConfirmButton::new(
                     dialog.confirm_label,
-                    ButtonKind::Danger,
+                    match dialog.act {
+                        ProjectConfirmAct::Destroys | ProjectConfirmAct::Waits => {
+                            ButtonKind::Danger
+                        }
+                        ProjectConfirmAct::Asks => ButtonKind::Confirm,
+                    },
                     dialog.confirm_target,
                     if dialog.confirm_focused {
                         FocusState::Focused
                     } else {
                         FocusState::Unfocused
                     },
-                ),
-                reserve_labels: &[],
+                )
+                .availability(match dialog.act {
+                    ProjectConfirmAct::Destroys | ProjectConfirmAct::Asks => {
+                        crate::app::confirm_dialog::Availability::Enabled
+                    }
+                    ProjectConfirmAct::Waits => crate::app::confirm_dialog::Availability::Disabled,
+                }),
+                reserve_labels: dialog.reserve_labels,
             },
         );
         (layout.cancel, layout.act)
@@ -13653,16 +13697,25 @@ impl App {
         worktree_files: &[crate::app::ProjectWorktreeFiles],
         inner_width: u16,
     ) -> Vec<Line<'static>> {
-        let look = self.project_delete_look(project_id);
         let heading = Style::default().fg(self.theme.warning_fg);
+        // Until git has answered, the dialog says it is asking, or that it
+        // could not, and names nothing from its own records.
+        let Some(look) = self.project_delete_look(project_id) else {
+            return match self.project_delete_failure(project_id) {
+                Some(reason) => self.indented_prose_lines(
+                    &dux_core::project_prose::delete_project_plan_failed_prose()
+                        .text(format!(" {reason}")),
+                    heading,
+                    inner_width,
+                ),
+                None => self.indented_prose_lines(
+                    &dux_core::project_prose::delete_project_asking_git_prose(),
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    inner_width,
+                ),
+            };
+        };
         let mut sections: Vec<Vec<Line<'static>>> = Vec::new();
-        if look.is_none() {
-            sections.push(self.indented_prose_lines(
-                &dux_core::project_prose::delete_project_asking_git_prose(),
-                Style::default().fg(self.theme.hint_desc_fg),
-                inner_width,
-            ));
-        }
         let list = |title: &str, entries: Vec<Prose>| {
             let mut lines = vec![Line::from(Span::styled(format!(" {title}"), heading))];
             for entry in &entries {
@@ -13679,9 +13732,7 @@ impl App {
                     .collect(),
             ));
         }
-        let kept = dux_core::project_prose::delete_project_kept_entries(
-            &self.delete_project_worktrees(project_id),
-        );
+        let kept = dux_core::project_prose::delete_project_kept_entries(&look.worktrees);
         if !kept.is_empty() {
             sections.push(list("Kept:", kept));
         }
@@ -13691,7 +13742,7 @@ impl App {
                 self.worktree_files_lines(&entry.agent_label, entry.answer.as_ref(), inner_width)
             })
             .collect();
-        for agent in look.map_or(&[][..], |look| look.lost_commits.as_slice()) {
+        for agent in &look.lost_commits {
             if let Some(prose) =
                 dux_core::project_prose::project_lost_commits_prose(&agent.agent, &agent.lost)
             {

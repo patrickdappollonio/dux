@@ -32,6 +32,8 @@ import {
   deleteProjectDescriptionProse,
   deleteProjectGoingProse,
   deleteProjectKeptProse,
+  deleteProjectPlanFailedProse,
+  deleteProjectStillAskingProse,
   projectLostCommitsProse,
 } from "@/lib/projectConfirm"
 import { type Prose, proseText, renderProse } from "@/lib/prose"
@@ -72,7 +74,7 @@ function useDeletePlan(open: boolean, projectId: string | null, agents: string) 
           state: {
             kind: "failed",
             prose: [
-              "dux could not ask git which worktrees this delete removes.",
+              ...deleteProjectPlanFailedProse(),
               ...(reason === null ? [] : [" ", ...(typeof reason === "string" ? [reason] : reason)]),
             ],
           },
@@ -262,8 +264,8 @@ export function DeleteProjectDialog() {
           disabledReason:
             guarded.disabledReason ??
             (planState.kind === "looking"
-              ? "dux is still asking git which worktrees this delete removes."
-              : "dux could not ask git which worktrees this delete removes. Retry first."),
+              ? proseText(deleteProjectStillAskingProse())
+              : `${proseText(deleteProjectPlanFailedProse())} Retry first.`),
         }
 
   const body =

@@ -518,11 +518,27 @@
       ]
     },
     {
-      "what": "the delete project dialog while git is asked which worktrees go",
+      "what": "the delete project dialog while git is asked which worktrees and commits go",
       "sentence": "delete_project_asking_git",
       "args": {},
       "segments": [
-        "Asking git which worktrees this delete removes…"
+        "Asking git which worktrees this delete removes and which commits go with them…"
+      ]
+    },
+    {
+      "what": "a confirm of the delete project dialog before git has answered",
+      "sentence": "delete_project_still_asking",
+      "args": {},
+      "segments": [
+        "dux is still asking git which worktrees this delete removes and which commits go with them; confirm once it has answered."
+      ]
+    },
+    {
+      "what": "the delete project dialog when git could not be asked",
+      "sentence": "delete_project_plan_failed",
+      "args": {},
+      "segments": [
+        "dux could not ask git which worktrees this delete removes and which commits go with them."
       ]
     },
     {
@@ -541,7 +557,7 @@
           "name": "cache-warmup",
           "quoted": false
         },
-        " isn't on any other branch or remote and will be deleted."
+        " is on no branch that stays and on no remote, and will be deleted."
       ]
     },
     {
@@ -560,7 +576,7 @@
           "name": "cache-warmup",
           "quoted": false
         },
-        " aren't on any other branch or remote and will be deleted."
+        " are on no branch that stays and on no remote, and will be deleted."
       ]
     },
     {
@@ -579,7 +595,7 @@
           "name": "cache-warmup",
           "quoted": false
         },
-        " aren't on any other branch and will be deleted; this repository has no remote."
+        " are on no branch that stays and will be deleted; this repository has no remote."
       ]
     },
     {
@@ -609,7 +625,7 @@
           "name": "cache-warmup",
           "quoted": false
         },
-        " that are on no other branch (git rev-list failed); check its branch before deleting the project."
+        " that are on no branch that stays (git rev-list failed); check its branches before deleting the project."
       ]
     },
     {

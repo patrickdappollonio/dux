@@ -475,11 +475,12 @@ pub(crate) enum EngineRequest {
     /// The inputs for classifying a project's managed worktrees. `None` when the
     /// project id is unknown; the git classification runs off-thread.
     ProjectWorktreeInputs(String, oneshot::Sender<Option<ProjectWorktreeInputs>>),
-    /// What a delete of the project plans for each of its agents' branches,
-    /// for git to resolve off-thread; empty for an unknown project.
+    /// What a delete of the project needs to plan each of its agents'
+    /// branches, for the plans to be made and resolved off-thread; no agents
+    /// for an unknown project.
     ProjectDeleteBranches(
         String,
-        oneshot::Sender<Vec<dux_core::branch_history::AgentDeleteBranches>>,
+        oneshot::Sender<dux_core::branch_history::ProjectDeleteBranches>,
     ),
     /// The refusal a wire command would meet at admission now, so a route answers it
     /// before running slow checks.
@@ -2518,11 +2519,11 @@ impl EngineHandle {
             .await
     }
 
-    /// What a delete of `project_id` plans for its agents' branches.
+    /// What a delete of `project_id` needs to plan its agents' branches.
     pub(crate) async fn project_delete_branches(
         &self,
         project_id: String,
-    ) -> Result<Vec<dux_core::branch_history::AgentDeleteBranches>, Unanswered> {
+    ) -> Result<dux_core::branch_history::ProjectDeleteBranches, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::ProjectDeleteBranches(project_id, tx), rx)
             .await

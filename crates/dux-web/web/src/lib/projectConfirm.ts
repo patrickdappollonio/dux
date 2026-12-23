@@ -113,10 +113,23 @@ export function deleteProjectKeptProse(worktrees: ProjectWorktreeLabels): Prose[
   return out
 }
 
-/** What the dialog says while git has not said which worktrees go; mirrors
- * `delete_project_asking_git_prose`. */
+/** What the dialog says while git has not said which worktrees go and which
+ * commits go with them; mirrors `delete_project_asking_git_prose`. */
 export function deleteProjectAskingGitProse(): Prose {
-  return ["Asking git which worktrees this delete removes\u2026"]
+  return ["Asking git which worktrees this delete removes and which commits go with them\u2026"]
+}
+
+/** Why the dialog takes no confirm yet; mirrors `delete_project_still_asking_prose`. */
+export function deleteProjectStillAskingProse(): Prose {
+  return [
+    "dux is still asking git which worktrees this delete removes and which commits go with them; confirm once it has answered.",
+  ]
+}
+
+/** What the dialog says when git could not be asked, before the reason;
+ * mirrors `delete_project_plan_failed_prose`. */
+export function deleteProjectPlanFailedProse(): Prose {
+  return ["dux could not ask git which worktrees this delete removes and which commits go with them."]
 }
 
 /** What a project delete loses in commits with `agent`'s branches, or null
@@ -126,15 +139,15 @@ export function projectLostCommitsProse(agent: string, lost: UnpushedAnswer): Pr
     return [
       "dux could not count the commits in ",
       chip(agent),
-      ` that are on no other branch (${lost.failed}); check its branch before deleting the project.`,
+      ` that are on no branch that stays (${lost.failed}); check its branches before deleting the project.`,
     ]
   }
   if (lost.count === 0) return null
   const lead = lost.count === 1 ? "1 commit in " : `${lost.count} commits in `
-  const verb = lost.count === 1 ? " isn't" : " aren't"
+  const verb = lost.count === 1 ? " is" : " are"
   const tail = lost.has_remote_refs
-    ? " on any other branch or remote and will be deleted."
-    : " on any other branch and will be deleted; this repository has no remote."
+    ? " on no branch that stays and on no remote, and will be deleted."
+    : " on no branch that stays and will be deleted; this repository has no remote."
   return [lead, chip(agent), `${verb}${tail}`]
 }
 

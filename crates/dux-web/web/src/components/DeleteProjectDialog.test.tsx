@@ -138,7 +138,7 @@ describe("DeleteProjectDialog", () => {
     deleteWorktreesPlan.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     seed("p1", [project1], [sessionA, sessionB])
     render(<DeleteProjectDialog />)
-    expect(screen.getByText("Asking git which worktrees this delete removes…")).toBeTruthy()
+    expect(screen.getByText("Asking git which worktrees this delete removes and which commits go with them…")).toBeTruthy()
     const held = screen.getByRole("button", { name: "Delete project" }) as HTMLButtonElement
     expect(held.hasAttribute("disabled") || held.getAttribute("aria-disabled") === "true").toBe(true)
     expect(screen.queryByTestId("delete-project-worktrees")).toBeNull()
@@ -171,7 +171,7 @@ describe("DeleteProjectDialog", () => {
     render(<DeleteProjectDialog />)
     const failed = await screen.findByTestId("delete-project-plan-failed")
     expect(failed.textContent).toBe(
-      "Caution: dux could not ask git which worktrees this delete removes. dux's engine could not be reached. Try again.",
+      "Caution: dux could not ask git which worktrees this delete removes and which commits go with them. dux's engine could not be reached. Try again.",
     )
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })),
@@ -201,7 +201,7 @@ describe("DeleteProjectDialog", () => {
     rerender(<DeleteProjectDialog />)
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole("button", { name: /Delete project and/ })).toBeNull()
-    expect(screen.getByText("Asking git which worktrees this delete removes…")).toBeTruthy()
+    expect(screen.getByText("Asking git which worktrees this delete removes and which commits go with them…")).toBeTruthy()
 
     await act(async () => {
       answer({ removed: ["/w/duck-pond/a", "/w/duck-pond/b"], holding: [], holding_others: [], persons: [], lost_commits: [] })
@@ -338,8 +338,8 @@ describe("DeleteProjectDialog", () => {
     render(<DeleteProjectDialog />)
     const losses = await screen.findByTestId("delete-project-losses")
     expect([...losses.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
-      "4 commits in warm-duck aren't on any other branch or remote and will be deleted.",
-      "dux could not count the commits in lost-duck that are on no other branch (git rev-list failed); check its branch before deleting the project.",
+      "4 commits in warm-duck are on no branch that stays and on no remote, and will be deleted.",
+      "dux could not count the commits in lost-duck that are on no branch that stays (git rev-list failed); check its branches before deleting the project.",
     ])
     expect(losses.textContent?.startsWith("Danger:")).toBe(true)
     expect([...losses.querySelectorAll("code")].map((c) => c.textContent)).toEqual([

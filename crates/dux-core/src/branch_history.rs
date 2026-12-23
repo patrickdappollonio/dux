@@ -343,11 +343,40 @@ pub(crate) enum SameBranch {
 }
 
 pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
-    Command::new("git")
+    descends_from_checked(repo, name, oid).unwrap_or(false)
+}
+
+// `merge-base --is-ancestor` exits 0 or 1 with its answer, and with anything
+// else when it could not answer, which is also how it says `oid` is no commit
+// git has, an answer of no once `cat-file` confirms it.
+fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
+    let output = Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(["merge-base", "--is-ancestor", oid])
         .arg(format!("refs/heads/{name}"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ if !commit_exists(repo, oid) => Ok(false),
+        _ => Err(crate::command_output::CommandFailed::new(
+            "git merge-base --is-ancestor failed",
+            repo,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into()),
+    }
+}
+
+fn commit_exists(repo: &Path, oid: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "-e"])
+        .arg(format!("{oid}^{{commit}}"))
         .stdin(Stdio::null())
         .output()
         .is_ok_and(|out| out.status.success())
@@ -366,20 +395,44 @@ fn same_branch(
     tip: Option<&str>,
     expired: ExpiredReflog,
 ) -> SameBranch {
-    match branch_creation_entry(repo, name).ok().flatten() {
-        Some(now) if now == *recorded => SameBranch::Yes,
-        Some(_) => SameBranch::Replaced,
-        None if expired == ExpiredReflog::ByTip && tip_still_holds(repo, name, tip) => {
-            SameBranch::Yes
-        }
-        None => SameBranch::Unconfirmed,
+    same_branch_checked(repo, name, recorded, tip, expired).unwrap_or(SameBranch::Unconfirmed)
+}
+
+// Fails only when a git call that failed could have turned the answer into
+// `Yes`; a failed reflog read is treated as an expired one, as `same_branch` does.
+fn same_branch_checked(
+    repo: &Path,
+    name: &str,
+    recorded: &BranchIdentity,
+    tip: Option<&str>,
+    expired: ExpiredReflog,
+) -> Result<SameBranch> {
+    let created = branch_creation_entry(repo, name);
+    match created {
+        Ok(Some(now)) if now == *recorded => return Ok(SameBranch::Yes),
+        Ok(Some(_)) => return Ok(SameBranch::Replaced),
+        Ok(None) | Err(_) => {}
+    }
+    let holds = if expired == ExpiredReflog::ByTip {
+        tip_still_holds_checked(repo, name, tip)
+    } else {
+        Ok(false)
+    };
+    match (holds, created) {
+        (Ok(true), _) => Ok(SameBranch::Yes),
+        (Ok(false), Ok(_)) => Ok(SameBranch::Unconfirmed),
+        (Err(err), _) | (Ok(false), Err(err)) => Err(err),
     }
 }
 
 // Returns false when `tip` is `None`: the creation OID is a shared base commit
 // in most branches, so it is not substituted for a recorded tip.
 fn tip_still_holds(repo: &Path, name: &str, tip: Option<&str>) -> bool {
-    tip.is_some_and(|tip| descends_from(repo, name, tip))
+    tip_still_holds_checked(repo, name, tip).unwrap_or(false)
+}
+
+fn tip_still_holds_checked(repo: &Path, name: &str, tip: Option<&str>) -> Result<bool> {
+    tip.map_or(Ok(false), |tip| descends_from_checked(repo, name, tip))
 }
 
 // Treats a row with neither identity nor tip as `SameBranch::Yes` (no evidence of replacement).
@@ -401,6 +454,16 @@ fn birth_is_duxs(
     checked_out_here: Option<&str>,
     created_at: Option<DateTime<Utc>>,
 ) -> bool {
+    birth_is_duxs_checked(repo, entry, checked_out_here, created_at).unwrap_or(false)
+}
+
+// Fails only when a git call that failed could have proved the branch dux's.
+fn birth_is_duxs_checked(
+    repo: &Path,
+    entry: &BranchHistoryEntry,
+    checked_out_here: Option<&str>,
+    created_at: Option<DateTime<Utc>>,
+) -> Result<bool> {
     let here = checked_out_here == Some(entry.name.as_str());
     match &entry.identity {
         Some(identity) => {
@@ -409,25 +472,25 @@ fn birth_is_duxs(
             } else {
                 ExpiredReflog::Unproven
             };
-            same_branch(repo, &entry.name, identity, entry.tip.as_deref(), expired)
-                == SameBranch::Yes
+            Ok(
+                same_branch_checked(repo, &entry.name, identity, entry.tip.as_deref(), expired)?
+                    == SameBranch::Yes,
+            )
         }
-        None => {
-            here || created_at
-                .is_some_and(|at| legacy_birth_identity(repo, &entry.name, at).is_some())
-        }
+        None if here => Ok(true),
+        None => created_at.map_or(Ok(false), |at| {
+            Ok(legacy_birth_identity(repo, &entry.name, at)?.is_some())
+        }),
     }
 }
 
-pub(crate) fn legacy_birth_identity(
+fn legacy_birth_identity(
     repo: &Path,
     name: &str,
     created_at: DateTime<Utc>,
-) -> Option<BranchIdentity> {
-    branch_creation_entry(repo, name)
-        .ok()
-        .flatten()
-        .filter(|entry| within_legacy_window(entry.unix, created_at))
+) -> Result<Option<BranchIdentity>> {
+    Ok(branch_creation_entry(repo, name)?
+        .filter(|entry| within_legacy_window(entry.unix, created_at)))
 }
 
 fn recorded_birth(identity: &BranchIdentity, created_at: DateTime<Utc>) -> BranchBirth {
@@ -982,41 +1045,79 @@ pub(crate) struct ResolvedPlan {
 /// Resolves deferred plan entries against git and drops gone kept branches.
 /// Blocking; call on a worker while `worktree` still exists to read its HEAD.
 pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> ResolvedPlan {
-    let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
+    resolve_plan_checked(repo, worktree, plan).0
+}
+
+/// Whether the removal takes `later` as the agent's branch to delete; when it
+/// does not, why, with git's reason when a git call that failed could have
+/// proved it dux's. `here` is git's answer about the branch the worktree is on.
+fn later_is_duxs(
+    repo: &Path,
+    later: &ResolveAtRemoval,
+    here: &Result<Option<String>>,
+) -> Result<(), (KeptBecause, Option<String>)> {
+    let reason = crate::git::unpushed_count_failure_reason;
+    let (provenance, identity, agent_created_at, tip) = match &later.rule {
+        ResolveRule::Legacy => return Ok(()),
+        ResolveRule::DuxsBirth {
+            provenance,
+            identity,
+            agent_created_at,
+            tip,
+        } => (provenance, identity, agent_created_at, tip),
+    };
+    let provenance = BranchProvenance::from_str(provenance);
+    if provenance != BranchProvenance::CreatedByDux {
+        let because = KeptBecause::NotDuxs {
+            provenance: provenance.as_str().to_string(),
+        };
+        return Err((because, None));
+    }
+    let entry = BranchHistoryEntry::born(later.name.clone(), identity.clone(), tip.clone());
+    let proof = |here: Option<&str>| birth_is_duxs_checked(repo, &entry, here, *agent_created_at);
+    match proof(here.as_ref().ok().and_then(Option::as_deref)) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            // Unsure only when the branch being checked out there, which git
+            // could not say, would have proved it.
+            let unsure = here
+                .as_ref()
+                .err()
+                .filter(|_| !matches!(proof(Some(&later.name)), Ok(false)));
+            Err((KeptBecause::NotProven, unsure.map(reason)))
+        }
+        Err(err) => Err((KeptBecause::NotProven, Some(reason(&err)))),
+    }
+}
+
+/// [`resolve_plan`], with git's reason when a git call failed where an answer
+/// could have deleted one more branch, so the plan resolved may keep a branch
+/// the same plan resolved again deletes.
+fn resolve_plan_checked(
+    repo: &Path,
+    worktree: &Path,
+    plan: &BranchPlan,
+) -> (ResolvedPlan, Option<String>) {
+    let here = crate::git::current_branch_opt(worktree);
     let mut resolved = ResolvedPlan {
         delete: plan.delete.clone(),
         keep: Vec::new(),
     };
+    let mut doubt: Option<String> = None;
     for later in &plan.resolve {
-        let duxs = match &later.rule {
-            ResolveRule::Legacy => Ok(()),
-            ResolveRule::DuxsBirth {
-                provenance,
-                identity,
-                agent_created_at,
-                tip,
-            } => {
-                let provenance = BranchProvenance::from_str(provenance);
-                if provenance == BranchProvenance::CreatedByDux {
-                    let entry =
-                        BranchHistoryEntry::born(later.name.clone(), identity.clone(), tip.clone());
-                    if birth_is_duxs(repo, &entry, checked_out_here.as_deref(), *agent_created_at) {
-                        Ok(())
-                    } else {
-                        Err(KeptBecause::NotProven)
-                    }
-                } else {
-                    Err(KeptBecause::NotDuxs {
-                        provenance: provenance.as_str().to_string(),
-                    })
-                }
-            }
-        };
-        match (duxs, crate::git::resolve_branch_oid(repo, &later.name)) {
+        match (
+            later_is_duxs(repo, later, &here),
+            crate::git::resolve_branch_oid(repo, &later.name),
+        ) {
             (_, Ok(None)) => {}
-            (Err(because), _) => resolved
-                .keep
-                .push((later.role, later.name.clone(), because)),
+            (Err((because, unsure)), _) => {
+                if let Some(unsure) = unsure {
+                    doubt.get_or_insert(unsure);
+                }
+                resolved
+                    .keep
+                    .push((later.role, later.name.clone(), because));
+            }
             (Ok(()), Ok(Some(oid))) => resolved.delete.push(PlannedDelete {
                 role: later.role,
                 born_here: later.born_here,
@@ -1025,7 +1126,8 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
                     oid,
                 },
             }),
-            (Ok(()), Err(_)) => {
+            (Ok(()), Err(err)) => {
+                doubt.get_or_insert_with(|| crate::git::unpushed_count_failure_reason(&err));
                 resolved
                     .keep
                     .push((later.role, later.name.clone(), KeptBecause::Unverifiable));
@@ -1057,7 +1159,7 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
         };
         resolved.keep.push((kept.role, kept.name.clone(), because));
     }
-    resolved
+    (resolved, doubt)
 }
 
 /// Executes compare-and-delete for every pinned branch after worktree removal,
@@ -1672,9 +1774,47 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     }
 }
 
-/// One agent of a project, with what a delete of the project, which asks
-/// nobody about branches, plans for its branches; read on the engine's thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The agent's recorded branch list as a delete decides over it, with the
+/// birth and current branches always present even when a store write failed.
+pub(crate) fn delete_history(
+    mut history: Vec<BranchHistoryEntry>,
+    managed: &crate::model::ManagedWorkspace,
+) -> Vec<BranchHistoryEntry> {
+    if !history.iter().any(|entry| entry.born_here) && !managed.initial_branch.is_empty() {
+        history.retain(|entry| entry.name != managed.initial_branch);
+        history.insert(
+            0,
+            BranchHistoryEntry::born(managed.initial_branch.clone(), None, None),
+        );
+    }
+    if !managed.branch_name.is_empty()
+        && !history
+            .iter()
+            .any(|entry| entry.name == managed.branch_name)
+    {
+        history.push(BranchHistoryEntry::unrecorded(
+            managed.branch_name.clone(),
+            None,
+            None,
+        ));
+    }
+    history
+}
+
+/// What a delete of a project needs to work out each agent's branch plan off
+/// the engine's thread: read from memory, with the session database's path
+/// for the branch lists the plans are made from.
+#[derive(Clone, Debug)]
+pub struct ProjectDeleteBranches {
+    pub(crate) db_path: std::path::PathBuf,
+    /// Every agent of the project in a worktree dux made, in the order the
+    /// delete takes them.
+    pub agents: Vec<AgentDeleteBranches>,
+}
+
+/// One agent of a project in a worktree dux made, with where the plan for its
+/// branches comes from when the project is deleted.
+#[derive(Clone, Debug)]
 pub struct AgentDeleteBranches {
     /// The agent's id.
     pub session_id: String,
@@ -1682,7 +1822,26 @@ pub struct AgentDeleteBranches {
     pub agent: String,
     /// The worktree dux made for it.
     pub worktree: String,
-    pub(crate) plan: BranchPlan,
+    pub(crate) plan: PlanSource,
+}
+
+/// Where the plan a project delete runs for one agent's branches comes from.
+#[derive(Clone, Debug)]
+pub(crate) enum PlanSource {
+    /// The agent's own delete already made it.
+    Made(BranchPlan),
+    /// Made, as the delete will make it, from the agent's recorded branches
+    /// under `request`: the answers of the agent's own delete, or nobody's.
+    Planned {
+        managed: crate::model::ManagedWorkspace,
+        created_at: DateTime<Utc>,
+        protected: Vec<String>,
+        request: BranchDeleteRequest,
+    },
+    /// The agent's own removal already runs, and the project delete leaves it be.
+    Running,
+    /// The agent's own delete is under way, and dux cannot see its plan.
+    Unseen,
 }
 
 /// The commits a project delete loses with one agent's branches: those on no
@@ -1695,36 +1854,135 @@ pub struct AgentLostCommits {
     pub agent: String,
     /// The branches the delete removes with the agent's worktree.
     pub branches: Vec<String>,
-    /// How many commits only they hold, or why git could not count them.
+    /// How many commits only they hold, or why dux could not tell whether a
+    /// branch goes or git could not count them.
     pub lost: crate::delete_agent_prose::UnpushedAnswer,
 }
 
+/// The plan a project delete runs for `agent`'s branches, `None` when it
+/// runs none, else the plan or why dux could not make it with the plan made
+/// without the agent's recorded branches; `store` is opened on first use.
+fn project_plan(
+    agent: &AgentDeleteBranches,
+    db_path: &Path,
+    store: &mut Option<Result<crate::storage::SessionStore, String>>,
+) -> Option<Result<BranchPlan, (String, BranchPlan)>> {
+    match &agent.plan {
+        PlanSource::Made(plan) => Some(Ok(plan.clone())),
+        PlanSource::Running => None,
+        PlanSource::Unseen => Some(Err((
+            "dux could not see what the delete already under way does with its branches"
+                .to_string(),
+            BranchPlan::default(),
+        ))),
+        PlanSource::Planned {
+            managed,
+            created_at,
+            protected,
+            request,
+        } => {
+            let plan = |recorded: Vec<BranchHistoryEntry>| {
+                plan_branch_removal(
+                    &managed.branch_name,
+                    &delete_history(recorded, managed),
+                    managed.branch_provenance,
+                    Some(*created_at),
+                    request,
+                    protected,
+                )
+            };
+            let store = store.get_or_insert_with(|| {
+                crate::storage::SessionStore::open_live(db_path)
+                    .map_err(|err| crate::git::unpushed_count_failure_reason(&err))
+            });
+            let recorded = match store {
+                Ok(store) => store
+                    .load_branch_history(&agent.session_id)
+                    .map_err(|err| crate::git::unpushed_count_failure_reason(&err)),
+                Err(reason) => Err(reason.clone()),
+            };
+            Some(match recorded {
+                Ok(recorded) => Ok(plan(recorded)),
+                Err(reason) => Err((reason, plan(Vec::new()))),
+            })
+        }
+    }
+}
+
+/// What a project delete does with one agent's branches.
+struct Going<'a> {
+    agent: &'a AgentDeleteBranches,
+    /// The branches it deletes, or why dux cannot tell which.
+    branches: Result<Vec<PinnedBranch>, String>,
+    /// The branches it deletes, or every one it may delete when dux cannot
+    /// tell: another agent's commits on them are counted as lost.
+    may_go: Vec<String>,
+}
+
+/// The names of the branches `plan` deletes or leaves to git to decide.
+fn may_go(plan: &BranchPlan) -> impl Iterator<Item = String> + '_ {
+    plan.delete
+        .iter()
+        .map(|planned| planned.branch.name.clone())
+        .chain(plan.resolve.iter().map(|later| later.name.clone()))
+}
+
 /// For each worktree in `worktrees` that a project delete removes, the
-/// branches git says the delete removes with it, as `agents` plan them, and
-/// the commits on them that no branch that stays and no remote holds. An
-/// agent whose delete removes no branch is left out; each worktree is counted
-/// once, for its first agent. Blocking: runs git in `repo`.
+/// branches the delete removes with it, by the plan of the agent whose delete
+/// removes it (the last of the agents that share it), and the commits on them
+/// that no branch that stays and no remote holds. An agent is left out only
+/// when its delete removes no branch; when dux cannot tell whether a branch
+/// goes, or git cannot count, the agent's answer says why. Blocking: reads the
+/// session database and runs git in `repo`.
 pub fn project_lost_commits(
     repo: &Path,
-    agents: &[AgentDeleteBranches],
+    inputs: &ProjectDeleteBranches,
     worktrees: &crate::project_prose::ProjectWorktrees,
 ) -> Vec<AgentLostCommits> {
-    let mut counted: Vec<&str> = Vec::new();
-    let mut going: Vec<(&AgentDeleteBranches, Vec<PinnedBranch>)> = Vec::new();
-    for agent in agents {
-        if !worktrees.removes(&agent.worktree) || counted.contains(&agent.worktree.as_str()) {
+    let mut store = None;
+    let mut going: Vec<Going<'_>> = Vec::new();
+    for (index, agent) in inputs.agents.iter().enumerate() {
+        // Each agent leaves before the next is deleted, so only the last one
+        // in a worktree finds it unshared and removes it.
+        let shared_later = inputs.agents[index + 1..]
+            .iter()
+            .any(|later| crate::project_browser::same_directory(&later.worktree, &agent.worktree));
+        if shared_later || !worktrees.removes(&agent.worktree) {
             continue;
         }
-        counted.push(&agent.worktree);
-        let resolved = resolve_plan(repo, Path::new(&agent.worktree), &agent.plan);
+        let plan = match project_plan(agent, &inputs.db_path, &mut store) {
+            None => continue,
+            Some(Err((reason, plan))) => {
+                going.push(Going {
+                    agent,
+                    branches: Err(reason),
+                    may_go: may_go(&plan).collect(),
+                });
+                continue;
+            }
+            Some(Ok(plan)) => plan,
+        };
+        let (resolved, doubt) = resolve_plan_checked(repo, Path::new(&agent.worktree), &plan);
         let branches: Vec<PinnedBranch> = resolved
             .delete
             .into_iter()
             .map(|planned| planned.branch)
             .collect();
-        if !branches.is_empty() {
-            going.push((agent, branches));
+        if doubt.is_none() && branches.is_empty() {
+            continue;
         }
+        going.push(match doubt {
+            None => Going {
+                agent,
+                may_go: branches.iter().map(|branch| branch.name.clone()).collect(),
+                branches: Ok(branches),
+            },
+            Some(reason) => Going {
+                agent,
+                may_go: may_go(&plan).collect(),
+                branches: Err(reason),
+            },
+        });
     }
     let local = local_branches(repo);
     if let Err(err) = &local {
@@ -1732,24 +1990,28 @@ pub fn project_lost_commits(
             "could not list the branches for the delete project dialog: {err:#}"
         ));
     }
-    // A commit on two branches that both go is lost with each.
+    // A commit on two branches that may both go is counted as lost with each.
     let all_going: Vec<&str> = going
         .iter()
-        .flat_map(|(_, branches)| branches.iter().map(|branch| branch.name.as_str()))
+        .flat_map(|going| going.may_go.iter().map(String::as_str))
         .collect();
     going
         .iter()
-        .map(|(agent, branches)| {
-            let oids: Vec<&str> = branches.iter().map(|branch| branch.oid.as_str()).collect();
-            AgentLostCommits {
-                session_id: agent.session_id.clone(),
-                agent: agent.agent.clone(),
-                branches: branches.iter().map(|branch| branch.name.clone()).collect(),
-                lost: match &local {
-                    Ok(local) => count_at(repo, &oids, &all_going, local),
-                    Err(err) => Err(crate::git::unpushed_count_failure_reason(err)),
-                },
-            }
+        .map(|going| AgentLostCommits {
+            session_id: going.agent.session_id.clone(),
+            agent: going.agent.agent.clone(),
+            branches: going.branches.as_ref().map_or_default(|branches| {
+                branches.iter().map(|branch| branch.name.clone()).collect()
+            }),
+            lost: match (&going.branches, &local) {
+                (Err(reason), _) => Err(reason.clone()),
+                (Ok(branches), Ok(local)) => {
+                    let oids: Vec<&str> =
+                        branches.iter().map(|branch| branch.oid.as_str()).collect();
+                    count_at(repo, &oids, &all_going, local)
+                }
+                (Ok(_), Err(err)) => Err(crate::git::unpushed_count_failure_reason(err)),
+            },
         })
         .collect()
 }
