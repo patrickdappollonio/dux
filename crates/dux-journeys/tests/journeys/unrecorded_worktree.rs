@@ -511,6 +511,8 @@ printf 'mine\n' > {EGRET_PLACE}/MINE.md
         "the person's worktree was not made as asked: {theirs:?}"
     );
 
+    the_browser_writes_nothing_for_the_agent(dux, client, project, &egret, &theirs).await;
+
     let deleted = cli(
         dux,
         &format!(
@@ -539,6 +541,61 @@ printf 'mine\n' > {EGRET_PLACE}/MINE.md
     );
 }
 
+/// Once dux has looked at agent `egret`'s worktree, which the person replaced with their own
+/// (`theirs`), saving a file through the browser editor's route and dropping a file for the agent
+/// are refused, saying dux cannot confirm the folder is the one it made, and the person's folder
+/// is as they left it.
+async fn the_browser_writes_nothing_for_the_agent(
+    dux: &Dux,
+    client: &Client,
+    project: &str,
+    egret: &str,
+    theirs: &Held,
+) {
+    eventually(
+        "dux to find the person's worktree where the agent's was",
+        Duration::from_secs(60),
+        || async {
+            route_row(client, project, EGRET_PLACE).await;
+            let sessions = client.get("/api/v1/sessions").await.json();
+            sessions
+                .as_array()?
+                .iter()
+                .any(|s| {
+                    s["id"].as_str() == Some(egret) && s["workspace"]["worktree_replaced"] == true
+                })
+                .then_some(())
+        },
+    )
+    .await;
+    let saved = client
+        .post_json(
+            &format!("/api/v1/sessions/{egret}/files/write"),
+            &serde_json::json!({ "path": "MINE.md", "content": "dux's\n" }),
+        )
+        .await;
+    let dropped = client
+        .post_json(
+            &format!("/api/v1/file-drop?pty={egret}&filename=dropped.txt"),
+            &Value::String("dropped".to_string()),
+        )
+        .await;
+
+    for (what, answer) in [("the editor's save", &saved), ("the drop", &dropped)] {
+        assert_eq!(answer.status, 422, "{what}: {}", answer.body);
+        assert!(
+            answer.body.contains("cannot confirm the folder at"),
+            "{what}: {}",
+            answer.body
+        );
+    }
+    assert_untouched(
+        theirs,
+        &held_at(dux, EGRET_PLACE, THEIRS_AT_EGRET).await,
+        "a save in the editor and a dropped file for the agent",
+    );
+}
+
 /// Situation: a `dux server` with a project on the demo repository, and a git
 /// worktree the person added by hand with `git worktree add` inside dux's own
 /// worktrees folder, in the project's folder there, on a branch of their own
@@ -550,15 +607,16 @@ printf 'mine\n' > {EGRET_PLACE}/MINE.md
 /// its branch as its own.
 ///
 /// Action: list the project's worktrees from the command line and the browser's
-/// route; delete an agent with its worktree after the person replaced that worktree with
-/// their own; ask for an agent of the project in it; start a standalone agent in its
+/// route; save a file through the editor's route and drop a file for an agent whose worktree
+/// the person replaced with their own, then delete that agent with its worktree; ask for an agent of the project in it; start a standalone agent in its
 /// folder and delete it; ask `dux projects worktrees rm` and its route to remove
 /// it in the ways that would treat it as dux's; quit dux with Ctrl-C and start it
 /// again; delete the project with `--delete-worktrees`; and start dux once more.
 ///
 /// Result: both list it as one dux cannot tell who made, because it is in dux's
-/// folder and dux has no record of making it, and offer no agent start in it. The agent
-/// delete leaves the person's worktree where the agent's was, and says why.
+/// folder and dux has no record of making it, and offer no agent start in it. The save and
+/// the drop are refused, and the agent delete leaves the person's worktree where the agent's
+/// was; each says why.
 /// The agent of the project is refused, and every removal that would treat it
 /// as dux's is refused. At every step, across both restarts and the project's
 /// delete, the worktree's folder (its inode and birth time), files, changed,
