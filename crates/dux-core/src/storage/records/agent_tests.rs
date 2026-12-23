@@ -33,6 +33,8 @@ struct Row {
     branches: Option<Value>,
     pull_requests: Option<Value>,
     tabs: Option<Value>,
+    branch_renamed_to: Option<String>,
+    pull_request_prefs: Option<Value>,
 }
 
 fn rows(store: &SessionStore, agent_id: &str) -> Vec<Row> {
@@ -42,8 +44,8 @@ fn rows(store: &SessionStore, agent_id: &str) -> Vec<Row> {
         .prepare(
             "select recorded_how, names, project_id, project_name, provider_first, \
              provider_last, workspace_kind, directory, folder_origin, folder_fate, created_at, \
-             deleted_at, deleted_how, branches, pull_requests, tabs \
-             from agent_records where agent_id = ?1 order by seq",
+             deleted_at, deleted_how, branches, pull_requests, tabs, branch_renamed_to, \
+             pull_request_prefs from agent_records where agent_id = ?1 order by seq",
         )
         .unwrap();
     stmt.query_map(params![agent_id], |row| {
@@ -64,6 +66,8 @@ fn rows(store: &SessionStore, agent_id: &str) -> Vec<Row> {
             branches: json(row.get(13)?),
             pull_requests: json(row.get(14)?),
             tabs: json(row.get(15)?),
+            branch_renamed_to: row.get(16)?,
+            pull_request_prefs: json(row.get(17)?),
         })
     })
     .unwrap()
@@ -106,7 +110,8 @@ fn add_project(store: &SessionStore) {
 }
 
 /// What dux deletes today with an agent: its branch history and former branch
-/// names, its pull requests, an extra tab and each tab's conversation.
+/// names, the branch name dux renamed to, its pull requests and how it lists
+/// them, an extra tab and each tab's conversation.
 fn seed_what_a_delete_drops(store: &SessionStore, id: &str) {
     store.run_sql_for_tests(&format!(
         "insert or replace into session_branch_history (session_id, branch_name, born_here, tip_oid, \
@@ -118,6 +123,10 @@ fn seed_what_a_delete_drops(store: &SessionStore, id: &str) {
           title, url, found, first_recorded_at) values ('{id}', 'github.com', 'ada/widget', 42, \
           'MERGED', 'Make it fast', 'https://github.com/ada/widget/pull/42', 1, \
           '2026-01-04T00:00:00Z'); \
+         insert into session_minted_branch_renames (session_id, branch_name) \
+          values ('{id}', 'feature'); \
+         insert into session_pr_prefs (session_id, sort_mode, hide_created_before) \
+          values ('{id}', 'newest', '2026-01-08T00:00:00Z'); \
          insert into agent_tabs (id, session_id, provider, sort_order, created_at) \
           values ('{id}-extra', '{id}', 'codex', 1, '2026-01-05T00:00:00Z'); \
          insert into tab_conversations (tab_id, provider, cli, conversation_id, updated_at) \
@@ -175,6 +184,10 @@ fn a_deleted_agent_keeps_its_record_with_its_names_branches_pull_requests_and_ta
     assert_eq!(tabs[0]["conversations"][0]["conversation_id"], "conv-first");
     assert_eq!(tabs[1]["id"], "s1-extra");
     assert_eq!(tabs[1]["conversations"][0]["conversation_id"], "conv-extra");
+    assert_eq!(record.branch_renamed_to.as_deref(), Some("feature"));
+    let prefs = record.pull_request_prefs.unwrap();
+    assert_eq!(prefs["sort_mode"], "newest");
+    assert_eq!(prefs["hide_created_before"], "2026-01-08T00:00:00Z");
 }
 
 #[test]
