@@ -8213,6 +8213,14 @@ impl App {
                 Style::default().fg(self.theme.warning_fg),
             ));
         }
+        if let Some(note) = entry.note() {
+            suffix_spans.push(Span::raw("  "));
+            suffix_spans.extend(prose_spans(
+                &note,
+                Style::default().fg(self.theme.hint_dim_desc_fg),
+                &self.theme,
+            ));
+        }
         if entry.being_removed {
             suffix_spans.push(Span::styled(
                 "  being removed",
@@ -17163,6 +17171,8 @@ mod tests {
             checkout: None,
             holder: None,
             in_project_folder: false,
+            in_dux_folder: false,
+            made_for_other: None,
             folder_gone: false,
             locked: false,
         };

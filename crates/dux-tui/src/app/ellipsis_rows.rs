@@ -202,6 +202,7 @@ fn managed(name: &str, branch: &str) -> dux_core::worktree_manager::ManagedWorkt
         dirty: dux_core::worktree_manager::DirtyState::Clean,
         attached_session_id: None,
         being_removed: false,
+        place: dux_core::worktree_manager::ManagerPlace::ProjectFolder,
         busy: None,
     }
 }
@@ -243,6 +244,8 @@ fn picker_entry(name: &str, branch: &str) -> ProjectWorktreeEntry {
         checkout: None,
         holder: None,
         in_project_folder: true,
+        in_dux_folder: true,
+        made_for_other: None,
         folder_gone: false,
         locked: false,
     }

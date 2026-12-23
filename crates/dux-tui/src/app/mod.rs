@@ -3984,12 +3984,14 @@ pub(crate) fn manage_worktree_visual_rows(
         .filter(|(_, entry)| entry.is_removable())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    let held = entries
+    // A worktree dux made that this project's manager does not remove is listed
+    // apart, each row saying why.
+    let (held, not_here): (Vec<usize>, Vec<usize>) = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| !entry.is_removable() && !entry.being_removed)
         .map(|(index, _)| index)
-        .collect::<Vec<_>>();
+        .partition(|index| entries[*index].removed_here());
     // A worktree whose agent was just deleted is already being removed, so it is
     // neither free nor held and cannot be removed twice.
     let being_removed = entries
@@ -4023,6 +4025,12 @@ pub(crate) fn manage_worktree_visual_rows(
         // too; the row's own suffix says what is using the folder.
         rows.push(ManageWorktreeVisualRow::Header("Held By An Agent"));
         rows.extend(held.into_iter().map(ManageWorktreeVisualRow::Entry));
+    }
+    if !not_here.is_empty() {
+        rows.push(ManageWorktreeVisualRow::Header(
+            "Made By dux, Not Removed Here",
+        ));
+        rows.extend(not_here.into_iter().map(ManageWorktreeVisualRow::Entry));
     }
     if !being_removed.is_empty() {
         rows.push(ManageWorktreeVisualRow::Header("Being Removed"));
@@ -12389,6 +12397,8 @@ leading_branch = "main"
                 checkout: None,
                 holder: None,
                 in_project_folder: true,
+                in_dux_folder: true,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             },
@@ -12400,6 +12410,8 @@ leading_branch = "main"
                 checkout: Some(dux_core::worker::WorktreeCheckout::ThisProject),
                 holder: None,
                 in_project_folder: false,
+                in_dux_folder: false,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             },
@@ -12430,6 +12442,8 @@ leading_branch = "main"
             checkout: Some(dux_core::worker::WorktreeCheckout::ThisProject),
             holder: None,
             in_project_folder: false,
+            in_dux_folder: false,
+            made_for_other: None,
             folder_gone: false,
             locked: false,
         }];
@@ -12472,6 +12486,8 @@ leading_branch = "main"
                 name: "s1".to_string(),
             }),
             in_project_folder: true,
+            in_dux_folder: true,
+            made_for_other: None,
             folder_gone: false,
             locked: false,
         }];
@@ -12511,6 +12527,8 @@ leading_branch = "main"
             checkout: None,
             holder: None,
             in_project_folder: true,
+            in_dux_folder: true,
+            made_for_other: None,
             folder_gone: false,
             locked: false,
         };

@@ -884,7 +884,8 @@ fn worktree_removal_final(
         RemovalOutcome::NotManaged
         | RemovalOutcome::Busy { .. }
         | RemovalOutcome::BeingRemoved
-        | RemovalOutcome::MakerUnknown => {
+        | RemovalOutcome::MakerUnknown
+        | RemovalOutcome::NotHere(_) => {
             let prose = dux_core::worktree_manager::outcome_refusal_prose_listing(
                 &short,
                 outcome,
@@ -1000,6 +1001,7 @@ mod tests {
             dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: attached.map(str::to_string),
             being_removed: false,
+            place: dux_core::worktree_manager::ManagerPlace::ProjectFolder,
             busy: busy.map(str::to_string),
         }
     }
@@ -1041,6 +1043,43 @@ mod tests {
         assert!(!line("br-free").contains("cannot tell"), "{screen}");
     }
 
+    /// A worktree dux made for another project sits under a heading of its own, saying whose
+    /// it is, and one whose folder is gone stays removable, saying what its removal does.
+    #[test]
+    fn rows_not_removed_here_and_gone_folders_say_why() {
+        let mut others = held_row("others", None, None);
+        others.place = dux_core::worktree_manager::ManagerPlace::OtherProject {
+            name: "other".to_string(),
+        };
+        let mut gone = held_row("gone", None, None);
+        gone.dirty = dux_core::worktree_manager::DirtyState::NoFolder;
+        let screen = manager_screen(vec![others, gone]);
+        let line = |branch: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(branch))
+                .unwrap_or_else(|| panic!("{branch} is listed:\n{screen}"))
+                .to_string()
+        };
+        let heading = screen
+            .find("Made By dux, Not Removed Here")
+            .unwrap_or_else(|| panic!("the heading is drawn:\n{screen}"));
+        assert!(
+            screen.find("br-others").is_some_and(|at| at > heading),
+            "{screen}"
+        );
+        assert!(
+            line("br-others").contains("dux made it for project"),
+            "{screen}"
+        );
+        assert!(
+            screen.find("br-gone").is_some_and(|at| at < heading),
+            "a gone folder is removable:\n{screen}"
+        );
+        assert!(line("br-gone").contains("Its folder is gone"), "{screen}");
+        assert!(!line("br-gone").contains("uncommitted"), "{screen}");
+    }
+
     /// One of the worktrees the manager lists but never removes, at
     /// `/srv/own/<name>` on branch `name`, made by `made_by`.
     fn other_row(name: &str, made_by: dux_core::worker::WorktreeMaker) -> ProjectWorktreeEntry {
@@ -1052,6 +1091,8 @@ mod tests {
             checkout: None,
             holder: None,
             in_project_folder: false,
+            in_dux_folder: false,
+            made_for_other: None,
             folder_gone: false,
             locked: false,
         }
@@ -1292,6 +1333,7 @@ mod tests {
             dirty: state,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
+            place: dux_core::worktree_manager::ManagerPlace::ProjectFolder,
             busy: None,
         }
     }
@@ -2699,6 +2741,8 @@ mod tests {
                 checkout: None,
                 holder: None,
                 in_project_folder: false,
+                in_dux_folder: false,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -2748,6 +2792,8 @@ mod tests {
                 checkout: None,
                 holder: None,
                 in_project_folder: true,
+                in_dux_folder: true,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -2831,6 +2877,8 @@ mod tests {
                 checkout: None,
                 holder: None,
                 in_project_folder: true,
+                in_dux_folder: true,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -2882,6 +2930,8 @@ mod tests {
                 checkout: None,
                 holder: None,
                 in_project_folder: false,
+                in_dux_folder: false,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -2924,6 +2974,8 @@ mod tests {
                 checkout: None,
                 holder: None,
                 in_project_folder: true,
+                in_dux_folder: true,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -2969,6 +3021,8 @@ mod tests {
                     name: "session-1".to_string(),
                 }),
                 in_project_folder: true,
+                in_dux_folder: true,
+                made_for_other: None,
                 folder_gone: false,
                 locked: false,
             }],
@@ -3005,6 +3059,7 @@ mod tests {
             dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
+            place: dux_core::worktree_manager::ManagerPlace::ProjectFolder,
             busy: None,
         };
         let entries = vec![entry("free", None), entry("held", Some("session-1"))];

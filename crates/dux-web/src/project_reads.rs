@@ -367,6 +367,13 @@ struct ProjectWorktreeEntryView {
     /// `null` for dux's.
     maker_doubt: Option<dux_core::worker::MakerDoubt>,
     adoptable: bool,
+    /// Whether the manager offers to remove it.
+    removable: bool,
+    /// Its folder is gone, so removing it only unregisters it from git.
+    folder_gone: bool,
+    /// What the row says besides its branch and path, or `null`: why dux does not
+    /// remove it here, or that its folder is gone and what removing it does.
+    note: Option<Prose>,
     reason: Option<String>,
     /// Whether the worktree may hold uncommitted work: git said it does, or dux
     /// could not check. The delete confirmation warns on it, because removal is
@@ -598,6 +605,9 @@ fn classify_managed_worktrees(
     .into_iter()
     .map(|entry| ProjectWorktreeEntryView {
         adoptable: entry.is_adoptable(),
+        removable: entry.is_removable(),
+        folder_gone: entry.dirty == dux_core::worktree_manager::DirtyState::NoFolder,
+        note: entry.note(),
         maker: match entry.maker {
             dux_core::worktree_manager::ManagerMaker::Dux => "dux",
             dux_core::worktree_manager::ManagerMaker::Unknown => "unknown",
@@ -608,12 +618,14 @@ fn classify_managed_worktrees(
                 dux_core::worktree_manager::ManagerMaker::Unknown => Some(0),
                 dux_core::worktree_manager::ManagerMaker::Dux => None,
             },
-            dux_core::worktree_manager::DirtyState::Unchecked(_) => None,
+            dux_core::worktree_manager::DirtyState::Unchecked(_)
+            | dux_core::worktree_manager::DirtyState::NoFolder => None,
         },
         uncommitted_files_error: match &entry.dirty {
             dux_core::worktree_manager::DirtyState::Unchecked(reason) => Some(reason.clone()),
             dux_core::worktree_manager::DirtyState::Clean
-            | dux_core::worktree_manager::DirtyState::Dirty { .. } => None,
+            | dux_core::worktree_manager::DirtyState::Dirty { .. }
+            | dux_core::worktree_manager::DirtyState::NoFolder => None,
         },
         in_use: entry.busy.as_ref().map(|busy| format!("In use: {busy}.")),
         maker_doubt: entry.maker_doubt(),
@@ -834,9 +846,8 @@ fn worktree_outcome_response(
             RemovalOutcome::Attached
             | RemovalOutcome::Busy { .. }
             | RemovalOutcome::BeingRemoved
-            | RemovalOutcome::MakerUnknown => {
-                Answer::prose(Reason::InTheWay, prose).into_response()
-            }
+            | RemovalOutcome::MakerUnknown
+            | RemovalOutcome::NotHere(_) => Answer::prose(Reason::InTheWay, prose).into_response(),
             RemovalOutcome::Removed { .. } => {
                 unreachable!("outcome_refusal_prose returns None for Removed")
             }

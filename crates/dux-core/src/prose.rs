@@ -514,6 +514,7 @@ mod tests {
                     .map(|files| u32::try_from(files).expect("a count")),
             },
             "unchecked" => DirtyState::Unchecked(dirty["reason"].as_str().expect("reason").into()),
+            "no_folder" => DirtyState::NoFolder,
             other => panic!("no such dirty state: {other}"),
         };
         crate::worktree_manager::unknown_maker_removal_prose(

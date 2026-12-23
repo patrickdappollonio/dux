@@ -4478,6 +4478,50 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
     finish_failed_removal(repo_path, worktree_path, &output)
 }
 
+/// Unregister from the repository at `repo_path` the worktree at `worktree_path`, whose
+/// folder is gone: `git worktree remove` without `--force`, which deletes only what is there
+/// and refuses a folder that came back holding work. Refused before git runs while anything
+/// is at the path again.
+///
+/// # Errors
+///
+/// Fails when something is at the path, or git refuses, with git's reason.
+pub fn unregister_gone_worktree(repo_path: &Path, worktree_path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(worktree_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(anyhow!(
+                "something is at {} again, so dux did not unregister the worktree",
+                worktree_path.display()
+            ));
+        }
+        Err(err) => {
+            return Err(anyhow!(
+                "dux could not look at {}, so it did not unregister the worktree: {err}",
+                worktree_path.display()
+            ));
+        }
+    }
+    let output = git_program()
+        .arg("-C")
+        .arg(repo_path)
+        // `--` so a dash-leading path is a positional, never an option.
+        .args(["worktree", "remove", "--"])
+        .arg(worktree_path)
+        .stdin(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(anyhow::Error::new(
+        crate::command_output::CommandFailed::new(
+            "git could not unregister the worktree",
+            worktree_path,
+            &String::from_utf8_lossy(&output.stderr),
+        ),
+    ))
+}
+
 /// How long a worktree removal that failed while git still had the worktree
 /// registered waits before its one retry (which looks at the folder again
 /// first). Long enough for a process that was writing into the folder to have

@@ -1990,6 +1990,8 @@ fn the_worktree_picker_says_why_a_worktree_no_agent_holds_cannot_be_picked() {
         checkout,
         holder: None,
         in_project_folder: false,
+        in_dux_folder: false,
+        made_for_other: None,
         folder_gone,
         locked: false,
     };
@@ -2053,6 +2055,8 @@ fn the_worktree_picker_names_the_agent_that_holds_a_worktree() {
             name: "retry-review".to_string(),
         }),
         in_project_folder: true,
+        in_dux_folder: true,
+        made_for_other: None,
         folder_gone: false,
         locked: false,
     }];

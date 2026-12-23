@@ -810,7 +810,8 @@ Each surface keeps your own worktrees apart from dux's:
   their own, as the browser's does.
 - **The command line** takes the worktree's path and works out who made it on its own.
   `dux projects worktrees ls` lists every one of them, tells them apart in its `MADE BY`
-  column and says whether an agent can be started in each.
+  column, says whether an agent can be started in each, and in its `NOTE` column why the
+  project does not remove one dux made, or that a worktree's folder is gone.
 
 ![The terminal UI's New Agent From Worktree picker for demo-api: docs-pass labelled managed and retry-budget labelled external under Available Worktrees, then, greyed out, cache-warmup under Already Has Agent with the name of the agent that works in it, old-spike under Unavailable with the reason that its folder is gone, and the project's own checkout under Project Checkout.](/screens/tui-new-agent-from-worktree.png)
 
@@ -830,7 +831,13 @@ dux keeps a record of every worktree it makes, and a worktree is dux's only when
 says so. The record stays when you delete the agent and keep its worktree, so the worktree
 is still dux's afterwards, even once you rename its project. After a rename it no longer
 sits in the project's folder, so dux starts no agent of the project in it, and it is never
-taken for one you made.
+taken for one you made. The project's worktree manager still lists it as dux's and removes
+it.
+
+A record ends for good when its worktree does. If you delete dux's worktree by hand, or put
+a worktree of your own in its place, dux takes whatever is at that path afterwards for one
+it cannot tell who made, never for its own, however often it looks. Only recreating an
+agent's working copy, which dux does itself, brings the same worktree back as dux's.
 
 Pick one with no agent and dux starts a new session in it, on its branch, with its files as
 they are. The branch came with the worktree, so the agent's delete dialog later offers that
@@ -903,9 +910,10 @@ Sometimes dux cannot tell whether it made a worktree: one inside its `worktrees/
 directory that it has no record of making, such as one you added there yourself with
 `git worktree add`, or one reached through a link into or out of that directory. A worktree
 kept from a dux that did not yet keep these records, such as one whose agent you deleted
-and whose worktree you kept, has no record either, so dux cannot tell who made it. dux says so and starts no agent there. If the worktree is yours, move it out of
-dux's directory with `git worktree move`, then try again. The worktree manager lists one in
-its project's folder as a worktree dux cannot tell who made, never as one of its own.
+and whose worktree you kept, has no record either, so dux cannot tell who made it. dux says
+so and starts no agent there. If the worktree is yours, move it out of dux's directory with
+`git worktree move`, then try again. The worktree manager lists one in its project's folder
+as a worktree dux cannot tell who made, never as one of its own.
 Removing it there asks first: the question says dux cannot tell who made it, how many
 uncommitted files it holds, that removing it deletes them, and that its branch stays,
 because dux deletes only branches it knows it created.
@@ -918,6 +926,11 @@ A worktree reached through a link, one elsewhere in dux's `worktrees/` directory
 dux cannot read its own records of the worktrees it made, one that looks like yours or lies
 in its project's folder there, is one dux cannot tell who made too. dux starts no agent in it
 and never removes it.
+
+Once the folder of a worktree dux cannot tell who made is gone, anywhere in dux's
+`worktrees/` directory, the worktree manager lists it saying so and offers to remove it.
+That removal only drops git's registration of the worktree: there is nothing on disk left to
+delete, and its branch stays.
 
 Every surface lists each worktree dux cannot tell who made apart from dux's and yours, and
 says why dux cannot tell: the browser's manager and the terminal UI's picker under a heading
@@ -935,7 +948,9 @@ only to start an agent in, and `dux projects worktrees rm` refuses one.
 
 This is the terminal UI's manager: free worktrees on top, then your own, then the ones an
 agent or something else is holding, each row naming its branch and saying whether there is
-uncommitted work in it.
+uncommitted work in it. Worktrees dux made that this project does not remove, because dux
+made them for another project of the same repository or they lie outside dux's
+`worktrees/` directory, sit under a heading of their own, each saying why.
 
 ![The terminal UI worktree manager listing one removable worktree, then spike-login under Your Own Worktrees, then two held by an agent, each with its branch and an uncommitted-changes note.](/screens/tui-worktree-manager.png)
 

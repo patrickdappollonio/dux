@@ -311,6 +311,7 @@ export type WorktreeDirt =
   | { state: "clean" }
   | { state: "dirty"; files: number | null }
   | { state: "unchecked"; reason: string }
+  | { state: "no_folder" }
 
 // The confirmation of removing a worktree whose maker dux cannot tell; mirrors
 // `dux_core::worktree_manager::unknown_maker_removal_prose` (pinned by `prose_cross_language.json`).
@@ -332,6 +333,8 @@ export function unknownMakerRemovalProse(
             : `It has ${dirt.files} uncommitted files, and removing the worktree deletes them. `
       case "unchecked":
         return `dux could not count its uncommitted files (${dirt.reason.replace(/\.+$/, "")}), so removing the worktree may delete work. `
+      case "no_folder":
+        return "Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. "
       default:
         return assertNever(dirt)
     }

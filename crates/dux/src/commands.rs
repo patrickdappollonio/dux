@@ -770,7 +770,8 @@ pub(crate) enum WorktreesSub {
     /// --delete-branch nor --keep-branch, the branch is kept, because the
     /// worktree manager cannot tell who made the branch of a worktree no agent
     /// has. A worktree an agent is using is refused: delete the agent instead.
-    /// A worktree you made is refused too, since dux never removes one.
+    /// A worktree you made is refused too, since dux never removes one, and so
+    /// is one dux made for another project or outside its worktrees directory.
     #[command(visible_alias = "remove")]
     Rm {
         /// A project's id or name; a name two projects share is refused with both ids.

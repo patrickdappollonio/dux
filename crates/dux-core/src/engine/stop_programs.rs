@@ -212,6 +212,7 @@ fn removed_final(stopped: &[String], shown: &str, outcome: &RemovalOutcome) -> F
         | RemovalOutcome::Attached
         | RemovalOutcome::BeingRemoved
         | RemovalOutcome::MakerUnknown
+        | RemovalOutcome::NotHere(_)
         | RemovalOutcome::Busy { .. } => {
             text.push(StatusText::from(
                 crate::worktree_manager::outcome_refusal_prose(shown, outcome).unwrap_or_default(),

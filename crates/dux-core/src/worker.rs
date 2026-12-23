@@ -102,6 +102,11 @@ pub struct ProjectWorktreeEntry {
     pub holder: Option<WorktreeHolder>,
     /// It lies in dux's worktree folder for this project.
     pub in_project_folder: bool,
+    /// It lies in dux's worktree folder, under any project's name.
+    pub in_dux_folder: bool,
+    /// The name of the other dux project dux made it for, when dux made it for
+    /// one other than the project listed.
+    pub made_for_other: Option<String>,
     /// Its folder is gone, or git would prune it.
     pub folder_gone: bool,
     /// `git worktree lock` holds it; dux never moves or removes it anyway.
@@ -151,15 +156,16 @@ impl ProjectWorktreeEntry {
         if let Some(holder) = &self.holder {
             return Some(WorktreeUnavailable::HeldByAgent(holder.clone()));
         }
+        // A worktree with no folder has nothing to move or start in, whoever made it.
+        if self.folder_gone {
+            return Some(WorktreeUnavailable::FolderGone);
+        }
         match self.made_by {
             WorktreeMaker::Unknown(doubt) => return Some(WorktreeUnavailable::MakerUnknown(doubt)),
             WorktreeMaker::Dux if !self.in_project_folder => {
                 return Some(WorktreeUnavailable::OutsideProjectFolder);
             }
             WorktreeMaker::Dux | WorktreeMaker::Person => {}
-        }
-        if self.folder_gone {
-            return Some(WorktreeUnavailable::FolderGone);
         }
         self.branch
             .is_none()

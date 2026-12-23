@@ -220,6 +220,8 @@ fn project_worktree_entry(name: &str) -> ProjectWorktreeEntry {
         checkout: None,
         holder: None,
         in_project_folder: true,
+        in_dux_folder: true,
+        made_for_other: None,
         folder_gone: false,
         locked: false,
     }
@@ -234,6 +236,7 @@ fn managed_worktree(name: &str) -> dux_core::worktree_manager::ManagedWorktree {
         dirty: dux_core::worktree_manager::DirtyState::Clean,
         attached_session_id: None,
         being_removed: false,
+        place: dux_core::worktree_manager::ManagerPlace::ProjectFolder,
         busy: None,
     }
 }
@@ -697,6 +700,8 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                         checkout: None,
                         holder: None,
                         in_project_folder: false,
+                        in_dux_folder: false,
+                        made_for_other: None,
                         folder_gone: false,
                         locked: false,
                     },

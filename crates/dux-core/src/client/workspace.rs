@@ -773,7 +773,8 @@ fn one_line(text: &str) -> String {
 
 /// `dux projects worktrees ls <p>`: every worktree the worktree manager
 /// lists, dux's, the person's and those dux cannot tell who made, each with
-/// who made it and whether an agent can be started in it.
+/// who made it, whether an agent can be started in it, and what its row in the
+/// manager says besides.
 ///
 /// # Errors
 ///
@@ -834,6 +835,11 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
             held_by,
             text(&entry, "in_use"),
             flag(&entry, "being_removed"),
+            entry
+                .get("note")
+                .and_then(|note| serde_json::from_value::<crate::prose::Prose>(note.clone()).ok())
+                .map(|note| note.plain())
+                .unwrap_or_default(),
         ];
         if let Some(fields) = entry.as_object_mut() {
             fields.insert("made_by".to_string(), json!(made_by));
@@ -873,6 +879,7 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
                 "HELD BY",
                 "IN USE",
                 "REMOVING",
+                "NOTE",
             ],
             rows,
         },

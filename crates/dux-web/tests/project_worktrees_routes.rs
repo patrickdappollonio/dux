@@ -545,6 +545,88 @@ async fn a_worktree_dux_cannot_tell_it_made_is_listed_as_such_and_removed_keepin
     assert!(branch_exists(&repo, "feature-x"), "its branch is kept");
 }
 
+/// The listing says of each worktree dux made whether this project removes it, and why not,
+/// and of one whose folder is gone that it is; the removals do as the listing says.
+#[tokio::test]
+async fn the_listing_says_which_worktrees_dux_made_are_removed_here_and_which_folders_are_gone() {
+    let f = boot().await;
+    let root = f.tmp.path();
+    let repo = root.join("repo");
+    let db = paths_in(root).sessions_db_path;
+    let former = dux_core::test_git::add_dux_worktree(
+        &repo,
+        "former",
+        &root.join("worktrees").join("old-name").join("former"),
+        &db,
+        "p1",
+    );
+    let theirs = dux_core::test_git::add_dux_worktree(
+        &repo,
+        "theirs",
+        &root.join("worktrees").join("solo").join("theirs"),
+        &db,
+        "solo",
+    );
+    let gone = root.join("worktrees").join("repo").join("gone");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "gone",
+            gone.to_string_lossy().as_ref(),
+        ],
+    );
+    std::fs::remove_dir_all(&gone).expect("delete the folder by hand");
+
+    let (status, body) = list(f.addr, "p1").await;
+    assert_eq!(status, 200, "got {body}");
+    let former_row = entry(&body, "former");
+    assert_eq!(former_row["maker"], "dux", "{former_row}");
+    assert_eq!(former_row["removable"], true, "{former_row}");
+    assert_eq!(former_row["adoptable"], false, "{former_row}");
+    assert!(former_row["note"].is_null(), "{former_row}");
+    let theirs_row = entry(&body, "theirs");
+    assert_eq!(theirs_row["maker"], "dux", "{theirs_row}");
+    assert_eq!(theirs_row["removable"], false, "{theirs_row}");
+    assert_eq!(
+        theirs_row["note"],
+        serde_json::json!([
+            "dux made it for project ",
+            {"name": "solo", "quoted": false},
+            ", so remove it from that project's worktrees."
+        ])
+    );
+    let gone_row = entry(&body, "gone");
+    assert_eq!(gone_row["maker"], "unknown", "{gone_row}");
+    assert_eq!(gone_row["folder_gone"], true, "{gone_row}");
+    assert_eq!(gone_row["removable"], true, "{gone_row}");
+
+    let (status, said) = delete(f.addr, "p1", &theirs).await;
+    assert_eq!(status, 409, "another project's worktree is refused: {said}");
+    assert!(said.contains("dux made it for project"), "{said}");
+    assert!(theirs.is_dir());
+
+    let (status, said) = delete(f.addr, "p1", &former).await;
+    assert_eq!(status, 200, "got {said}");
+    assert!(!former.exists());
+
+    let (status, said) = delete_with(f.addr, "p1", &gone, "&maker_unknown=true").await;
+    assert_eq!(status, 200, "got {said}");
+    let (_, body) = list(f.addr, "p1").await;
+    assert!(
+        body["entries"]
+            .as_array()
+            .expect("entries array")
+            .iter()
+            .all(|row| row["branch_name"] != "gone" && row["branch_name"] != "former"),
+        "{body}"
+    );
+    assert!(branch_exists(&repo, "gone"), "its branch is kept");
+}
+
 #[tokio::test]
 async fn deleting_an_adoptable_worktree_removes_it_from_disk_and_from_git() {
     let f = boot().await;

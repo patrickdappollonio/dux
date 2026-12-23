@@ -72,11 +72,14 @@ const LONG_BRANCH =
 function entry(
   overrides: Partial<ProjectWorktreeEntryView> = {},
 ): ProjectWorktreeEntryView {
-  return {
+  const row: ProjectWorktreeEntryView = {
     branch_name: LONG_BRANCH,
     worktree_path: LONG_PATH,
     branch: LONG_BRANCH,
     adoptable: true,
+    removable: true,
+    folder_gone: false,
+    note: null,
     reason: null,
     dirty: false,
     agent_id: null,
@@ -87,6 +90,16 @@ function entry(
     uncommitted_files_error: null,
     maker_doubt: null,
     ...overrides,
+  }
+  // Removable as the server decides it, unless the test says otherwise.
+  return {
+    ...row,
+    removable:
+      overrides.removable ??
+      (row.agent_id === null &&
+        !row.being_removed &&
+        !row.in_use &&
+        (row.maker === "unknown" || row.adoptable)),
   }
 }
 
@@ -319,6 +332,65 @@ describe("WorktreesDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
     await vi.waitFor(() =>
       expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/free/inner", false, true),
+    )
+  })
+
+  // A worktree dux made for another project sits under its own heading saying whose it
+  // is, with no delete; one whose folder is gone says so and is removed from here.
+  it("lists dux's worktrees this project does not remove apart, and a gone folder as removable", async () => {
+    seed([
+      entry({
+        worktree_path: "/wt/other/theirs",
+        branch_name: "theirs",
+        adoptable: false,
+        removable: false,
+        note: ["dux made it for project ", { name: "other", quoted: false }, ", so remove it from that project's worktrees."],
+      }),
+      entry({
+        worktree_path: "/wt/acme/gone",
+        branch_name: "gone",
+        adoptable: false,
+        removable: true,
+        folder_gone: true,
+        note: ["Its folder is gone, so removing it only unregisters it from git."],
+      }),
+    ])
+    render(<WorktreesDialog />)
+    expect(screen.getByText("Made by dux, not removed here")).toBeTruthy()
+    expect(screen.getByText("other", { selector: "code" })).toBeTruthy()
+    expect(
+      screen.getByText("Its folder is gone, so removing it only unregisters it from git."),
+    ).toBeTruthy()
+    expect(screen.queryByText("In use")).toBeNull()
+    expect(screen.queryByRole("button", { name: /theirs|gone/ })).toBeNull()
+    const menus = screen.getAllByRole("button", { name: "Worktree actions" })
+    const items = async (menu: HTMLElement) => {
+      fireEvent.click(menu)
+      const open = await screen.findByRole("menu")
+      const found = screen.getAllByRole("menuitem").map((item) => item.textContent ?? "")
+      fireEvent.keyDown(open, { key: "Escape" })
+      await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+      return found
+    }
+    expect(await items(menus[0])).toEqual(["Copy path", "Delete worktree…"])
+    expect(await items(menus[1])).toEqual(["Copy path"])
+  })
+
+  it("confirms unregistering a worktree whose maker dux cannot tell and whose folder is gone", () => {
+    const target = entry({
+      worktree_path: "/wt/acme/gone",
+      branch_name: "gone",
+      branch: "gone",
+      adoptable: false,
+      maker: "unknown",
+      folder_gone: true,
+    })
+    seed([target], {
+      deleteWorktreeTarget: { projectId: "p1", entry: target },
+    } as unknown as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.getByTestId("delete-worktree-confirm").textContent).toBe(
+      "Danger: dux cannot tell whether you or dux made the worktree at /wt/acme/gone, so it may hold your work. Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. Its branch gone is kept: dux deletes only branches it knows it created.",
     )
   })
 

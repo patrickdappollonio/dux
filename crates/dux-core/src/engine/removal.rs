@@ -1421,9 +1421,10 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)?
             .clone();
-        // Nothing is claimed for a path that cannot be one of this project's
-        // managed worktrees; git's listing decides the rest on the worker.
-        if !could_be_managed_worktree(&self.paths.worktrees_root, &project, requested) {
+        // Nothing is claimed for a path that cannot be a worktree dux made in its
+        // worktree folder, under this project's name or another's, as a renamed
+        // project's; git's listing and dux's records decide the rest on the worker.
+        if !could_be_duxs_worktree(&self.paths.worktrees_root, &project, requested) {
             return Some(RemovalAdmission::Refused(RemovalOutcome::NotManaged));
         }
         // The claim is taken on the worker, once git's listing has confirmed the
@@ -1547,6 +1548,19 @@ fn could_be_managed_worktree(
     let managed_root = worktrees_root.join(&project.name);
     crate::worktree_ops::folder_contains(&managed_root, requested)
         && crate::worktree_ops::path_key(requested) != crate::worktree_ops::path_key(&managed_root)
+        && !crate::worktree_ops::folder_contains(requested, Path::new(&project.path))
+}
+
+/// Whether `requested` can be a worktree dux made for `project` in its worktree
+/// folder, under any project's name, from paths alone; the full answer is git's
+/// listing and dux's records.
+fn could_be_duxs_worktree(
+    worktrees_root: &Path,
+    project: &crate::model::Project,
+    requested: &Path,
+) -> bool {
+    crate::worktree_ops::folder_contains(worktrees_root, requested)
+        && crate::worktree_ops::path_key(requested) != crate::worktree_ops::path_key(worktrees_root)
         && !crate::worktree_ops::folder_contains(requested, Path::new(&project.path))
 }
 
@@ -3275,6 +3289,44 @@ mod tests {
             )
         ));
         assert!(worktree.exists());
+    }
+
+    /// A worktree dux made under its project's former name, after a rename, is removed from
+    /// the manager: the admission takes any path in dux's worktree folder, and the worker's
+    /// listing and records decide.
+    #[test]
+    fn the_manager_removes_a_worktree_dux_made_under_a_former_project_name() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, _) = world(&mut engine, tmp.path(), &[]);
+        let former = crate::test_git::add_dux_worktree(
+            &repo,
+            "former",
+            &tmp.path().join("worktrees").join("old-name").join("former"),
+            &engine.paths.sessions_db_path,
+            "p1",
+        );
+
+        let admission = engine
+            .admit_manager_removal(
+                "p1",
+                &former,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep,
+                ),
+            )
+            .unwrap();
+        let crate::worktree_manager::RemovalAdmission::Admitted(ticket) = admission else {
+            panic!("admitted, got {admission:?}");
+        };
+        let outcome = ticket.run();
+        assert!(
+            matches!(
+                outcome,
+                Ok(crate::worktree_manager::RemovalOutcome::Removed { .. })
+            ),
+            "{outcome:?}"
+        );
+        assert!(!former.exists());
     }
 
     /// Whether a worktree is attached is judged at the moment of removal, from

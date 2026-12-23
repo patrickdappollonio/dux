@@ -750,6 +750,14 @@ pub fn classify_project_worktrees(
                 checkout,
                 holder: holder_by_path.get(canonical_path).cloned(),
                 in_project_folder: canonical_path.starts_with(&folders.project),
+                in_dux_folder: canonical_path.starts_with(dux_folder)
+                    && canonical_path != dux_folder,
+                made_for_other: match (&made_by, dux_made.paths.get(canonical_path)) {
+                    (crate::worker::WorktreeMaker::Dux, Some(MadeFor::OtherProject(name))) => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                },
                 folder_gone: worktree.prunable || !canonical_path.is_dir(),
                 locked: worktree.locked,
             }

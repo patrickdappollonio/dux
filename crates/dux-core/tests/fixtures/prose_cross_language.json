@@ -2827,6 +2827,31 @@
       ]
     },
     {
+      "what": "removing a worktree whose maker dux cannot tell, whose folder is gone",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/gone",
+        "branch": "gone",
+        "dirty": {
+          "state": "no_folder"
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/gone",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. Its branch ",
+        {
+          "name": "gone",
+          "quoted": false
+        },
+        " is kept: dux deletes only branches it knows it created."
+      ]
+    },
+    {
       "what": "removing a worktree whose maker dux cannot tell, with uncommitted files it did not count",
       "sentence": "unknown_maker_removal",
       "args": {

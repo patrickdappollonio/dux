@@ -1040,6 +1040,8 @@ pub(super) mod tests {
                             checkout: None,
                             holder: None,
                             in_project_folder: false,
+                            in_dux_folder: false,
+                            made_for_other: None,
                             folder_gone: false,
                             locked: false,
                         },

@@ -105,6 +105,9 @@ function WorktreeRowBody({
             {renderProse(makerDoubtCaptionProse(doubt))}
           </span>
         ) : null}
+        {entry.note !== null ? (
+          <span className="text-xs text-muted-foreground">{renderProse(entry.note)}</span>
+        ) : null}
         {heldBy ? (
           <span className="truncate text-xs text-muted-foreground">
             Held by <InlineCode>{heldBy}</InlineCode>
@@ -129,6 +132,7 @@ function WorktreeRowBody({
 
 // What dux knows of an `unknown` row's uncommitted files, as its confirmation says it.
 function dirtOf(entry: ProjectWorktreeEntryView): WorktreeDirt {
+  if (entry.folder_gone) return { state: "no_folder" }
   if (entry.uncommitted_files_error !== null) {
     return { state: "unchecked", reason: entry.uncommitted_files_error }
   }
@@ -136,11 +140,9 @@ function dirtOf(entry: ProjectWorktreeEntryView): WorktreeDirt {
   return { state: "dirty", files: entry.uncommitted_files }
 }
 
-// Whether the manager offers to remove the row: a free worktree of dux's, or
-// one dux cannot tell it made that nothing holds.
+// Whether the manager offers to remove the row, as the server decided it.
 function removable(entry: ProjectWorktreeEntryView): boolean {
-  if (entry.maker === "dux") return entry.adoptable
-  return !entry.being_removed && !entry.in_use && entry.agent_id === null
+  return entry.removable
 }
 
 // Defaults branch deletion on (unlike the server's `false` default) so a
@@ -571,12 +573,21 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   if (project && project.name !== projectName) setProjectName(project.name)
   const duxs = attachWorktreeEntries.filter((e) => e.maker === "dux")
   const adoptable = duxs.filter((e) => e.adoptable)
+  // Removed from here but no agent starts in them: under a former project
+  // name, or with their folder gone. Each says why.
+  const removableOnly = duxs.filter((e) => e.removable && !e.adoptable)
   const attached = duxs.filter(
-    (e) => !e.adoptable && !e.being_removed && e.agent_id !== null,
+    (e) => !e.removable && !e.being_removed && e.agent_id !== null,
+  )
+  // Another project's, or outside dux's worktree folder: each says why.
+  const notHere = duxs.filter(
+    (e) =>
+      !e.removable && !e.being_removed && e.agent_id === null && !e.in_use && e.note !== null,
   )
   // Occupied by a non-owning process (e.g. standalone agent or stopping CLI).
   const inUse = duxs.filter(
-    (e) => !e.adoptable && !e.being_removed && e.agent_id === null,
+    (e) =>
+      !e.removable && !e.being_removed && e.agent_id === null && !notHere.includes(e),
   )
   const unknownMaker = attachWorktreeEntries.filter(
     (e) => e.maker === "unknown" && !e.being_removed,
@@ -727,6 +738,29 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                   </div>
                 )
               })}
+              {removableOnly.map((entry) => (
+                <div
+                  key={entry.worktree_path}
+                  className="flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 max-md:flex-wrap">
+                    <WorktreeRowBody entry={entry} />
+                  </div>
+                  <DropdownMenu>
+                    <EllipsisMenuTrigger placement="row" aria-label="Worktree actions" />
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => clipboardWorktree(entry.worktree_path)}>
+                        <Copy />
+                        Copy path
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => openDeleteWorktree(projectId, entry)}>
+                        <Trash2 />
+                        Delete worktree…
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              ))}
               {attachWorktreePersons.length > 0 ? (
                 <>
                   <div className="pt-2">
@@ -848,6 +882,34 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                         <WorktreeRowBody entry={entry} inUse={entry.reason} />
                       </div>
                     </SimpleTooltip>
+                  ))}
+                </>
+              ) : null}
+              {notHere.length > 0 ? (
+                <>
+                  <div className="pt-2">
+                    <ModalGroupHeading inset caption="dux made these, and this project does not remove them. Each says why.">
+                      Made by dux, not removed here
+                    </ModalGroupHeading>
+                  </div>
+                  {notHere.map((entry) => (
+                    <div
+                      key={entry.worktree_path}
+                      className="flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 max-md:flex-wrap">
+                        <WorktreeRowBody entry={entry} />
+                      </div>
+                      <DropdownMenu>
+                        <EllipsisMenuTrigger placement="row" aria-label="Worktree actions" />
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => clipboardWorktree(entry.worktree_path)}>
+                            <Copy />
+                            Copy path
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
                   ))}
                 </>
               ) : null}

@@ -204,7 +204,10 @@ branch and its path on disk. It sorts them into groups:
 
 - **The worktrees dux made that no agent holds** come first, with no heading, and a
   warning when one holds uncommitted changes. Pick one and it becomes a live agent again
-  on its existing branch, which is how you reclaim work a deleted agent left behind.
+  on its existing branch, which is how you reclaim work a deleted agent left behind. One
+  you cannot start an agent in but can remove follows them, saying why: it lies under the
+  project's former name after a rename, or its folder is gone, say because the disk it is on
+  is not mounted.
 - **Your own worktrees** are the ones you made with `git worktree add`; see
   [a worktree of your own](/docs/creating-agents#a-worktree-of-your-own). Pick one and the
   agent starts right in it, as it is. dux never removes one, so they have no `⋯` menu, and
@@ -213,10 +216,11 @@ branch and its path on disk. It sorts them into groups:
 - **dux cannot tell who made these** holds the worktrees that could be yours or dux's (see
   [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)),
   each saying why dux cannot tell. dux starts no agent in one; its `⋯` menu has **Copy path**
-  and, for one in dux's own folder for the project while nothing is using it,
-  **Delete worktree…**.
-- **Already has an agent**, **In use**, **Being removed** and **Left over after a delete**
-  follow, described below.
+  and, while nothing is using it, **Delete worktree…** for one in dux's own folder for the
+  project, or anywhere in dux's directory once its folder is gone. Deleting one whose folder
+  is gone only drops git's registration of it.
+- **Already has an agent**, **In use**, **Made by dux, not removed here**, **Being removed**
+  and **Left over after a delete** follow, described below.
 
 ![The Worktrees dialog for demo-api: Your own worktrees, with retry-budget in it, above the worktrees an agent already works in, each with its branch and path.](/screens/worktree-manager-dialog.png)
 
@@ -233,6 +237,9 @@ The worktrees dux made sit in one of these states:
 - **Has an agent.** The row names that agent and offers no delete. Delete the agent instead.
 - **Being removed.** A worktree whose agent you just deleted is listed here until its removal
   finishes, with no delete of its own: it is already going.
+- **Not removed here.** dux made it for another project of the same repository, and that
+  project's manager removes it, or it lies outside dux's `worktrees/` directory, where dux
+  removes nothing. The row says which, and its `⋯` menu has only **Copy path**.
 - **In use.** Something is still using it but no agent is on it, and the row says what: an
   agent being created there, a terminal open in it, the CLI of an agent you just deleted with
   its worktree kept (still stopping), or a standalone agent whose folder is the worktree or

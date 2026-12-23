@@ -39,6 +39,15 @@ struct ManagedEntry {
     /// Its uncommitted files, counted for a worktree of unknown maker.
     #[serde(default)]
     uncommitted_files: Option<u32>,
+    /// Whether the manager removes it from this project now.
+    #[serde(default)]
+    removable: bool,
+    /// Its folder is gone, so its removal only unregisters it from git.
+    #[serde(default)]
+    folder_gone: bool,
+    /// Why the manager does not remove it here, or that its folder is gone.
+    #[serde(default)]
+    note: Option<crate::prose::Prose>,
 }
 
 impl ManagedEntry {
@@ -327,6 +336,18 @@ pub fn worktrees_rm(
             ));
         }
     };
+    // A worktree dux made that this project does not remove says why on its row; one held
+    // or in use is the running dux's to refuse, in its own words.
+    if let Some(why) = entry.note.as_ref().filter(|_| !entry.removable) {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "dux does not remove the worktree at {} from project {name}: {}",
+                entry.worktree_path,
+                why.plain()
+            ),
+        ));
+    }
     if entry.maker_unknown() {
         return unknown_maker_removal(&id, &name, entry, branch);
     }
@@ -392,6 +413,7 @@ fn unknown_maker_removal(
         ));
     }
     let dirty = match entry.uncommitted_files {
+        _ if entry.folder_gone => crate::worktree_manager::DirtyState::NoFolder,
         Some(0) => crate::worktree_manager::DirtyState::Clean,
         files @ Some(_) => crate::worktree_manager::DirtyState::Dirty { files },
         None if entry.dirty => crate::worktree_manager::DirtyState::Dirty { files: None },
@@ -736,13 +758,23 @@ mod tests {
     const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app"}]"#;
     const LISTING: &str = r#"{
         "entries":[
-            {"worktree_path":"/wt/app/feat","branch_name":"feat","branch":"feat","dirty":true},
-            {"worktree_path":"/wt/app/loose","branch_name":"detached abc1234","branch":null},
-            {"worktree_path":"/wt/other/feat-2","branch_name":"feat-2","branch":"feat-2"},
-            {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2"},
+            {"worktree_path":"/wt/app/feat","branch_name":"feat","branch":"feat","dirty":true,
+             "removable":true},
+            {"worktree_path":"/wt/app/loose","branch_name":"detached abc1234","branch":null,
+             "removable":true},
+            {"worktree_path":"/wt/other/feat-2","branch_name":"feat-2","branch":"feat-2",
+             "removable":true},
+            {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2",
+             "removable":true},
             {"worktree_path":"/wt/app/feat/feature-x","branch_name":"feature-x",
              "branch":"feature-x","dirty":true,"maker":"unknown","uncommitted_files":2,
-             "maker_doubt":"in_dux_folder"}
+             "maker_doubt":"in_dux_folder","removable":true},
+            {"worktree_path":"/wt/beta/theirs","branch_name":"theirs","branch":"theirs",
+             "removable":false,"note":["dux made it for project ",
+             {"name":"beta","quoted":false},", so remove it from that project's worktrees."]},
+            {"worktree_path":"/wt/app/vanished","branch_name":"vanished","branch":"vanished",
+             "maker":"unknown","maker_doubt":"in_dux_folder","removable":true,"folder_gone":true,
+             "note":["Its folder is gone, so removing it only unregisters it from git and keeps its branch."]}
         ],
         "leftovers":[
             {"path":"/wt/app/old","folder_present":true,"branches":["old","older"],
@@ -948,6 +980,15 @@ mod tests {
             "{in_doubt}"
         );
         assert!(has(&row("/wt/app/feat"), "dux"));
+        let theirs = row("/wt/beta/theirs");
+        assert!(
+            has(&theirs, "dux") && theirs.contains("remove it from that project's worktrees."),
+            "{theirs}"
+        );
+        assert!(
+            row("/wt/app/vanished").contains("Its folder is gone"),
+            "{table}"
+        );
 
         let json = crate::client::workspace::worktrees_ls(&dux.client, "app", Shape::Json).unwrap();
         let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
@@ -962,6 +1003,32 @@ mod tests {
             Some((json!("unknown"), json!(false)))
         );
         assert_eq!(made_by("/wt/app/feat"), Some((json!("dux"), json!(false))));
+    }
+
+    /// A worktree dux made that this project does not remove is refused saying why, before
+    /// anything is sent; one dux cannot tell who made whose folder is gone is asked about as
+    /// only unregistered.
+    #[test]
+    fn a_worktree_not_removed_here_is_refused_and_a_gone_one_only_unregistered() {
+        let dux = reads();
+        let c = &dux.client;
+        let theirs = worktrees_rm(c, "app", "theirs", BranchOnRemoval::Keep).unwrap_err();
+        assert_eq!(theirs.exit, Exit::Usage);
+        assert_eq!(
+            theirs.message,
+            "dux does not remove the worktree at /wt/beta/theirs from project app: dux made it \
+             for project beta, so remove it from that project's worktrees."
+        );
+        let vanished = worktrees_rm(c, "app", "vanished", BranchOnRemoval::IfDuxCreatedIt).unwrap();
+        assert!(
+            vanished.question.contains(
+                "Its folder is gone, so removing the worktree only unregisters it from git and \
+                 touches nothing on disk."
+            ),
+            "{}",
+            vanished.question
+        );
+        assert_eq!(changes(&dux), Vec::new());
     }
 
     /// A worktree the person made, or one dux cannot tell who made that it
