@@ -223,10 +223,18 @@ describe("DeleteProjectDialog", () => {
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
     expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
 
-    // A change dux does not ask about leaves the answer standing.
-    seed("p1", [{ ...project1, delete_question: "q2" }], [{ ...sessionA, title: "renamed" }, sessionB])
+    // A change the question leaves out, such as an agent's program
+    // starting, comes with the same question and leaves the answer standing.
+    seed("p1", [{ ...project1, delete_question: "q2" }], [{ ...sessionA, status: "active" }, sessionB])
     rerender(<DeleteProjectDialog />)
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+
+    // An agent's name is part of the question: a rename comes with another
+    // question, and git is asked again.
+    seed("p1", [{ ...project1, delete_question: "q3" }], [{ ...sessionA, title: "renamed" }, sessionB])
+    rerender(<DeleteProjectDialog />)
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(3)
   })
 
   it("dispatches the cascade delete on confirm, over who is attached only once they are named", async () => {

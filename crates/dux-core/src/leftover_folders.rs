@@ -2576,6 +2576,13 @@ mod tests {
     /// admission until it ends, `feat` counts as going for a project delete,
     /// and not after; answers how the delete ended.
     fn delete_holding_feat_meanwhile(fx: &Fixture) -> LeftoverRemovalOutcome {
+        delete_holding_feat_meanwhile_after(fx, |_| {})
+    }
+
+    /// Makes git in `fx`'s repository stop when it is about to delete `feat`,
+    /// until the test lets it go on: answers the file that appears when it
+    /// stops and the file that lets it go on.
+    fn pause_feat_deletion(fx: &Fixture) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt as _;
         let root = fx.repo.parent().unwrap();
         let (deleting, go_on) = (root.join("deleting-feat"), root.join("go-on"));
@@ -2594,6 +2601,17 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (deleting, go_on)
+    }
+
+    /// [`delete_holding_feat_meanwhile`], with `started` run once the
+    /// delete is admitted and has started, given the time by which it must
+    /// have deleted `feat`.
+    fn delete_holding_feat_meanwhile_after(
+        fx: &Fixture,
+        started: impl FnOnce(std::time::Instant),
+    ) -> LeftoverRemovalOutcome {
+        let (deleting, go_on) = pause_feat_deletion(fx);
         let LeftoverAdmission::Admitted(removal) = fx
             .engine
             .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
@@ -2604,6 +2622,7 @@ mod tests {
         assert_eq!(counted_as_going(fx), ["feat"], "once admitted");
         let run = std::thread::spawn(move || removal.run());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        started(deadline);
         while !deleting.exists() {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -2627,6 +2646,42 @@ mod tests {
 
         assert!(
             matches!(outcome, LeftoverRemovalOutcome::Removed { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    /// The folder goes while the delete, which has claimed it, waits for an
+    /// operation in it: the delete finds it gone right before it would
+    /// delete it, and its ticked branch counts as going until it ends.
+    #[test]
+    fn a_leftover_delete_whose_folder_goes_while_it_waits_counts_its_ticked_branch_as_going() {
+        let fx = fixture();
+        let held = fx
+            .engine
+            .removal_coordination
+            .ops
+            .hold(&fx.folder, crate::worktree_ops::WorktreeOpKind::Push)
+            .unwrap();
+
+        let outcome = delete_holding_feat_meanwhile_after(&fx, |deadline| {
+            while !fx
+                .engine
+                .removal_coordination
+                .ops
+                .is_being_removed(&fx.folder)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the delete never claimed the folder"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::fs::remove_dir_all(&fx.folder).unwrap();
+            drop(held);
+        });
+
+        assert!(
+            matches!(outcome, LeftoverRemovalOutcome::FolderAlreadyGone { .. }),
             "{outcome:?}"
         );
     }

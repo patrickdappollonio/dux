@@ -2095,12 +2095,14 @@ fn delete_notice(
             crate::project_prose::project_lost_commits_prose(&name, &lost.answer())
                 .map(|prose| prose.plain())
         })),
-        None => notes.push(
+        // Only a worktree dux made takes an agent's branches with it.
+        None if !plan.removed.is_empty() => notes.push(
             "The count of the commits that go with the agents' branches is not available from \
              this dux, which does not report it; check the agents' branches before deleting the \
              project."
                 .to_string(),
         ),
+        None => {}
     }
     (!notes.is_empty()).then(|| notes.join("\n"))
 }
@@ -7034,6 +7036,21 @@ mod projects_rm_tests {
                  deleting the project."
             ),
             "{notice}"
+        );
+    }
+
+    /// A delete that removes no worktree dux made takes no agent's branch,
+    /// so a dux that does not report the commits that go is not said to.
+    #[test]
+    fn a_delete_that_removes_no_worktree_says_nothing_of_the_count() {
+        let planned = planned_against(
+            r#"{"removed":[],"holding":[],"holding_others":["/home/me/wt/dirty"],"persons":[]}"#,
+        );
+
+        let notice = planned.notice.unwrap_or_default();
+        assert_eq!(
+            notice,
+            "The worktree at ~/wt/dirty, which holds another worktree, stays."
         );
     }
 

@@ -1044,10 +1044,13 @@ project's name, its folder, its base branch and the branch the folder is on righ
     rather than staying quiet: check that agent's branches before you delete. A branch that
     another delete in the same repository removes counts as going while that delete runs,
     whether it deletes another project, one of its agents, or a worktree or left-over folder
-    in the worktree manager. While such a delete has not yet settled which branches it
-    removes, or an agent is being created in the repository (a create that fails deletes the
-    branch it made), the dialog says it could not count for an agent whose commits that
-    could change, and why. It asks git again whenever any of this changes.
+    in the worktree manager. So does the new branch of an agent being created in the
+    repository, until the create ends, since a create that fails deletes the branch it made.
+    While such a delete has not yet settled which branches it removes, or an agent is being
+    created on a branch whose name dux picks along the way (a generated name, or one from a
+    pull request), the dialog says it could not count for an agent whose commits that could
+    change, and why. It asks git again whenever any of this changes in the project's
+    repository.
 
   ![The browser's Delete project dialog for a project with four agents: a yellow callout saying three of dux's worktrees are deleted and the worktree you made stays, and a red callout counting the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/project-delete-dialog.png)
 

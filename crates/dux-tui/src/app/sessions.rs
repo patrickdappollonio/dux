@@ -5058,9 +5058,8 @@ impl App {
         let started = std::thread::Builder::new()
             .name("project-delete-look".to_string())
             .spawn(move || {
-                let worktrees = worktrees.asking_git(&repo);
-                let lost_commits =
-                    dux_core::branch_history::project_lost_commits(&repo, &branches, &worktrees);
+                let (worktrees, lost_commits) =
+                    dux_core::branch_history::project_delete_look(&repo, worktrees, &branches);
                 let _ = tx.send(crate::app::ProjectDeleteLook {
                     project_id,
                     asked_for,

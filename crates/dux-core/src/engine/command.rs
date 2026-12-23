@@ -1257,7 +1257,11 @@ impl Engine {
         let op_id_panic = op_id.clone();
         let pending = op.pending_status();
         self.pending_create_ops.insert(op_id.clone(), op);
-        self.note_create_started(&op_id, request.project_id());
+        self.note_create_started(
+            &op_id,
+            request.project_id(),
+            request.branches_a_failure_deletes(),
+        );
         let paths = self.paths.clone();
         let config = self.config.clone();
         let identity = self.resolved_identity();
@@ -3664,7 +3668,7 @@ mod tests {
         assert!(still_there(&engine));
         engine.clear_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1-slot")));
 
-        engine.note_create_started("op-c", Some("p1"));
+        engine.note_create_started("op-c", Some("p1"), None);
         let reaction = remove(&mut engine);
         let EventReaction::Status(status) = reaction else {
             panic!("a refusal status")

@@ -2,7 +2,7 @@
 //! compare-and-delete branch cleanup from git reflog provenance.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -33,7 +33,7 @@ pub(crate) type ReflogCursor = ReflogEntry;
 
 // Returns reflog entries newest-first, overriding user git config with NUL/US framing.
 fn read_reflog(dir: &Path, reference: &str, limit: Option<usize>) -> Result<Vec<ReflogEntry>> {
-    let mut command = Command::new("git");
+    let mut command = crate::git::git_program();
     command
         .args([
             "-c",
@@ -347,7 +347,7 @@ pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
 // git has, an answer of no once `commit_exists` confirms it.
 fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
     let output = crate::git::read_output(
-        Command::new("git")
+        crate::git::git_program()
             .arg("-C")
             .arg(repo)
             .args(["merge-base", "--is-ancestor", "--", oid])
@@ -371,7 +371,7 @@ fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
 // and with anything else when it could not look.
 fn commit_exists(repo: &Path, oid: &str) -> Result<bool> {
     let output = crate::git::read_output(
-        Command::new("git")
+        crate::git::git_program()
             .arg("-C")
             .arg(repo)
             .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
@@ -2014,6 +2014,30 @@ fn may_go(plan: &BranchPlan) -> impl Iterator<Item = String> + '_ {
         .chain(plan.resolve.iter().map(|later| later.name.clone()))
 }
 
+/// How long the git reads of the question a project delete asks may take, in
+/// all, before what has not answered is given up on.
+pub(crate) const PROJECT_DELETE_LIMIT: std::time::Duration = crate::folder_wait::SILENT_AFTER;
+
+/// What a delete of the project checked out at `repo` does with `worktrees`,
+/// as [`crate::project_prose::ProjectWorktrees::asking_git`] asks git, and
+/// what each agent loses in commits, as [`project_lost_commits`] counts it,
+/// all of it within [`PROJECT_DELETE_LIMIT`]: what git has not answered by
+/// then is given up on, and the answers say so. Blocking: reads the session
+/// database and runs git in `repo`.
+pub fn project_delete_look(
+    repo: &Path,
+    worktrees: crate::project_prose::ProjectWorktrees,
+    inputs: &ProjectDeleteBranches,
+) -> (
+    crate::project_prose::ProjectWorktrees,
+    Vec<AgentLostCommits>,
+) {
+    let _limit = crate::git::reads_limited_to(PROJECT_DELETE_LIMIT);
+    let worktrees = worktrees.asking_git(repo);
+    let lost = project_lost_commits(repo, inputs, &worktrees);
+    (worktrees, lost)
+}
+
 /// For each worktree in `worktrees` that a project delete removes, the
 /// branches the delete removes with it, by the plan of the agent whose delete
 /// removes it (the last of the agents that share it), and the commits on them
@@ -2026,7 +2050,7 @@ pub fn project_lost_commits(
     inputs: &ProjectDeleteBranches,
     worktrees: &crate::project_prose::ProjectWorktrees,
 ) -> Vec<AgentLostCommits> {
-    let _limit = crate::git::reads_limited_to(crate::folder_wait::SILENT_AFTER);
+    let _limit = crate::git::reads_limited_to(PROJECT_DELETE_LIMIT);
     let mut store = None;
     let mut going: Vec<Going<'_>> = Vec::new();
     for (index, agent) in inputs.agents.iter().enumerate() {
@@ -2132,33 +2156,43 @@ pub fn project_lost_commits(
         .collect()
 }
 
-/// Which checkouts are of the repository checked out at one path, asked of
-/// git once for each.
+/// How long a project delete's count waits, in all, for git to say which
+/// repository each deletion under way that dux has not learned it of is in,
+/// before it takes those it could not tell for the project's.
+const REPOSITORY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Which checkouts are of the repository checked out at one path, as dux
+/// learned it, else asked of git once for each, all of it within
+/// [`REPOSITORY_WAIT`] and the deadline of the thread's git reads.
 struct SameRepository {
     checkout: std::path::PathBuf,
     common_dir: Option<std::path::PathBuf>,
     asked: std::collections::HashMap<std::path::PathBuf, bool>,
+    by: std::time::Instant,
 }
 
 impl SameRepository {
-    /// For the repository checked out at `checkout`. Blocking: runs git.
+    /// For the repository checked out at `checkout`. Blocking: may run git.
     fn as_checkout(checkout: &Path) -> Self {
+        let by = std::time::Instant::now() + REPOSITORY_WAIT;
         Self {
             checkout: crate::worktree_ops::path_key(checkout),
-            common_dir: common_dir_answering(checkout),
+            common_dir: common_dir_by(checkout, by),
             asked: std::collections::HashMap::new(),
+            by,
         }
     }
 
     /// Whether `checkout` is of the same repository; one git cannot name, or
-    /// whose folder does not answer, counts as of it. Blocking: runs git.
+    /// whose folder does not answer in time, counts as of it. Blocking: may
+    /// run git.
     fn holds(&mut self, checkout: &Path) -> bool {
         let key = crate::worktree_ops::path_key(checkout);
         if let Some(holds) = self.asked.get(&key) {
             return *holds;
         }
         let holds = key == self.checkout
-            || match (common_dir_answering(checkout), &self.common_dir) {
+            || match (common_dir_by(checkout, self.by), &self.common_dir) {
                 (Some(its), Some(ours)) => its == *ours,
                 _ => true,
             };
@@ -2167,14 +2201,18 @@ impl SameRepository {
     }
 }
 
-/// The git common directory of the checkout at `path`; `None` when git names none
-/// or it or the folder does not answer within [`crate::folder_wait::SILENT_AFTER`].
-fn common_dir_answering(path: &Path) -> Option<std::path::PathBuf> {
-    if crate::folder_wait::silent_folder_holding(path).is_some() {
-        return None;
+/// The git common directory of the checkout at `path`, as dux learned it, else
+/// asked of git until `by` or the deadline of the thread's git reads, the
+/// earlier; `None` when git names none or does not answer by then.
+fn common_dir_by(path: &Path, by: std::time::Instant) -> Option<std::path::PathBuf> {
+    if let Some(crate::known_repositories::Repository::At(common)) =
+        crate::known_repositories::learned(path)
+    {
+        return Some(common);
     }
-    crate::git::work_tree_identity_within(path, crate::folder_wait::SILENT_AFTER)
-        .map(|(_, common)| common)
+    let left = by.saturating_duration_since(std::time::Instant::now());
+    let left = crate::git::read_time_left().map_or(left, |read| read.min(left));
+    crate::known_repositories::ask(path, left)
 }
 
 /// Counts uncommitted files in `worktree` without resolving or recording

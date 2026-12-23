@@ -47,57 +47,95 @@ pub(crate) fn git_program() -> Command {
     Command::new("git")
 }
 
+/// When the git reads through [`read_output`] on a thread must have answered,
+/// and the limit that set it, which a failure names.
+#[derive(Clone, Copy, Debug)]
+struct ReadDeadline {
+    at: std::time::Instant,
+    limit: std::time::Duration,
+}
+
 thread_local! {
-    /// How long each git read through [`read_output`] on this thread may take,
-    /// while a mark from [`reads_limited_to`] lives.
-    static READ_LIMIT: std::cell::Cell<Option<std::time::Duration>> =
+    /// The deadline the marks from [`reads_limited_to`] on this thread set.
+    static READ_DEADLINE: std::cell::Cell<Option<ReadDeadline>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// While the returned mark lives, each git read on this thread that goes
-/// through [`read_output`] is stopped at `limit` and fails saying git did not
-/// answer, so work that must answer cannot hang on git without end.
+/// While the returned mark lives, the git reads on this thread that go through
+/// [`read_output`] must all have answered within `limit` from now, in all: one
+/// still running then is stopped, and none starts after it, each failing
+/// saying git did not answer, so work that must answer cannot hang on git
+/// without end. A mark taken while another lives keeps the earlier deadline.
 #[must_use = "the reads are limited only while the mark lives"]
 pub(crate) fn reads_limited_to(limit: std::time::Duration) -> ReadLimit {
+    let asked = ReadDeadline {
+        at: std::time::Instant::now() + limit,
+        limit,
+    };
+    let before = READ_DEADLINE.get();
+    let deadline = match before {
+        Some(outer) if outer.at <= asked.at => outer,
+        _ => asked,
+    };
+    READ_DEADLINE.set(Some(deadline));
     ReadLimit {
-        before: READ_LIMIT.replace(Some(limit)),
+        before,
         _thread: std::marker::PhantomData,
     }
 }
 
-/// The mark [`reads_limited_to`] returns; dropping it lifts the limit.
+/// How long the git reads on this thread have left under the mark of
+/// [`reads_limited_to`], or `None` when no mark lives.
+pub(crate) fn read_time_left() -> Option<std::time::Duration> {
+    READ_DEADLINE.get().map(|deadline| {
+        deadline
+            .at
+            .saturating_duration_since(std::time::Instant::now())
+    })
+}
+
+/// The mark [`reads_limited_to`] returns; dropping it puts back the deadline
+/// that was before it.
 #[derive(Debug)]
 pub(crate) struct ReadLimit {
-    before: Option<std::time::Duration>,
-    // The limit is the thread's, so it cannot be dropped on another one.
+    before: Option<ReadDeadline>,
+    // The deadline is the thread's, so it cannot be dropped on another one.
     _thread: std::marker::PhantomData<*const ()>,
 }
 
 impl Drop for ReadLimit {
     fn drop(&mut self) {
-        READ_LIMIT.set(self.before);
+        READ_DEADLINE.set(self.before);
     }
 }
 
-/// Run the git read `command` and answer what it printed, stopped at the limit
-/// [`reads_limited_to`] set on this thread, if any.
+/// Run the git read `command` and answer what it printed, stopped at the
+/// deadline [`reads_limited_to`] set on this thread, if any.
 ///
 /// # Errors
 ///
-/// Fails when git cannot be run, or does not answer within the limit.
+/// Fails when git cannot be run, or does not answer by the deadline.
 pub(crate) fn read_output(command: &mut Command) -> Result<std::process::Output> {
-    let Some(limit) = READ_LIMIT.get() else {
+    let Some(deadline) = READ_DEADLINE.get() else {
         return command
             .output()
             .map_err(|err| anyhow!("git could not be run: {err}"));
     };
-    match crate::bounded_command::run_with_timeout(
-        command,
-        crate::bounded_command::ChildGroup::New,
-        limit,
-        crate::bounded_command::DEFAULT_READER_DRAIN,
-        "git",
-    ) {
+    let left = deadline
+        .at
+        .saturating_duration_since(std::time::Instant::now());
+    let outcome = if left.is_zero() {
+        crate::bounded_command::CommandOutcome::TimedOut
+    } else {
+        crate::bounded_command::run_with_timeout(
+            command,
+            crate::bounded_command::ChildGroup::New,
+            left,
+            crate::bounded_command::DEFAULT_READER_DRAIN,
+            "git",
+        )
+    };
+    match outcome {
         crate::bounded_command::CommandOutcome::Completed(output) => Ok(output),
         crate::bounded_command::CommandOutcome::TimedOut => {
             let mut args = command.get_args();
@@ -109,7 +147,10 @@ pub(crate) fn read_output(command: &mut Command) -> Result<std::process::Output>
             Err(crate::command_output::CommandFailed::new(
                 "git did not answer",
                 folder,
-                &format!("git did not answer within {} seconds", limit.as_secs()),
+                &format!(
+                    "git did not answer within {} seconds",
+                    deadline.limit.as_secs()
+                ),
             )
             .into())
         }
@@ -658,12 +699,19 @@ pub fn work_tree_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
     work_tree_identity_from(&out)
 }
 
-/// [`work_tree_identity`], with git stopped at `timeout`: `None` too when git
-/// has not answered by then.
+/// Git did not answer a question in time, or could not be run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GitDidNotAnswer;
+
+/// [`work_tree_identity`], with git stopped at `timeout`.
+///
+/// # Errors
+///
+/// When git did not answer by then or could not be run.
 pub(crate) fn work_tree_identity_within(
     path: &Path,
     timeout: std::time::Duration,
-) -> Option<(PathBuf, PathBuf)> {
+) -> Result<Option<(PathBuf, PathBuf)>, GitDidNotAnswer> {
     match crate::bounded_command::run_command_with_timeout(
         work_tree_identity_command(path),
         crate::bounded_command::ChildGroup::New,
@@ -671,10 +719,10 @@ pub(crate) fn work_tree_identity_within(
         crate::bounded_command::DEFAULT_READER_DRAIN,
         "git",
     ) {
-        crate::bounded_command::CommandOutcome::Completed(out) => work_tree_identity_from(&out),
+        crate::bounded_command::CommandOutcome::Completed(out) => Ok(work_tree_identity_from(&out)),
         crate::bounded_command::CommandOutcome::TimedOut
         | crate::bounded_command::CommandOutcome::Failed(_)
-        | crate::bounded_command::CommandOutcome::NotFound(_) => None,
+        | crate::bounded_command::CommandOutcome::NotFound(_) => Err(GitDidNotAnswer),
     }
 }
 
@@ -9753,6 +9801,28 @@ mod tests {
     /// matter, so a test that hangs still ends.
     const TEST_NETWORK_TIMEOUT: Option<std::time::Duration> =
         Some(std::time::Duration::from_secs(60));
+
+    /// Once the deadline of the reads has passed, a read fails saying git did
+    /// not answer and starts nothing; a mark taken inside keeps that deadline.
+    #[test]
+    fn no_read_starts_once_the_deadline_has_passed() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let ran = dir.path().join("ran");
+        let _outer = reads_limited_to(std::time::Duration::ZERO);
+        let _inner = reads_limited_to(std::time::Duration::from_secs(60));
+
+        let read = read_output(
+            Command::new("sh")
+                .arg("-c")
+                .arg("touch \"$1\"")
+                .arg("sh")
+                .arg(&ran),
+        );
+
+        let err = read.expect_err("the deadline has passed");
+        assert!(format!("{err:#}").contains("did not answer"), "{err:#}");
+        assert!(!ran.exists(), "a read started after the deadline");
+    }
 
     #[test]
     fn display_path_relative_strips_the_base_dir() {

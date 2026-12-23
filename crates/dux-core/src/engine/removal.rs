@@ -642,8 +642,15 @@ impl Engine {
             .hold_as(HoldOwner::InFlight(key.clone()), path, kind)
     }
 
-    /// Record an agent create starting, for the project-delete wait.
-    pub(crate) fn note_create_started(&mut self, op_id: &str, project_id: Option<&str>) {
+    /// Record an agent create starting, for the project-delete wait, with the
+    /// branches its failure deletes, `going`, or `None` when they are not
+    /// known yet.
+    pub(crate) fn note_create_started(
+        &mut self,
+        op_id: &str,
+        project_id: Option<&str>,
+        going: Option<Vec<String>>,
+    ) {
         self.removal_coordination
             .creating
             .insert(op_id.to_string(), project_id.map(str::to_string));
@@ -657,8 +664,11 @@ impl Engine {
         }) {
             let ticket = self.removal_coordination.ops.admit_branch_delete(
                 Path::new(&project.path),
-                crate::worktree_ops::BranchesGoing::Unnamed(
-                    crate::branch_history::Deciding::Create,
+                going.map_or(
+                    crate::worktree_ops::BranchesGoing::Unnamed(
+                        crate::branch_history::Deciding::Create,
+                    ),
+                    crate::worktree_ops::BranchesGoing::Named,
                 ),
             );
             self.removal_coordination
@@ -2913,7 +2923,7 @@ mod tests {
         let (_repo, worktrees) = world(&mut engine, tmp.path(), &["old", "new"]);
         // `s-new` is the agent being created: not listed yet.
         let created = engine.sessions.pop().unwrap();
-        engine.note_create_started("op-1", Some("p1"));
+        engine.note_create_started("op-1", Some("p1"), None);
         engine.mark_in_flight(InFlightKey::CreateAgent);
 
         let reaction = engine
@@ -2972,7 +2982,7 @@ mod tests {
     fn no_agent_is_created_in_a_project_being_deleted() {
         let (mut engine, tmp) = test_engine();
         world(&mut engine, tmp.path(), &[]);
-        engine.note_create_started("op-1", Some("p1"));
+        engine.note_create_started("op-1", Some("p1"), None);
         engine.mark_in_flight(InFlightKey::CreateAgent);
         engine
             .apply(Command::DeleteProject {

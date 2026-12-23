@@ -308,11 +308,11 @@ async fn delete_worktrees_plan(
     };
     let planned = tokio::task::spawn_blocking(move || {
         let repo = Path::new(&inputs.project.path);
-        let planned =
-            dux_core::project_prose::ProjectWorktrees::of(&inputs.sessions, &inputs.project.id)
-                .asking_git(repo);
-        let lost = dux_core::branch_history::project_lost_commits(repo, &branches, &planned);
-        (planned, lost)
+        dux_core::branch_history::project_delete_look(
+            repo,
+            dux_core::project_prose::ProjectWorktrees::of(&inputs.sessions, &inputs.project.id),
+            &branches,
+        )
     })
     .await;
     match planned {

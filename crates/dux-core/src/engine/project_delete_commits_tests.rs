@@ -583,6 +583,119 @@ fn a_branch_of_the_same_name_removed_in_another_repository_stays() {
     crate::engine::test_support::pump_until_removed(&mut engine).unwrap();
 }
 
+/// Project `p2` is on a repository of its own: once dux has learned which
+/// repository each project is on, a create in `p2` and the delete of `p2`'s
+/// agent leave the question `p1`'s delete asks as it was, so an open dialog
+/// does not ask git again.
+#[test]
+fn a_create_and_a_delete_in_another_repository_leave_the_question_as_it_was() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    commit(&other, "init");
+    let theirs = tmp.path().join("w-other-r");
+    git(
+        &other,
+        &["worktree", "add", "-q", "-b", "r", theirs.to_str().unwrap()],
+    );
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+    let mut session = sample_session("r2", "p2", "r");
+    session.workspace.as_managed_mut().unwrap().worktree_path =
+        theirs.to_str().unwrap().to_string();
+    engine.sessions.push(session);
+    let asked = engine.project_delete_question("p1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while [&repo, &other]
+        .iter()
+        .any(|checkout| crate::known_repositories::learned(checkout).is_none())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the repositories"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(engine.project_delete_question("p1"), asked);
+
+    engine.note_create_started("op-elsewhere", Some("p2"), None);
+    let outcome = engine.begin_delete_session_full(
+        "r2",
+        crate::engine::WorktreeOnDelete::Remove,
+        &crate::branch_history::BranchDeleteRequest::unasked(),
+        crate::engine::FolderOnDelete::Unasked,
+    );
+
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::Checking { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(engine.project_delete_question("p1"), asked);
+    assert_ne!(
+        engine.project_delete_question("p2").branches.undecided,
+        Vec::new(),
+        "p2's own question holds them"
+    );
+}
+
+/// The browser's Delete project dialog asks git again when the project's
+/// `delete_question` in the workspace dux sends changes: it is the digest of
+/// the question the terminal UI compares, and changes with it.
+#[test]
+fn the_workspace_sends_the_questions_digest_as_delete_question() {
+    let (mut engine, tmp) = test_engine();
+    let _ = a_forked_agent(&mut engine, tmp.path());
+    let sent = |engine: &crate::engine::Engine| {
+        let spine = serde_json::to_value(engine.spine()).unwrap();
+        spine["projects"][0]["delete_question"]
+            .as_str()
+            .expect("the project carries delete_question")
+            .to_string()
+    };
+    let before = sent(&engine);
+    assert_eq!(before, engine.project_delete_question("p1").digest());
+
+    engine.note_create_started("op-new", Some("p1"), None);
+
+    let after = sent(&engine);
+    assert_ne!(after, before);
+    assert_eq!(after, engine.project_delete_question("p1").digest());
+}
+
+/// The worktree manager's removal of `r`'s worktree with its branch changes
+/// the question `p1`'s delete asks each time it names the branch it deletes,
+/// and again when it names another.
+#[test]
+fn the_question_changes_when_the_worktree_managers_removal_names_another_branch() {
+    let (mut engine, tmp) = test_engine();
+    let (_repo, r, _a) = a_free_worktree_and_a_fork_of_it(&mut engine, tmp.path());
+    let crate::worktree_manager::RemovalAdmission::Admitted(removal) = engine
+        .admit_manager_removal(
+            "p1",
+            &r,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Delete,
+            ),
+        )
+        .expect("known project")
+    else {
+        panic!("the free worktree was not admitted");
+    };
+    let ticket = removal.branch.as_ref().expect("the branch is asked for");
+    ticket.names(Some("r"));
+    let naming_r = engine.project_delete_question("p1").digest();
+
+    ticket.names(Some("s"));
+
+    assert_ne!(engine.project_delete_question("p1").digest(), naming_r);
+}
+
 /// [`a_forked_agent`], with agent `r` moved to project `p2`, whose checkout
 /// is a worktree of `p1`'s repository: two dux projects on one repository.
 fn a_forked_agent_of_another_project(
@@ -884,10 +997,10 @@ fn the_worktree_managers_removal_leaves_the_count_open_from_its_admission() {
     assert_eq!(engine.project_delete_question("p1").digest(), asked_before);
 }
 
-/// An agent is being created in `p1`'s repository: its new branch, `r` here,
-/// holds `a`'s commit and goes again if the create fails, so the delete of
-/// `p1` says it could not count `a`'s commit rather than none until the
-/// create has ended.
+/// An agent is being created in `p1`'s repository on a branch dux does not
+/// know yet: its new branch, `r` here, holds `a`'s commit and goes again if
+/// the create fails, so the delete of `p1` says it could not count `a`'s
+/// commit rather than none until the create has ended.
 #[test]
 fn a_create_under_way_in_the_repository_leaves_the_count_open() {
     let (mut engine, tmp) = test_engine();
@@ -897,7 +1010,7 @@ fn a_create_under_way_in_the_repository_leaves_the_count_open() {
         answers_for_a(&engine, &repo, &a),
         [("a".to_string(), Ok(0))]
     );
-    engine.note_create_started("op-new", Some("p1"));
+    engine.note_create_started("op-new", Some("p1"), None);
 
     let said = answers_for_a(&engine, &repo, &a);
 
@@ -935,11 +1048,12 @@ fn pause_branch_deletions(repo: &Path, root: &Path) -> (std::path::PathBuf, std:
 }
 
 /// A fork of agent `a` fails after git made its worktree and branch, which
-/// hold `a`'s commit, and takes them back: while the rollback deletes the
-/// fork's branch, the delete of `p1` says it could not count `a`'s commit
-/// rather than none; once the create has ended, the commit is `a`'s alone.
+/// hold `a`'s commit, and takes them back: the fork's branch, which dux knows
+/// from the request, counts as going until the create has ended, so while the
+/// rollback deletes it the delete of `p1` counts `a`'s commit as lost, as it
+/// does before and after.
 #[test]
-fn a_failed_creates_rollback_leaves_the_count_open_until_the_create_ends() {
+fn a_failed_creates_rollback_counts_the_branch_it_made_as_going() {
     let (mut engine, tmp) = test_engine();
     let (repo, a) = repo_with_a_worktree(&mut engine, tmp.path());
     let mut session = agent_in("a", &a, BranchProvenance::CreatedByDux);
@@ -996,8 +1110,7 @@ fn a_failed_creates_rollback_leaves_the_count_open_until_the_create_ends() {
             break;
         }
     }
-    let reason = uncounted_reason(&said).to_string();
-    assert!(reason.contains("being created"), "{reason}");
+    assert_eq!(said, [("a".to_string(), Ok(1))]);
     assert_eq!(
         answers_for_a(&engine, &repo, &a),
         [("a".to_string(), Ok(1))]
@@ -1005,45 +1118,74 @@ fn a_failed_creates_rollback_leaves_the_count_open_until_the_create_ends() {
 }
 
 /// git hangs in the project's own repository, though its folder answers: the
-/// count does not wait on it without end, and says for the agent that it
-/// could not count, and why.
+/// count of two agents ends within its one time limit, however many reads it
+/// has to make, and says for each agent that it could not count, and why.
 #[test]
 fn a_count_in_a_repository_where_git_hangs_ends_and_says_why() {
     let (mut engine, tmp) = test_engine();
-    let (repo, worktree) = repo_with_a_worktree(&mut engine, tmp.path());
-    let feat = git(&repo, &["rev-parse", "refs/heads/feat"]);
+    let (repo, first) = repo_with_a_worktree(&mut engine, tmp.path());
+    let second = tmp.path().join("w-second");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "second",
+            second.to_str().unwrap(),
+        ],
+    );
+    commit(&second, "only on second");
+    let agent =
+        |id: &str, worktree: &Path, branch: &str| crate::branch_history::AgentDeleteBranches {
+            session_id: id.to_string(),
+            agent: id.to_string(),
+            worktree: worktree.to_str().unwrap().to_string(),
+            plan: crate::branch_history::PlanSource::Made(crate::branch_history::BranchPlan {
+                delete: vec![crate::branch_history::PlannedDelete {
+                    role: crate::branch_history::BranchRole::Current,
+                    born_here: true,
+                    branch: crate::branch_history::PinnedBranch {
+                        name: branch.to_string(),
+                        oid: git(&repo, &["rev-parse", &format!("refs/heads/{branch}")]),
+                    },
+                }],
+                ..crate::branch_history::BranchPlan::default()
+            }),
+        };
     let mut inputs = engine.project_delete_branches("p1");
-    inputs.agents = vec![crate::branch_history::AgentDeleteBranches {
-        session_id: "s1".to_string(),
-        agent: "s1".to_string(),
-        worktree: worktree.to_str().unwrap().to_string(),
-        plan: crate::branch_history::PlanSource::Made(crate::branch_history::BranchPlan {
-            delete: vec![crate::branch_history::PlannedDelete {
-                role: crate::branch_history::BranchRole::Current,
-                born_here: true,
-                branch: crate::branch_history::PinnedBranch {
-                    name: "feat".to_string(),
-                    oid: feat,
-                },
-            }],
-            ..crate::branch_history::BranchPlan::default()
-        }),
-    }];
+    inputs.agents = vec![agent("s1", &first, "feat"), agent("s2", &second, "second")];
     let worktrees = ProjectWorktrees {
-        removed: vec![worktree.to_str().unwrap().to_string()],
+        removed: vec![
+            first.to_str().unwrap().to_string(),
+            second.to_str().unwrap().to_string(),
+        ],
         ..ProjectWorktrees::default()
     };
+    let limit = std::time::Duration::from_secs(3);
     let hangs = crate::folder_wait::GitHangs::at(&repo);
     let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
     std::thread::spawn(move || {
+        // A shorter limit than the question's own, which a mark taken inside
+        // keeps.
+        let _limit = crate::git::reads_limited_to(limit);
         let _ = tx.send(project_lost_commits(&repo, &inputs, &worktrees));
     });
 
-    let answered = rx.recv_timeout(std::time::Duration::from_secs(90));
+    let answered = rx.recv_timeout(std::time::Duration::from_secs(60));
 
+    let took = started.elapsed();
     drop(hangs);
     let lost = answered.expect("the count waited on the git that hangs");
-    assert_eq!(lost.len(), 1, "{lost:?}");
-    let reason = lost[0].lost.as_ref().expect_err("nothing was counted");
-    assert!(reason.contains("did not answer"), "{reason}");
+    assert_eq!(lost.len(), 2, "{lost:?}");
+    for agent in &lost {
+        let reason = agent.lost.as_ref().expect_err("nothing was counted");
+        assert!(reason.contains("did not answer"), "{reason}");
+    }
+    assert!(
+        took < limit + std::time::Duration::from_secs(2),
+        "the count took {took:?} under a limit of {limit:?}"
+    );
 }

@@ -990,6 +990,40 @@ impl CreateAgentRequest {
         }
     }
 
+    /// The branches a failure of this create deletes, as the request names
+    /// them: the branch it makes, or none when it makes none; `None` when the
+    /// create picks the branch's name or whether it makes one.
+    pub(crate) fn branches_a_failure_deletes(&self) -> Option<Vec<String>> {
+        match self {
+            Self::NewProject {
+                custom_name: Some(name),
+                use_existing_branch: false,
+                ..
+            }
+            | Self::ForkSession {
+                custom_name: Some(name),
+                ..
+            } => Some(vec![name.clone()]),
+            Self::NewProject {
+                custom_name: None,
+                use_existing_branch: false,
+                ..
+            }
+            | Self::PullRequest { .. } => None,
+            Self::NewProject {
+                use_existing_branch: true,
+                ..
+            }
+            | Self::ForkSession {
+                custom_name: None, ..
+            }
+            | Self::ExistingManagedWorktree { .. }
+            | Self::ExternalWorktree { .. }
+            | Self::Standalone { .. }
+            | Self::StandaloneInNewFolder { .. } => Some(Vec::new()),
+        }
+    }
+
     /// The project id this request belongs to, or `None` for a standalone agent,
     /// which belongs to no project.
     pub fn project_id(&self) -> Option<&str> {

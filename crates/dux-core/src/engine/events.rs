@@ -3441,9 +3441,11 @@ impl Engine {
     /// admitted and has not ended may delete, from the registry
     /// [`crate::worktree_ops::WorktreeOps::admit_branch_delete`] keeps; and the
     /// deletions under way that have not yet named the branches they remove,
-    /// in whose repository no count is certain. Read from memory only; the
-    /// plans are made off this thread, from the agents' recorded branches, by
-    /// [`crate::branch_history::project_lost_commits`].
+    /// in whose repository no count is certain; all but those in a
+    /// repository dux has learned is not the project's, which
+    /// [`crate::known_repositories`] learns off this thread. Read from memory
+    /// only; the plans are made off this thread, from the agents' recorded
+    /// branches, by [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
         &self,
         project_id: &str,
@@ -3461,7 +3463,26 @@ impl Engine {
             .values()
             .map(|running| running.leaving.clone());
         let (admitted, admitted_undecided) = self.removal_coordination.ops.branch_deletes();
-        let mut leaving: Vec<_> = parked.chain(running).chain(admitted).collect();
+        // A deletion in a repository dux has learned is not the project's is
+        // left out of the question; one whose repository dux has not learned
+        // yet stays in it, and the count asks git.
+        let checkout = self
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(|project| std::path::Path::new(&project.path));
+        let elsewhere = |repo: &std::path::Path| {
+            crate::known_repositories::learn(repo);
+            checkout.is_some_and(|checkout| crate::known_repositories::known_apart(checkout, repo))
+        };
+        for project in &self.projects {
+            crate::known_repositories::learn(std::path::Path::new(&project.path));
+        }
+        let mut leaving: Vec<_> = parked
+            .chain(running)
+            .chain(admitted)
+            .filter(|leaving| !elsewhere(&leaving.repo))
+            .collect();
         // In one order whatever order the removals are kept in, so the same
         // removals make the same question.
         leaving.sort();
@@ -3510,6 +3531,7 @@ impl Engine {
                 deciding: crate::branch_history::Deciding::Delete,
             })
             .chain(admitted_undecided)
+            .filter(|undecided| !elsewhere(&undecided.repo))
             .collect();
         undecided.sort();
         undecided.dedup();

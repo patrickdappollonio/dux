@@ -146,22 +146,11 @@ pub(crate) fn run_with_timeout(
     let live = LiveChildGroup::register(&child);
 
     // Readers run on their own threads so a full pipe cannot wedge the child; the
-    // channels let us wait with a deadline and abandon them.
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    let (err_tx, err_rx) = std::sync::mpsc::channel();
-    if let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf);
-            let _ = out_tx.send(buf);
-        });
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = err.read_to_end(&mut buf);
-            let _ = err_tx.send(buf);
-        });
+    // channel lets us wait with a deadline and abandon them.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
+        read_on_a_thread(out, Pipe::Out, tx.clone());
+        read_on_a_thread(err, Pipe::Err, tx);
     } else {
         // Unreachable with piped stdio, but the spawned child must not leak.
         kill_with_group(&mut child);
@@ -172,23 +161,23 @@ pub(crate) fn run_with_timeout(
 
     let start = Instant::now();
     let deadline = start + timeout;
-    // What is left of the cap, never less than the floor; both drains share one
-    // deadline, so two wedged pipes cost the floor once each on top of the cap.
-    let drain = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| {
-        let wait = deadline
-            .saturating_duration_since(Instant::now())
-            .max(reader_drain);
-        rx.recv_timeout(wait).unwrap_or_default()
-    };
-
+    let mut pipes = Pipes::default();
+    // A child closes its pipes as it exits, so waiting for both to close ends
+    // the moment it is gone; one that closed them early and runs on is looked
+    // at again below.
+    pipes.read_until(&rx, deadline);
+    let mut pause = FIRST_PAUSE;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 drop(live);
+                // What is left of the cap, never less than the floor.
+                let (stdout, stderr) =
+                    pipes.finish(&rx, deadline.max(Instant::now() + reader_drain));
                 return CommandOutcome::Completed(Output {
                     status,
-                    stdout: drain(&out_rx),
-                    stderr: drain(&err_rx),
+                    stdout,
+                    stderr,
                 });
             }
             Ok(None) => {
@@ -198,21 +187,74 @@ pub(crate) fn run_with_timeout(
                     drop(live);
                     // Best-effort drain; the readers unblock once the killed
                     // child's pipes close.
-                    let _ = drain(&out_rx);
-                    let _ = drain(&err_rx);
+                    let _ = pipes.finish(&rx, Instant::now() + reader_drain);
                     return CommandOutcome::TimedOut;
                 }
-                std::thread::sleep(POLL_INTERVAL);
+                std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
+                pause = (pause * 2).min(POLL_INTERVAL);
             }
             Err(err) => {
                 kill_with_group(&mut child);
                 let _ = child.wait();
                 drop(live);
-                let _ = drain(&out_rx);
-                let _ = drain(&err_rx);
+                let _ = pipes.finish(&rx, Instant::now() + reader_drain);
                 return CommandOutcome::Failed(format!("waiting for {label} failed: {err}"));
             }
         }
+    }
+}
+
+/// Which of the child's pipes a reader drained.
+#[derive(Clone, Copy)]
+enum Pipe {
+    Out,
+    Err,
+}
+
+/// Read all of `pipe` on a thread of its own and send it on `tx` as `which`.
+fn read_on_a_thread(
+    mut pipe: impl std::io::Read + Send + 'static,
+    which: Pipe,
+    tx: std::sync::mpsc::Sender<(Pipe, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send((which, buf));
+    });
+}
+
+/// What the readers of the child's two pipes have sent so far.
+#[derive(Default)]
+struct Pipes {
+    out: Option<Vec<u8>>,
+    err: Option<Vec<u8>>,
+}
+
+impl Pipes {
+    /// Take what the readers send until both have, or `until` passes.
+    fn read_until(&mut self, rx: &std::sync::mpsc::Receiver<(Pipe, Vec<u8>)>, until: Instant) {
+        while self.out.is_none() || self.err.is_none() {
+            let Ok((which, buf)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            else {
+                return;
+            };
+            match which {
+                Pipe::Out => self.out = Some(buf),
+                Pipe::Err => self.err = Some(buf),
+            }
+        }
+    }
+
+    /// Both pipes' output, waiting for the readers until `until` at most; a
+    /// pipe still held open by then counts as empty.
+    fn finish(
+        mut self,
+        rx: &std::sync::mpsc::Receiver<(Pipe, Vec<u8>)>,
+        until: Instant,
+    ) -> (Vec<u8>, Vec<u8>) {
+        self.read_until(rx, until);
+        (self.out.unwrap_or_default(), self.err.unwrap_or_default())
     }
 }
 
@@ -227,8 +269,12 @@ fn kill_with_group(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// How often the wait loop checks whether the child is gone: short enough not to
-/// delay a fast command, long enough that a long timeout costs few wakeups.
+/// The first pause between two looks at a child that closed its pipes and
+/// has not exited yet; each pause doubles, up to [`POLL_INTERVAL`].
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// The longest pause between two looks at a child that closed its pipes and
+/// runs on: long enough that a long timeout costs few wakeups.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
@@ -346,6 +392,31 @@ mod tests {
             }
             other => panic!("expected a completed run, got {other:?}"),
         }
+    }
+
+    /// A command that is done at once returns at once: twenty of them take
+    /// less than twenty waits between two looks at the child would.
+    #[test]
+    fn a_quick_command_returns_the_moment_it_exits() {
+        let start = Instant::now();
+        for _ in 0..20 {
+            let outcome = run_command_with_timeout(
+                Command::new("true"),
+                ChildGroup::New,
+                Duration::from_secs(5),
+                DEFAULT_READER_DRAIN,
+                "true",
+            );
+            assert!(
+                matches!(outcome, CommandOutcome::Completed(_)),
+                "{outcome:?}"
+            );
+        }
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(50) * 20,
+            "twenty quick commands took {took:?}"
+        );
     }
 
     #[test]
