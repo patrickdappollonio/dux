@@ -280,7 +280,7 @@ fn live_worktrees(store: &SessionStore) -> Vec<(String, String, Option<String>)>
 /// A create whose write that git made the worktree failed leaves its record
 /// creating at the path it claimed: the agent saved at the path git named takes
 /// that record, so the worktree has one live record, and a failed create's
-/// rollback finds it.
+/// rollback settles it.
 #[test]
 fn a_create_whose_made_write_failed_keeps_one_record_its_agent_or_rollback_finds() {
     let (_dir, claimed, named, store) = store_through_a_link();
@@ -289,7 +289,7 @@ fn a_create_whose_made_write_failed_keeps_one_record_its_agent_or_rollback_finds
         managed.worktree_path.clone_from(&named);
     }
     let claim = |store: &SessionStore, claimed: &str| {
-        store.claim_worktree_record(&worktree(claimed)).unwrap();
+        store.claim_worktree_record(&worktree(claimed)).unwrap()
     };
 
     claim(&store, &claimed);
@@ -299,10 +299,10 @@ fn a_create_whose_made_write_failed_keeps_one_record_its_agent_or_rollback_finds
         [(named.clone(), "present".to_string(), None)]
     );
 
-    let (_dir, claimed, named, store) = store_through_a_link();
-    claim(&store, &claimed);
+    let (_dir, claimed, _named, store) = store_through_a_link();
+    let id = claim(&store, &claimed);
     store
-        .worktree_record_rolled_back(&named, crate::storage::WorktreeLook::Missing)
+        .worktree_record_rolled_back(id, crate::storage::WorktreeLook::Missing)
         .unwrap();
     assert_eq!(live_worktrees(&store), []);
     assert_eq!(

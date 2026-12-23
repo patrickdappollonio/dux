@@ -505,3 +505,110 @@ fn a_claim_under_a_linked_worktrees_folder_is_found_again_by_its_agent() {
     );
     assert_eq!(agents(&store), [(session.id.clone(), Some(made.id), false)]);
 }
+
+/// An agent started in the person's own worktree shares its imported record and never
+/// takes a create's claim left at that path, which stays the claim it was.
+#[test]
+fn an_agent_in_the_persons_worktree_never_takes_a_claim_at_its_path() {
+    let fx = Fixture::new();
+    let theirs = fx.repo.parent().unwrap().join("theirs");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "mine", theirs.to_str().unwrap()],
+    );
+    let start = |name: &str| {
+        fx.create(CreateAgentRequest::ExternalWorktree {
+            project: fx.project.clone(),
+            worktree_path: theirs.clone(),
+            branch_name: "mine".to_string(),
+            custom_name: Some(name.to_string()),
+            agents: Vec::new(),
+            projects: Vec::new(),
+        })
+        .expect("the agent started in the person's worktree")
+    };
+    let store = fx.store();
+    let first = start("first");
+    store.create_session(&first).unwrap();
+    store.delete_session(&first.id).unwrap();
+    let path = first
+        .workspace
+        .project_worktree()
+        .unwrap()
+        .worktree_path
+        .to_string();
+    let claim = store
+        .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+            project: crate::storage::RecordProject {
+                id: "p1",
+                name: None,
+                path: fx.repo.to_str(),
+            },
+            path: &path,
+            path_in_root: None,
+            branch: Some("mine"),
+            branch_origin: None,
+        })
+        .unwrap();
+
+    let second = start("second");
+    store.create_session(&second).unwrap();
+
+    let [imported, claimed] = worktrees(&store).try_into().expect("two worktree records");
+    assert_eq!(
+        (imported.origin.as_str(), imported.state.as_str()),
+        ("imported", "present")
+    );
+    assert_eq!(
+        store.worktree_record_state_for_tests(claim),
+        ("creating".to_string(), None)
+    );
+    assert_eq!(claimed.origin, "created");
+    assert_eq!(
+        agents(&store),
+        [
+            (first.id.clone(), Some(imported.id), true),
+            (second.id.clone(), Some(imported.id), false)
+        ]
+    );
+}
+
+/// A failed create's rollback settles its own claim, never an older record that
+/// names the same path.
+#[test]
+fn a_rollback_settles_its_own_claim_and_no_older_record_at_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&dir.path().join("sessions.sqlite3")).unwrap();
+    let new = crate::storage::NewWorktreeRecord {
+        project: crate::storage::RecordProject {
+            id: "p1",
+            name: None,
+            path: None,
+        },
+        path: "/w/otter",
+        path_in_root: None,
+        branch: Some("otter"),
+        branch_origin: None,
+    };
+    let older = store
+        .record_worktree(
+            &new,
+            crate::storage::WorktreeOrigin::Created,
+            crate::storage::WorktreeRecordedHow::AtCreate,
+        )
+        .unwrap();
+    let claim = store.claim_worktree_record(&new).unwrap();
+
+    store
+        .worktree_record_rolled_back(claim, crate::storage::WorktreeLook::Missing)
+        .unwrap();
+
+    assert_eq!(
+        store.worktree_record_state_for_tests(older),
+        ("present".to_string(), None)
+    );
+    assert_eq!(
+        store.worktree_record_state_for_tests(claim),
+        ("removed".to_string(), Some("create_rollback".to_string()))
+    );
+}

@@ -616,14 +616,26 @@ pub(super) fn record_created_agent(
 
 /// The live record of a new agent's worktree, written when there is none: dux cannot say it
 /// made a worktree it adopted, and an external one is the person's. A claim left creating
-/// is the record of the worktree its agent now runs in, so it is the one made.
+/// where a created agent runs is the record of the worktree its create made; no other
+/// agent takes a claim.
 fn worktree_of_new_agent(
     conn: &Connection,
     root: &WorktreesRoot,
     session: &AgentSession,
     worktree: crate::model::ProjectWorktree<'_>,
 ) -> Result<WorktreeRecordId> {
-    if let Some(id) = claimed_worktree_at(conn, root, worktree.worktree_path)? {
+    let claimed = match &session.workspace {
+        crate::model::AgentWorkspace::Managed(managed) => match managed.branch_provenance {
+            crate::model::BranchProvenance::Adopted => None,
+            crate::model::BranchProvenance::CreatedByDux
+            | crate::model::BranchProvenance::AttachedExisting
+            | crate::model::BranchProvenance::Unknown => {
+                claimed_worktree_at(conn, root, worktree.worktree_path)?
+            }
+        },
+        crate::model::AgentWorkspace::External(_) | crate::model::AgentWorkspace::Folder(_) => None,
+    };
+    if let Some(id) = claimed {
         worktree_record_made_in(conn, id, worktree.worktree_path, None, WorktreeMadeAt::Now)?;
         return Ok(id);
     }
@@ -1479,31 +1491,29 @@ pub(super) fn settle_removal_in(
 /// [`SessionStore::worktree_record_rolled_back`] on `conn`, for a caller inside a transaction.
 pub(super) fn worktree_record_rolled_back_in(
     conn: &Connection,
-    root: &WorktreesRoot,
-    path: &str,
+    id: WorktreeRecordId,
     look: WorktreeLook,
 ) -> Result<()> {
     let found = conn
         .query_row(
-            "select id, state, folder_left_behind from worktree_records \
-             where state in ('creating', 'present') and (path = ?1 or path_in_root = ?2) \
-             order by state = 'present' desc, id desc limit 1",
-            params![path, root.place_of(path)],
+            "select path, state, folder_left_behind from worktree_records \
+             where id = ?1 and state in ('creating', 'present', 'removing')",
+            params![id.0],
             |row| {
                 Ok((
-                    WorktreeRecordId(row.get(0)?),
+                    row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, bool>(2)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, state, left_behind)) = found else {
+    let Some((path, state, left_behind)) = found else {
         return Ok(());
     };
     if look.is_there() && !left_behind {
         if state == WorktreeState::Creating.as_str() {
-            worktree_record_made_in(conn, id, path, None, WorktreeMadeAt::Now)?;
+            worktree_record_made_in(conn, id, &path, None, WorktreeMadeAt::Now)?;
         }
         conn.execute(
             "update worktree_records set checked_at = ?2 where id = ?1",
@@ -1779,15 +1789,23 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Records what became of the worktree at `path` once a failed create tried to
-    /// take it back: removed when a look found it missing or only a folder left, else
-    /// still present. Its record is found also where the create claimed it.
+    /// Records what became of the worktree a failed create claimed as `id` once the
+    /// create tried to take it back: removed when a look found it missing or only a
+    /// folder left, else still present.
     ///
     /// # Errors
     ///
     /// Fails when the write fails.
-    pub fn worktree_record_rolled_back(&self, path: &str, look: WorktreeLook) -> Result<()> {
-        worktree_record_rolled_back_in(&self.conn, &self.worktrees_root, path, look)
+    pub fn worktree_record_rolled_back(
+        &self,
+        id: WorktreeRecordId,
+        look: WorktreeLook,
+    ) -> Result<()> {
+        let tx = immediate_tx(&self.conn).context("failed to start recording a rollback")?;
+        worktree_record_rolled_back_in(&tx, id, look)?;
+        tx.commit()
+            .context("failed to commit a rollback's record")?;
+        Ok(())
     }
 
     /// Answers the live record of the worktree `new` names, writing one in
@@ -2636,10 +2654,10 @@ mod tests {
         let kept = record("/w/kept");
 
         store
-            .worktree_record_rolled_back("/w/went", WorktreeLook::Missing)
+            .worktree_record_rolled_back(went, WorktreeLook::Missing)
             .unwrap();
         store
-            .worktree_record_rolled_back("/w/kept", WorktreeLook::There)
+            .worktree_record_rolled_back(kept, WorktreeLook::There)
             .unwrap();
 
         assert_eq!(

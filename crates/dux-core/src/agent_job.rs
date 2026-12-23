@@ -104,7 +104,7 @@ fn rollback_created_worktree(
             db_path: rollback.db_path.clone(),
         },
     );
-    settle_rolled_back_worktree(&rollback.db_path, worktree);
+    settle_rolled_back_worktree(&rollback.db_path, rollback.record, worktree);
     match result {
         // Ended, and the folder is gone: nothing of the create's is left to
         // follow.
@@ -176,14 +176,21 @@ fn settle_claimed_worktree(
     }
 }
 
-/// Records whether the worktree a failed create made is gone after taking it
-/// back, by looking at its folder. A failure is logged.
-fn settle_rolled_back_worktree(db_path: &Path, worktree: &Path) {
+/// Records whether the worktree a failed create made, claimed as `record`, is gone after
+/// taking it back, by looking at its folder. A failure is logged.
+fn settle_rolled_back_worktree(
+    db_path: &Path,
+    record: Option<crate::storage::WorktreeRecordId>,
+    worktree: &Path,
+) {
+    let Some(record) = record else {
+        return;
+    };
     let Some(look) = look_at_folder(worktree) else {
         return;
     };
     let settled = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.worktree_record_rolled_back(&worktree.to_string_lossy(), look));
+        .and_then(|store| store.worktree_record_rolled_back(record, look));
     if let Err(err) = settled {
         logger::warn(&format!(
             "could not record what became of the worktree at {}: {err:#}",
@@ -262,6 +269,8 @@ struct Rollback {
     wait: std::time::Duration,
     worker_tx: Sender<WorkerEvent>,
     db_path: PathBuf,
+    /// The record the create claimed for its worktree, which the rollback settles.
+    record: Option<crate::storage::WorktreeRecordId>,
 }
 
 /// A copy of uncommitted changes planned by a per-request arm and executed in the
@@ -1096,6 +1105,8 @@ struct CreatePlanContext<'a> {
     /// The resume start the engine's one resume decision gave this create;
     /// only one that adopts an existing worktree resumes.
     resume_start: crate::model::ConversationStart,
+    /// The record the create claimed for the worktree it last asked git to make.
+    claimed_record: std::cell::Cell<Option<crate::storage::WorktreeRecordId>>,
 }
 
 /// Whether a new agent attaches to a branch that already exists.
@@ -1229,6 +1240,7 @@ pub(crate) fn make_existing_branch_worktree_for_tests(
         network_timeout: None,
         attempted_name: None,
         resume_start: crate::model::ConversationStart::Fresh,
+        claimed_record: std::cell::Cell::new(None),
     };
     context.make_worktree(
         project,
@@ -1294,6 +1306,7 @@ impl CreatePlanContext<'_> {
                 })
                 .map_err(|err| err.context(UNRECORDED_WORKTREE_REFUSAL))?;
             claimed.set(Some((id, path.to_path_buf())));
+            self.claimed_record.set(Some(id));
             Ok(())
         };
         let answer = make(&claim);
@@ -2546,7 +2559,11 @@ impl CreatePlanContext<'_> {
                         worktree_path.display()
                     ));
                 }
-                settle_rolled_back_worktree(&self.paths.sessions_db_path, worktree_path);
+                settle_rolled_back_worktree(
+                    &self.paths.sessions_db_path,
+                    self.claimed_record.get(),
+                    worktree_path,
+                );
                 self.send_failure(sentence);
                 Err(FailureSent)
             }
@@ -3679,6 +3696,7 @@ fn launch_standalone_session(
 )]
 fn launch_managed_create(
     plan: ManagedCreatePlan,
+    claimed_record: Option<crate::storage::WorktreeRecordId>,
     paths: &DuxPaths,
     config: &Config,
     worker_tx: &Sender<WorkerEvent>,
@@ -3697,6 +3715,7 @@ fn launch_managed_create(
         wait: std::time::Duration::from_secs(u64::from(config.removal_wait_seconds)),
         worker_tx: worker_tx.clone(),
         db_path: paths.sessions_db_path.clone(),
+        record: claimed_record,
     };
     let ManagedCreatePlan {
         project,
@@ -4486,14 +4505,17 @@ pub fn run_create_agent_job(
             network_timeout: config.git.network_timeout(),
             attempted_name: None,
             resume_start,
+            claimed_record: std::cell::Cell::new(None),
         };
         let Some(plan) = context.plan(request) else {
             return;
         };
-        plan
+        (plan, context.claimed_record.get())
     };
+    let (plan, claimed_record) = plan;
     launch_managed_create(
         plan,
+        claimed_record,
         &paths,
         config,
         worker_tx,
@@ -5053,6 +5075,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let db_path = repo.join("sessions.sqlite3");
         drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let (claimed, record) = record_rolled_back_worktree(&db_path, &managed.worktree_path);
         let rollback = Rollback {
             moved_forward: None,
             registries: CreateJobRegistries {
@@ -5065,8 +5088,8 @@ mod tests {
             wait: std::time::Duration::from_secs(1),
             worker_tx: tx,
             db_path,
+            record: Some(claimed),
         };
-        let record = record_rolled_back_worktree(&rollback.db_path, &managed.worktree_path);
         let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
         rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
         drop(mounted);
@@ -5118,12 +5141,15 @@ mod tests {
         );
     }
 
-    /// Records a worktree at `path`, as its create's claim does, and answers a
-    /// read of its state and why it last changed.
+    /// Records a worktree at `path`, as its create's claim does, and answers its
+    /// record with a read of its state and why it last changed.
     fn record_rolled_back_worktree(
         db_path: &Path,
         path: &str,
-    ) -> impl Fn() -> (String, Option<String>) {
+    ) -> (
+        crate::storage::WorktreeRecordId,
+        impl Fn() -> (String, Option<String>) + use<>,
+    ) {
         let store = crate::storage::SessionStore::open_live(db_path).unwrap();
         let id = store
             .record_worktree(
@@ -5142,7 +5168,7 @@ mod tests {
                 crate::storage::WorktreeRecordedHow::AtCreate,
             )
             .unwrap();
-        move || store.worktree_record_state_for_tests(id)
+        (id, move || store.worktree_record_state_for_tests(id))
     }
 
     /// A create that fails takes back the worktree it made, and its record
@@ -5172,6 +5198,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let db_path = repo.join("sessions.sqlite3");
         drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let (claimed, record) = record_rolled_back_worktree(&db_path, &managed.worktree_path);
         let rollback = Rollback {
             moved_forward: None,
             registries: CreateJobRegistries::default(),
@@ -5180,8 +5207,8 @@ mod tests {
             wait: std::time::Duration::from_secs(1),
             worker_tx: tx,
             db_path,
+            record: Some(claimed),
         };
-        let record = record_rolled_back_worktree(&rollback.db_path, &managed.worktree_path);
 
         rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
 
@@ -10153,6 +10180,7 @@ mod persons_worktree_rollback_tests {
             wait: std::time::Duration::from_secs(1),
             worker_tx: tx,
             db_path,
+            record: None,
         };
 
         rollback_managed_create(
