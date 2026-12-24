@@ -35,6 +35,27 @@ impl App {
         }
     }
 
+    /// [`Self::terminal_row_tabs`] as the row's strip draws them: the closing
+    /// ones too, each in its place.
+    pub(crate) fn terminal_row_strip_tabs(&self, terminal_id: &str) -> Vec<String> {
+        if let Some((_, row)) = self.engine.terminal_rows.row_of(terminal_id) {
+            return row
+                .tabs
+                .iter()
+                .filter(|tab| self.is_drawn_terminal(tab))
+                .cloned()
+                .collect();
+        }
+        self.terminal_row_tabs(terminal_id)
+    }
+
+    /// How many tabs of terminal row `row_id` are closing.
+    pub(crate) fn terminal_row_closing_tabs(&self, row_id: &str) -> usize {
+        self.engine.terminal_rows.get(row_id).map_or(0, |row| {
+            row.tabs.iter().filter(|tab| self.is_closing(tab)).count()
+        })
+    }
+
     pub(crate) fn open_terminal_row_tabs(&self, row_id: &str) -> Vec<String> {
         self.engine
             .terminal_rows
@@ -48,20 +69,31 @@ impl App {
             })
     }
 
-    /// Close the terminal-close dialog once its terminal, or every tab of its row, is
-    /// gone, as Cancel would; true when it closed.
+    /// Close the terminal-close dialog once its terminal, or its row, is gone, and
+    /// a force-stop dialog once what it would force-stop has exited, as Cancel
+    /// would; true when it closed.
     pub(crate) fn close_dialog_whose_terminal_went(&mut self) -> bool {
-        let PromptState::ConfirmDeleteTerminal {
-            terminal_id,
-            whole_row,
-            ..
-        } = &self.prompt
-        else {
-            return false;
-        };
-        let gone = match whole_row {
-            Some(row) => self.open_terminal_row_tabs(&row.row_id).is_empty(),
-            None => !self.engine.companion_terminals.contains_key(terminal_id),
+        let gone = match &self.prompt {
+            PromptState::ConfirmDeleteTerminal {
+                whole_row: Some(row),
+                ..
+            } => self.engine.terminal_rows.get(&row.row_id).is_none(),
+            PromptState::ConfirmDeleteTerminal {
+                terminal_id,
+                on_closing: dux_core::engine::OnClosing::Leave,
+                ..
+            } => !self.engine.companion_terminals.contains_key(terminal_id),
+            PromptState::ConfirmDeleteTerminal {
+                terminal_id,
+                on_closing: dux_core::engine::OnClosing::ForceStop,
+                ..
+            }
+            | PromptState::ConfirmCloseTab {
+                tab_id: terminal_id,
+                on_closing: dux_core::engine::OnClosing::ForceStop,
+                ..
+            } => !self.is_closing(terminal_id),
+            _ => return false,
         };
         if gone {
             self.cancel_prompt();
@@ -76,16 +108,18 @@ impl App {
             .to_string()
     }
 
+    /// The selected terminal row's tabs as its strip draws them.
     pub(crate) fn selected_terminal_row_tabs(&self) -> Vec<String> {
         self.selected_row_first_tab()
-            .map_or_else(Vec::new, |first| self.terminal_row_tabs(&first))
+            .map_or_else(Vec::new, |first| self.terminal_row_strip_tabs(&first))
     }
 
     pub(crate) fn strip_terminal_ids(&self) -> Vec<String> {
         if self.selected_row_first_tab().is_some() {
             return self.selected_terminal_row_tabs();
         }
-        self.selected_dock_terminal_ids()
+        self.selected_session()
+            .map_or_else(Vec::new, |session| self.dock_strip_ids(&session.id))
     }
 
     /// The engine row id a strip drag belongs to: the selected terminal row's, or
@@ -177,11 +211,22 @@ impl App {
         };
         let tabs = self.terminal_row_tabs(&first);
         let row_id = self.engine.terminal_row_id(&first).map(str::to_string);
-        let (Some(row_id), true) = (row_id, tabs.len() > 1) else {
+        // A row with a closing tab is closed whole: its live tabs politely, the
+        // closing ones force-stopped, as the dialog says.
+        let closing = row_id
+            .as_deref()
+            .map_or(0, |row| self.terminal_row_closing_tabs(row));
+        let (Some(row_id), true) = (row_id, tabs.len() > 1 || closing > 0) else {
             self.confirm_close_focused_terminal();
             return;
         };
-        let Some(terminal) = self.engine.companion_terminals.get(&first) else {
+        let Some(label) = self
+            .engine
+            .companion_terminals
+            .get(&first)
+            .map(|terminal| terminal.label.clone())
+            .or_else(|| self.closing_label(&first))
+        else {
             return;
         };
         let foreground_cmd = tabs
@@ -190,11 +235,12 @@ impl App {
             .find_map(|tab| tab.foreground_cmd.clone());
         self.prompt = PromptState::ConfirmDeleteTerminal {
             terminal_id: first.clone(),
-            terminal_label: terminal.label.clone(),
+            terminal_label: label,
             foreground_cmd,
             focus: ConfirmFocus::Cancel,
             attached: Vec::new(),
             whole_row: Some(WholeTerminalRow { row_id }),
+            on_closing: dux_core::engine::OnClosing::Leave,
         };
     }
 
@@ -612,12 +658,33 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_tab_closes_the_row() {
+    fn closing_the_last_tab_closes_the_row_once_its_shell_exits() {
         let (mut app, row) = app_with_a_terminal_row(1);
         app.execute_command("close-tab").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         assert!(app.engine.terminal_row_is_closing(&row));
+        assert_eq!(
+            terminal_items(&app).len(),
+            1,
+            "the row stays while it closes"
+        );
+        reap_every_close(&mut app);
         assert_eq!(terminal_items(&app), Vec::<usize>::new());
+    }
+
+    /// Run the reaper until every closed terminal's shell is gone.
+    fn reap_every_close(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app
+            .engine
+            .terminating_ptys
+            .iter()
+            .any(|entry| entry.closing.is_some())
+        {
+            assert!(Instant::now() < deadline, "never reaped");
+            app.drain_events();
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -636,7 +703,11 @@ mod tests {
         app.execute_command("close-terminal-tabs").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         assert!(app.engine.terminal_row_is_closing(&row));
-        assert_eq!(terminal_items(&app), Vec::<usize>::new());
+        assert_eq!(
+            terminal_items(&app).len(),
+            1,
+            "the row stays while it closes"
+        );
         assert!(
             status(&app).contains("its other 2 tabs"),
             "{}",
@@ -652,6 +723,7 @@ mod tests {
         assert!(app.terminal_row_shown.contains_key(&row));
         app.execute_command("close-terminal-tabs").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        reap_every_close(&mut app);
         assert!(!app.terminal_row_shown.contains_key(&row));
     }
 

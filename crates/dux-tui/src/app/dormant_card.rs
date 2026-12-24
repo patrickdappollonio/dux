@@ -129,7 +129,8 @@ impl App {
         (!self
             .engine
             .providers
-            .contains_key(dux_core::ids::TabIdRef::new(&tab_id)))
+            .contains_key(dux_core::ids::TabIdRef::new(&tab_id))
+            && !self.is_closing(&tab_id))
         .then_some(tab_id)
     }
 

@@ -4,7 +4,7 @@
 
 use super::components::wrap_lines::display_width;
 use super::mouse_targets::contains_point;
-use super::render::TabStripItem;
+use super::render::{PillLife, TabStripItem};
 use super::reorder::{MoveDir, move_in_order};
 use super::{
     App, CenterMode, CenterPart, DockLayout, FocusPane, FullscreenOverlay, InputTarget, KeyClaim,
@@ -87,7 +87,7 @@ impl App {
             return false;
         };
         dux_core::agent_tabs::strips_shown(
-            self.session_tab_ids(&session.id).len(),
+            self.strip_tab_ids(&session.id).len(),
             self.visible_dock_terminal_ids(&session.id).len(),
             dux_core::agent_tabs::StripSetting::from(self.engine.config.ui.always_show_tab_strip),
         )
@@ -99,13 +99,13 @@ impl App {
         self.agent_row_card().is_some()
     }
 
-    /// `session_id`'s dock terminals as the screen may show them: none while
-    /// the take-over card hides them.
+    /// `session_id`'s dock terminals as the screen may show them, the closing
+    /// ones included: none while the take-over card hides them.
     pub(crate) fn visible_dock_terminal_ids(&self, session_id: &str) -> Vec<String> {
         if self.terminals_hidden_by_card() {
             return Vec::new();
         }
-        self.dock_terminal_ids(session_id)
+        self.dock_strip_ids(session_id)
     }
 
     /// Whether the dock of the selected agent has focus.
@@ -314,6 +314,15 @@ impl App {
         let tone = self.theme.session_active;
         ids.iter()
             .filter_map(|id| {
+                if let Some(dux_core::engine::ClosingShell::Terminal(closing)) =
+                    self.engine.closing_state(id)
+                {
+                    return Some(TabStripItem::closing(
+                        id,
+                        &closing.label.to_lowercase(),
+                        tone,
+                    ));
+                }
                 let terminal = self.engine.companion_terminals.get(id)?;
                 let siblings: Vec<Option<&str>> = ids
                     .iter()
@@ -342,6 +351,7 @@ impl App {
                     failed: None,
                     glyph_tone: tone,
                     pinned: false,
+                    life: PillLife::Open,
                 })
             })
             .collect()
@@ -844,7 +854,12 @@ impl App {
         let label = id
             .as_ref()
             .and_then(|id| self.engine.companion_terminals.get(id))
-            .map_or_else(|| "Terminal".to_string(), |t| t.label.clone());
+            .map(|t| t.label.clone())
+            .or_else(|| {
+                self.part_closing_id(CenterPart::Dock)
+                    .and_then(|id| self.closing_label(&id))
+            })
+            .unwrap_or_else(|| "Terminal".to_string());
         let remote = id
             .and_then(|id| super::render::remote_viewers_segment(self.pty_browser_count(&id)))
             .map_or_default(|segment| format!(" · {segment}"));

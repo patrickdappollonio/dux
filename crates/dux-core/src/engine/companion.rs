@@ -374,8 +374,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error for a row that is not open, a row already at the
-    /// `[ui] agent_tabs_max` limit, and every error a new row can meet.
+    /// Returns an error for a row that is not open, a row whose every tab is
+    /// closing, a row already at the `[ui] agent_tabs_max` limit, and every
+    /// error a new row can meet.
     pub fn create_terminal_row_tab(
         &mut self,
         row_id: &str,
@@ -389,6 +390,14 @@ impl Engine {
             )
             .into());
         };
+        if self.terminal_row_is_closing(row_id) {
+            return Err(crate::answer::Refused::status(crate::status_text![
+                "Terminal ",
+                q(self.terminal_row_name(row_id)),
+                " is closing, so dux did not open another tab in it. Open a new terminal instead."
+            ])
+            .into());
+        }
         if let Some(full) = self.terminal_row_full_refusal(row_id) {
             bail!("{full}");
         }
