@@ -983,16 +983,58 @@ async fn stop_with_auto_reopen_on(dux: &Dux, client: &Client, ws: &Workspace, st
          charlie, which may not reopen"
     );
     assert_nothing_lost(dux, client, &before, &old_programs, how).await;
-    // The bracket keeps the pattern from matching the shell that runs pgrep.
-    let (head, tail) = RESUME_ARG.split_at(1);
-    let resumed = dux
-        .exec_ok(&format!("pgrep -c -f 'fake-agent [{head}]{tail}' || true"))
-        .await;
-    assert_eq!(
-        resumed.trim(),
-        "2",
-        "both reopened tabs were given the provider's resume argument"
-    );
+    assert_resumed(dux, how).await;
+}
+
+/// Fail unless the running dux itself started two programs with the resume
+/// argument, and no other program with that command line runs but those two and
+/// what they start.
+async fn assert_resumed(dux: &Dux, how: &str) {
+    let pid = dux.dux_pid().await.expect("dux is running");
+    let listing = dux.exec_ok("ps -eo pid=,ppid=,args=").await;
+    if let Some(problem) = resume_problem(&listing, &pid.to_string()) {
+        panic!(
+            "after {how}, both reopened tabs should be given the provider's resume argument: {problem}"
+        );
+    }
+}
+
+/// What is wrong with the programs carrying the resume argument in a
+/// `ps -eo pid=,ppid=,args=` listing, if anything: the programs the dux with
+/// `dux_pid` started are the two reopened tabs, and every other one is either
+/// started by one of those two (the fake agent's shell forks for `date`, and
+/// the fork carries its parent's command line until it runs the program) or
+/// left behind by something else. The listing is part of the answer.
+fn resume_problem(listing: &str, dux_pid: &str) -> Option<String> {
+    let resumed = format!("fake-agent {RESUME_ARG}");
+    let matching: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (child, parent) = (parts.next()?, parts.next()?);
+            line.contains(&resumed).then_some((child, parent))
+        })
+        .collect();
+    let started: Vec<&str> = matching
+        .iter()
+        .filter(|(_, parent)| *parent == dux_pid)
+        .map(|(child, _)| *child)
+        .collect();
+    let strays: Vec<&str> = matching
+        .iter()
+        .filter(|(child, parent)| !started.contains(child) && !started.contains(parent))
+        .map(|(child, _)| *child)
+        .collect();
+    if started.len() == 2 && strays.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "dux {dux_pid} started {} of them ({}), unexplained: {}; every process (pid, parent, \
+         arguments):\n{listing}",
+        started.len(),
+        started.join(", "),
+        strays.join(", ")
+    ))
 }
 
 /// Situation: a brand-new `dux server`, its config made on first start, with
@@ -1083,4 +1125,26 @@ async fn continuation_dux_keeps_the_workspace_across_a_quit_and_a_crash() {
         stop_with_auto_reopen_on(&dux, &client, &ws, Stop::Kill).await;
     })
     .await;
+}
+
+#[test]
+fn the_resume_check_counts_what_dux_started_and_names_the_rest() {
+    let two = "  10     1 dux server\n  20    10 /bin/sh /usr/local/bin/fake-agent continue-here\n  21    10 /bin/sh /usr/local/bin/fake-agent continue-here\n  22    10 bash\n";
+    assert_eq!(resume_problem(two, "10"), None);
+
+    // A fork of one of the two, before it runs `date`, is not a third program.
+    let forked = format!("{two}  30    20 /bin/sh /usr/local/bin/fake-agent continue-here\n");
+    assert_eq!(resume_problem(&forked, "10"), None);
+
+    // A program a stopped dux left behind, or a third one a start made, is.
+    let left = format!("{two}  40     1 /bin/sh /usr/local/bin/fake-agent continue-here\n");
+    let problem = resume_problem(&left, "10").expect("a leftover is a problem");
+    assert!(problem.contains("unexplained: 40"), "{problem}");
+    assert!(problem.contains("  22    10 bash"), "{problem}");
+    let third = format!("{two}  41    10 /bin/sh /usr/local/bin/fake-agent continue-here\n");
+    assert!(resume_problem(&third, "10").is_some());
+
+    // Two such programs that another dux started do not count for this one.
+    let other = two.replace("    10 ", "    99 ");
+    assert!(resume_problem(&other, "10").is_some());
 }
