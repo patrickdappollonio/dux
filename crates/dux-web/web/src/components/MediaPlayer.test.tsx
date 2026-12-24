@@ -412,3 +412,272 @@ describe("the layout", () => {
     expect(stage.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
+
+// jsdom has no Fullscreen API: this stands in for a browser that has one, with
+// the document's one full-screen element and the event it fires on each change.
+function stubFullscreen({ enabled = true }: { enabled?: boolean } = {}) {
+  let shown: Element | null = null
+  const change = (next: Element | null) => {
+    shown = next
+    act(() => void document.dispatchEvent(new Event("fullscreenchange")))
+  }
+  Object.defineProperty(document, "fullscreenEnabled", { value: enabled, configurable: true })
+  Object.defineProperty(document, "fullscreenElement", { get: () => shown, configurable: true })
+  const request = vi.fn(function (this: Element) {
+    change(this)
+    return Promise.resolve()
+  })
+  const exit = vi.fn(() => {
+    if (shown === null) return Promise.reject(new TypeError("Not in fullscreen mode"))
+    change(null)
+    return Promise.resolve()
+  })
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { value: request, configurable: true, writable: true })
+  Object.defineProperty(document, "exitFullscreen", { value: exit, configurable: true, writable: true })
+  // The browser's own ways out: its Escape, a swipe, switching tabs.
+  const leaveByBrowser = () => change(null)
+  return { request, exit, leaveByBrowser, shown: () => shown }
+}
+
+function unstubFullscreen() {
+  for (const key of ["fullscreenEnabled", "fullscreenElement", "exitFullscreen"]) {
+    Reflect.deleteProperty(document, key)
+  }
+  Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen")
+}
+
+describe("full screen", () => {
+  afterEach(() => {
+    unstubFullscreen()
+    vi.useRealTimers()
+  })
+
+  const playerGroup = () => screen.getByRole("group", { name: /Player for/ })
+
+  function enter() {
+    act(() => button("Full screen").focus())
+    fireEvent.click(button("Full screen"))
+  }
+
+  it("offers it for a video, after the speed, and not for a song or a video that shows no picture", () => {
+    stubFullscreen()
+    const video = mount()
+    ready(video.media)
+    const speed = button(/Playback speed/)
+    const full = button("Full screen")
+    expect(speed.compareDocumentPosition(full) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    video.unmount()
+
+    const song = mount("audio", "music/song.mp3")
+    ready(song.media, 61)
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+    song.unmount()
+
+    const talk = mount("video", "demo/talk.mp4")
+    ready(talk.media)
+    stamp(talk.media, { videoWidth: 0, videoHeight: 0 })
+    emit(talk.media, "loadedmetadata")
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+  })
+
+  it("is not offered where the browser cannot put an element in full screen, or the page may not", () => {
+    const bare = mount()
+    ready(bare.media)
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+    bare.unmount()
+
+    stubFullscreen({ enabled: false })
+    const refused = mount()
+    ready(refused.media)
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+  })
+
+  it("puts the player itself in full screen, hands it the keys, and the same control leaves with the focus back on it", () => {
+    const fs = stubFullscreen()
+    const { media } = mount()
+    ready(media)
+    enter()
+    expect(fs.request).toHaveBeenCalledTimes(1)
+    expect(fs.shown()).toBe(playerGroup())
+    expect(playerGroup().contains(media)).toBe(true)
+    expect(media.hasAttribute("controls")).toBe(false)
+    expect(document.activeElement).toBe(playerGroup())
+    fireEvent.keyDown(playerGroup(), { key: " " })
+    expect(play).toHaveBeenCalledTimes(1)
+    fireEvent.click(button("Exit full screen"))
+    expect(fs.exit).toHaveBeenCalledTimes(1)
+    expect(fs.shown()).toBeNull()
+    expect(document.activeElement).toBe(button("Full screen"))
+  })
+
+  it("leaves on Escape, which goes no further, and on the browser's own way out, with the focus back on the control", () => {
+    const fs = stubFullscreen()
+    const around = vi.fn()
+    const { media } = mount("video", "demo/clip.mp4", around)
+    ready(media)
+    enter()
+    fireEvent.keyDown(playerGroup(), { key: "Escape" })
+    expect(fs.exit).toHaveBeenCalledTimes(1)
+    expect(fs.shown()).toBeNull()
+    expect(around).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(button("Full screen"))
+
+    enter()
+    fs.leaveByBrowser()
+    expect(button("Full screen")).toBeTruthy()
+    expect(document.activeElement).toBe(button("Full screen"))
+  })
+
+  it("keeps every key from the app behind it while in full screen, and passes them on again after", () => {
+    stubFullscreen()
+    const around = vi.fn()
+    const { media } = mount("video", "demo/clip.mp4", around)
+    ready(media)
+    enter()
+    for (const key of ["s", "Tab", "Enter"]) fireEvent.keyDown(playerGroup(), { key })
+    fireEvent.keyDown(playerGroup(), { key: "b", ctrlKey: true })
+    expect(around).not.toHaveBeenCalled()
+    fireEvent.click(button("Exit full screen"))
+    fireEvent.keyDown(playerGroup(), { key: "s" })
+    expect(around).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the focus inside the player while in full screen", () => {
+    stubFullscreen()
+    render(
+      <>
+        <button type="button">Behind</button>
+        <MediaPlayer src={SRC} path="demo/clip.mp4" kind="video" onFacts={vi.fn()} />
+      </>,
+    )
+    const media = document.querySelector("video") as HTMLMediaElement
+    ready(media)
+    enter()
+    act(() => screen.getByRole("button", { name: "Behind" }).focus())
+    expect(playerGroup().contains(document.activeElement)).toBe(true)
+  })
+
+  it("opens the speed menu inside the player while in full screen, where it can be seen", async () => {
+    stubFullscreen()
+    const { media } = mount()
+    ready(media)
+    enter()
+    fireEvent.click(button(/Playback speed/))
+    const item = await screen.findByRole("menuitem", { name: /1\.5×/ })
+    expect(playerGroup().contains(item)).toBe(true)
+  })
+
+  it("leaves full screen when the file closes, the player stops on an error, and never when nothing is in it", () => {
+    const fs = stubFullscreen()
+    const first = mount()
+    ready(first.media)
+    enter()
+    first.unmount()
+    expect(fs.exit).toHaveBeenCalledTimes(1)
+    expect(fs.shown()).toBeNull()
+
+    const second = mount()
+    ready(second.media)
+    enter()
+    fail(second.media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    expect(screen.queryByRole("group", { name: /Player for/ })).toBeNull()
+    expect(fs.exit).toHaveBeenCalledTimes(2)
+    expect(fs.shown()).toBeNull()
+    second.unmount()
+
+    const third = mount()
+    ready(third.media)
+    third.unmount()
+    expect(fs.exit).toHaveBeenCalledTimes(2)
+  })
+
+  describe("the bar", () => {
+    const bar = () => document.querySelector("[data-part=bar]") as HTMLElement
+    const resting = () => bar().hasAttribute("data-resting")
+    const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+
+    function playing(media: HTMLMediaElement) {
+      stamp(media, { paused: false })
+      emit(media, "play", "playing")
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    })
+
+    it("rests while a video plays in full screen and the pointer is still, and comes back on movement, a touch or a key", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      wait(2900)
+      expect(resting()).toBe(false)
+      wait(200)
+      expect(resting()).toBe(true)
+      fireEvent.pointerMove(playerGroup(), { pointerType: "mouse" })
+      expect(resting()).toBe(false)
+      wait(3100)
+      expect(resting()).toBe(true)
+      fireEvent.keyDown(playerGroup(), { key: "Shift" })
+      expect(resting()).toBe(false)
+      wait(3100)
+      // A touch on the picture while the bar rests brings it back and leaves
+      // the video playing.
+      const stage = document.querySelector("[data-part=stage]") as HTMLElement
+      fireEvent.pointerDown(media, { pointerType: "touch" })
+      fireEvent.click(media)
+      expect(resting()).toBe(false)
+      expect(pause).not.toHaveBeenCalled()
+      expect(stage.contains(media)).toBe(true)
+    })
+
+    it("never rests outside full screen, while paused, while the speed menu is open, or while the keyboard is on one of its controls", async () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      playing(media)
+      wait(5000)
+      expect(resting()).toBe(false)
+
+      stamp(media, { paused: true })
+      emit(media, "pause")
+      enter()
+      wait(5000)
+      expect(resting()).toBe(false)
+
+      playing(media)
+      fireEvent.click(button(/Playback speed/))
+      await act(async () => {})
+      expect(screen.getByRole("menuitem", { name: /1\.5×/ })).toBeTruthy()
+      wait(5000)
+      expect(resting()).toBe(false)
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+      wait(5000)
+
+      fireEvent.keyDown(playerGroup(), { key: "Tab" })
+      act(() => button("Mute").focus())
+      wait(5000)
+      expect(resting()).toBe(false)
+      // A click leaves the focus on the button it pressed; that is no reason to stay.
+      fireEvent.pointerDown(button("Mute"), { pointerType: "mouse" })
+      fireEvent.click(button("Mute"))
+      wait(3100)
+      expect(resting()).toBe(true)
+    })
+
+    it("is back, with nothing resting, once full screen is left", () => {
+      const fs = stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      wait(3100)
+      expect(resting()).toBe(true)
+      fs.leaveByBrowser()
+      expect(resting()).toBe(false)
+      wait(5000)
+      expect(resting()).toBe(false)
+    })
+  })
+})

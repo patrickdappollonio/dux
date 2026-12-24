@@ -53,10 +53,11 @@ module.exports = {
     )
     await sleep(800)
     // The player rather than the text editor or a binary refusal: the picture,
-    // its scrubber and its Play button, and the length and size in the status bar.
+    // its scrubber, Play and Full screen, and the length and size in the status bar.
     await expectVisible(page, "video", "the video's picture")
     await expectVisible(page, '[role="slider"][aria-label="Seek"]', "the player's scrubber")
     await expectVisible(page, 'button[aria-label="Play"]', "the player's Play button")
+    await expectVisible(page, 'button[aria-label="Full screen"]', "the player's Full screen button")
     await expectVisibleText(page, "0:06", { what: "the video's length" })
     await expectVisibleText(page, "640 × 360", { what: "the video's picture size" })
     return { x: 0, y: 0, ...DESKTOP }

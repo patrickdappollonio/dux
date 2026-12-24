@@ -166,3 +166,26 @@ export function troubleAfterError(
   if (opened !== null && now.version !== null && now.version !== opened) return "changed"
   return brokeOff ? "unreachable" : "unplayable"
 }
+
+// Whether the page may show one of its own elements in full screen: an iPhone's
+// browsers lack the API, and a frame its parent did not allow has it switched off.
+export function pageCanFullscreen(): boolean {
+  if (typeof document === "undefined") return false
+  return document.fullscreenEnabled === true && typeof HTMLElement.prototype.requestFullscreen === "function"
+}
+
+// How long the pointer stays still, while a video plays in full screen, before
+// the bar fades out of the way.
+export const BAR_REST_MS = 3000
+
+// Whether the bar fades out; `idle` says the pointer, the keys and a finger have
+// been still for BAR_REST_MS.
+export function barRests(now: {
+  fullscreen: boolean
+  idle: boolean
+  status: PlayerStatus
+  menuOpen: boolean
+  keysInBar: boolean
+}): boolean {
+  return now.fullscreen && now.idle && now.status === "playing" && !now.menuOpen && !now.keysInBar
+}

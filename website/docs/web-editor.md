@@ -470,12 +470,24 @@ the editor. Under the picture sits the control bar:
 - The current time and the length.
 - **Mute**, and a volume slider beside it. An iPhone or an iPad does not let a page set the volume, so there you get **Mute** alone and use the device's own volume buttons.
 - **Playback speed**, a menu from half speed to double.
+- **Full screen**, for a video: the picture fills the screen, fitted without stretching, with
+  the same bar under it. The bar fades while the video plays and you leave the mouse alone,
+  and comes back as soon as you move it, touch the screen or press a key; it stays put while
+  the video is paused. Press **Exit full screen**, or leave the way your browser always lets
+  you, and the editor is just as you left it.
 
 ![The player on a song: the file's name where a picture would be, part-way through, with the length in the status bar.](/screens/editor-media-player-audio.png)
 
 While the player has the keyboard focus, the keyboard plays, pauses, skips and, where
 there is a volume slider, sets the volume the way a browser's own player does. Those keys stay with the player: they do not
-also scroll the page or reach the editor around it, and every other key does.
+also scroll the page or reach the editor around it, and every other key does. In full screen
+no key reaches dux behind the video.
+
+A song, and a video whose picture does not show, have no **Full screen**. Neither does an
+iPhone, whose browsers can show only their own video player full screen, nor a page that
+is not allowed to go full screen (dux opened inside a frame that forbids it); there the
+button is simply not there. Current browsers on a computer, an iPad or an Android phone
+offer it.
 
 A long video plays without waiting for the whole file, and you can jump anywhere in it at
 once; there is no size limit. Which formats actually play depends on your browser:

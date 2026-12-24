@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   Check,
   Download,
   FileAudio,
   Gauge,
+  Maximize,
+  Minimize,
   Pause,
   Play,
   RotateCcw,
@@ -30,11 +32,14 @@ import { isAuthInterruption } from "@/lib/apiFetch"
 import type { MediaFacts } from "@/lib/editorStatus"
 import type { MediaKind } from "@/lib/mediaKinds"
 import {
+  BAR_REST_MS,
   PLAYBACK_SPEEDS,
   VOLUME_STEP,
+  barRests,
   formatMediaTime,
   fractionAtPointer,
   loadedFraction,
+  pageCanFullscreen,
   pageCanSetVolume,
   playerKeyAction,
   seekTarget,
@@ -46,6 +51,7 @@ import {
   type PlayerStatus,
   type PlayerTrouble,
 } from "@/lib/mediaPlayer"
+import { PortalContainer } from "@/lib/portalContainer"
 import { chip, prose, renderProse, type Prose } from "@/lib/prose"
 import { send, type Outcome } from "@/lib/reply"
 import { cn } from "@/lib/utils"
@@ -113,7 +119,17 @@ function PlayerAttempt({
   onRetry,
 }: MediaPlayerProps & { onRetry: () => void }) {
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  // A player that goes while it is in full screen, closed or stopped by an
+  // error, takes the browser out of full screen with it.
+  const attachRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node
+    if (node === null) return
+    return () => {
+      rootRef.current = null
+      if (document.fullscreenElement === node) void document.exitFullscreen().catch(() => {})
+    }
+  }, [])
   const [status, setStatus] = useState<PlayerStatus>("loading")
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(Number.NaN)
@@ -125,6 +141,23 @@ function PlayerAttempt({
   // one whose picture this browser cannot decode.
   const [noPicture, setNoPicture] = useState(false)
   const [canSetVolume] = useState(pageCanSetVolume)
+  const [canFullscreen] = useState(pageCanFullscreen)
+  // The player's element while the browser shows it in full screen, else null.
+  const [fullscreenNode, setFullscreenNode] = useState<HTMLElement | null>(null)
+  const fullscreen = fullscreenNode !== null
+  const fullscreenButton = useRef<HTMLButtonElement>(null)
+  // Whether the pointer, the keys and a finger have been still for BAR_REST_MS
+  // in full screen.
+  const [idle, setIdle] = useState(false)
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [focusInBar, setFocusInBar] = useState(false)
+  // Whether the person's last input in the player was a key: a control the
+  // keyboard reached keeps the bar up, one a click focused does not.
+  const [lastInputKey, setLastInputKey] = useState(false)
+  // Whether the press now under way began while the bar was resting: it only
+  // brings the bar back, and does not also play or pause.
+  const revealOnly = useRef(false)
   // Why it stopped, once dux has been asked; null until then.
   const [trouble, setTrouble] = useState<PlayerTrouble | null>(null)
   // The version of the file this player opened, to tell a changed file apart.
@@ -132,6 +165,44 @@ function PlayerAttempt({
   const live = useRef(true)
   const name = baseName(path)
   const picture = kind === "video" && !noPicture
+  const resting = barRests({
+    fullscreen,
+    idle,
+    status,
+    menuOpen,
+    keysInBar: focusInBar && lastInputKey,
+  })
+
+  const stir = useCallback(() => {
+    setIdle(false)
+    clearTimeout(idleTimer.current)
+    const root = rootRef.current
+    if (root !== null && document.fullscreenElement === root) {
+      idleTimer.current = setTimeout(() => setIdle(true), BAR_REST_MS)
+    }
+  }, [])
+
+  // Every way in and out of full screen, the browser's own included, ends here:
+  // the keys go to the player on the way in, the focus back to the control on the way out.
+  useEffect(() => {
+    if (!canFullscreen) return
+    let shown = false
+    function onChange() {
+      const root = rootRef.current
+      const now = root !== null && document.fullscreenElement === root
+      if (now === shown) return
+      shown = now
+      setFullscreenNode(now ? root : null)
+      stir()
+      if (now) root.focus()
+      else fullscreenButton.current?.focus()
+    }
+    document.addEventListener("fullscreenchange", onChange)
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange)
+      clearTimeout(idleTimer.current)
+    }
+  }, [canFullscreen, stir])
 
   useEffect(() => {
     live.current = true
@@ -237,6 +308,24 @@ function PlayerAttempt({
     setMuted(media.muted)
   }
 
+  // In full screen the focus stays in the player, out of the app behind it.
+  useEffect(() => {
+    if (fullscreenNode === null) return
+    const root = fullscreenNode
+    function onFocusIn(event: FocusEvent) {
+      if (event.target instanceof Node && !root.contains(event.target)) root.focus()
+    }
+    document.addEventListener("focusin", onFocusIn)
+    return () => document.removeEventListener("focusin", onFocusIn)
+  }, [fullscreenNode])
+
+  function toggleFullscreen() {
+    const root = rootRef.current
+    if (root === null) return
+    if (document.fullscreenElement === root) void document.exitFullscreen().catch(() => {})
+    else void root.requestFullscreen().catch(() => {})
+  }
+
   function changeRate(next: number) {
     const media = mediaRef.current
     if (media === null) return
@@ -247,14 +336,27 @@ function PlayerAttempt({
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     const root = rootRef.current
     const target = event.target
-    // A menu opened from the bar is portalled elsewhere; its keys are its own.
+    // A menu opened from the bar keeps its keys, whether it is portalled into
+    // the player or elsewhere.
     if (root === null || !(target instanceof Element) || !root.contains(target)) return
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (target.closest("[role=menu]") !== null) return
+    setLastInputKey(true)
+    stir()
+    if (playerKey(event, target)) return
+    if (!fullscreen) return
+    // In full screen the app behind is out of sight, so no key reaches it.
+    event.stopPropagation()
+    if (event.key === "Escape") toggleFullscreen()
+  }
+
+  // Acts on a key the player answers to, and says whether it did.
+  function playerKey(event: React.KeyboardEvent<HTMLDivElement>, target: Element): boolean {
+    if (event.altKey || event.ctrlKey || event.metaKey) return false
     const action = playerKeyAction(event.key)
-    if (action === null) return
-    if (action.kind === "volume" && !canSetVolume) return
+    if (action === null) return false
+    if (action.kind === "volume" && !canSetVolume) return false
     // A focused button presses itself on the space bar.
-    if (action.kind === "toggle" && target.closest("button, a, [role=menuitem]") !== null) return
+    if (action.kind === "toggle" && target.closest("button, a, [role=menuitem]") !== null) return false
     // A key the player acts on is the player's alone: the editor and the app
     // around it never act on it too.
     event.preventDefault()
@@ -262,6 +364,7 @@ function PlayerAttempt({
     if (action.kind === "toggle") togglePlay()
     else if (action.kind === "seek") seekBy(action.by)
     else stepVolumeBy(action.by)
+    return true
   }
 
   const mediaEvents = {
@@ -316,152 +419,190 @@ function PlayerAttempt({
     status === "loading" ? "Loading…" : status === "buffering" ? "Buffering…" : null
 
   return (
-    <div
-      ref={rootRef}
-      role="group"
-      aria-label={`Player for ${name}`}
-      tabIndex={0}
-      onKeyDown={onKeyDown}
-      className="flex h-full min-h-0 flex-col bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-    >
+    <PortalContainer value={fullscreenNode}>
       <div
-        data-part="stage"
-        className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden px-4"
-        onClick={(event) => {
-          if (!picture || event.target !== mediaRef.current) return
-          rootRef.current?.focus()
-          togglePlay()
+        ref={attachRoot}
+        role="group"
+        aria-label={`Player for ${name}`}
+        tabIndex={0}
+        onKeyDown={onKeyDown}
+        onPointerMove={stir}
+        onPointerDownCapture={() => {
+          revealOnly.current = resting
+          setLastInputKey(false)
+          stir()
         }}
+        className={cn(
+          "flex h-full min-h-0 flex-col bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          resting && "cursor-none",
+        )}
       >
-        {kind === "video" ? (
-          <video
-            ref={mediaRef}
-            src={src}
-            preload="metadata"
-            playsInline
-            className={picture ? "absolute inset-0 h-full w-full object-contain" : "hidden"}
-            {...mediaEvents}
-          />
-        ) : (
-          <audio ref={mediaRef} src={src} preload="metadata" {...mediaEvents} />
-        )}
-        {!picture && (
-          <>
-            <FileAudio className="size-10 text-muted-foreground" aria-hidden="true" />
-            <span className="max-w-full truncate text-sm font-medium text-foreground">{name}</span>
-          </>
-        )}
-        {kind === "video" && noPicture && (
-          <>
-            <p className="max-w-md text-center text-sm text-muted-foreground">
-              {renderProse(
-                prose`This browser plays the sound of ${chip(name)} but shows no picture: the file may hold only sound, or its picture may be in a format this browser has no decoder for. You can download it and open it in another program.`,
+        <div
+          data-part="stage"
+          className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden px-4"
+          onClick={(event) => {
+            if (!picture || event.target !== mediaRef.current) return
+            if (revealOnly.current) return
+            rootRef.current?.focus()
+            togglePlay()
+          }}
+        >
+          {kind === "video" ? (
+            <video
+              ref={mediaRef}
+              src={src}
+              preload="metadata"
+              playsInline
+              className={picture ? "absolute inset-0 h-full w-full object-contain" : "hidden"}
+              {...mediaEvents}
+            />
+          ) : (
+            <audio ref={mediaRef} src={src} preload="metadata" {...mediaEvents} />
+          )}
+          {!picture && (
+            <>
+              <FileAudio className="size-10 text-muted-foreground" aria-hidden="true" />
+              <span className="max-w-full truncate text-sm font-medium text-foreground">{name}</span>
+            </>
+          )}
+          {kind === "video" && noPicture && (
+            <>
+              <p className="max-w-md text-center text-sm text-muted-foreground">
+                {renderProse(
+                  prose`This browser plays the sound of ${chip(name)} but shows no picture: the file may hold only sound, or its picture may be in a format this browser has no decoder for. You can download it and open it in another program.`,
+                )}
+              </p>
+              <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
+                Download
+              </ActionButton>
+            </>
+          )}
+          {waiting !== null && (
+            <span
+              className={cn(
+                picture && "relative rounded-md bg-background/90 px-3 py-2",
               )}
-            </p>
-            <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
-              Download
-            </ActionButton>
-          </>
-        )}
-        {waiting !== null && (
-          <span
-            className={cn(
-              picture && "relative rounded-md bg-background/90 px-3 py-2",
-            )}
-          >
-            <LoadingSentence size="sm" announce>
-              {waiting}
-            </LoadingSentence>
-          </span>
-        )}
-      </div>
-      <div data-part="bar" className="flex shrink-0 flex-col gap-1 border-t px-3 pt-1 pb-2">
-        {/* 24px tall with a mouse: its neighbours on that axis are the bar's top
-            border 4px above, past which the picture starts, and the buttons 4px
-            below. Under a finger it is 40px, and so are they. */}
-        <PlayerRange
-          label="Seek"
-          value={Number.isFinite(duration) && duration > 0 ? time / duration : 0}
-          loaded={loaded}
-          valueMax={Number.isFinite(duration) ? duration : 0}
-          valueNow={time}
-          valueText={`${formatMediaTime(time, duration)} of ${formatMediaTime(duration, duration)}`}
-          hoverLabel={(fraction) =>
-            Number.isFinite(duration) ? formatMediaTime(fraction * duration, duration) : null
-          }
-          onPick={(fraction) => {
-            if (Number.isFinite(duration)) seekTo(fraction * duration)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Home") seekTo(0)
-            else if (event.key === "End" && Number.isFinite(duration)) seekTo(duration)
-            else return
-            event.preventDefault()
-            event.stopPropagation()
-          }}
-          size="scrubber"
-        />
-        {/* The buttons and the volume slider are 28px tall with a mouse: their
-            neighbours on that axis are the scrubber above, which keeps 4px clear,
-            and the bar's edge below. On a phone and under a finger they are all
-            40px, the row with them, so none reaches into the scrubber. */}
-        <div className="flex h-7 items-center gap-2 max-md:h-10 pointer-coarse:h-10">
-          <SimpleTooltip content={playLabel(status)}>
-            <ActionButton
-              iconOnly
-              purpose="quiet"
-              size="sm"
-              icon={status === "ended" ? RotateCcw : status === "playing" || status === "buffering" ? Pause : Play}
-              onClick={togglePlay}
             >
-              {playLabel(status)}
-            </ActionButton>
-          </SimpleTooltip>
-          <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-            {formatMediaTime(time, duration)} / {formatMediaTime(duration, duration)}
-          </span>
-          <div className="ml-auto flex items-center gap-2">
-            <SimpleTooltip content={muted ? "Unmute" : "Mute"}>
+              <LoadingSentence size="sm" announce>
+                {waiting}
+              </LoadingSentence>
+            </span>
+          )}
+        </div>
+        {/* In full screen it fades out while the video plays and nothing moves;
+            it keeps its place, so the picture never jumps. */}
+        <div
+          data-part="bar"
+          data-resting={resting ? "" : undefined}
+          onFocus={() => setFocusInBar(true)}
+          onBlur={(event) => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+              setFocusInBar(false)
+            }
+          }}
+          className="flex shrink-0 flex-col gap-1 border-t px-3 pt-1 pb-2 transition-opacity data-resting:pointer-events-none data-resting:opacity-0"
+        >
+          {/* 24px tall with a mouse: its neighbours on that axis are the bar's top
+              border 4px above, past which the picture starts, and the buttons 4px
+              below. Under a finger it is 40px, and so are they. */}
+          <PlayerRange
+            label="Seek"
+            value={Number.isFinite(duration) && duration > 0 ? time / duration : 0}
+            loaded={loaded}
+            valueMax={Number.isFinite(duration) ? duration : 0}
+            valueNow={time}
+            valueText={`${formatMediaTime(time, duration)} of ${formatMediaTime(duration, duration)}`}
+            hoverLabel={(fraction) =>
+              Number.isFinite(duration) ? formatMediaTime(fraction * duration, duration) : null
+            }
+            onPick={(fraction) => {
+              if (Number.isFinite(duration)) seekTo(fraction * duration)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Home") seekTo(0)
+              else if (event.key === "End" && Number.isFinite(duration)) seekTo(duration)
+              else return
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            size="scrubber"
+          />
+          {/* The buttons and the volume slider are 28px tall with a mouse: their
+              neighbours on that axis are the scrubber above, which keeps 4px clear,
+              and the bar's edge below. On a phone and under a finger they are all
+              40px, the row with them, so none reaches into the scrubber. */}
+          <div className="flex h-7 items-center gap-2 max-md:h-10 pointer-coarse:h-10">
+            <SimpleTooltip content={playLabel(status)}>
               <ActionButton
                 iconOnly
                 purpose="quiet"
                 size="sm"
-                icon={muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2}
-                onClick={toggleMute}
+                icon={status === "ended" ? RotateCcw : status === "playing" || status === "buffering" ? Pause : Play}
+                onClick={togglePlay}
               >
-                {muted ? "Unmute" : "Mute"}
+                {playLabel(status)}
               </ActionButton>
             </SimpleTooltip>
-            {canSetVolume && (
-              <div data-part="volume" className="w-24">
-                <PlayerRange
-                  label="Volume"
-                  value={muted ? 0 : volume}
-                  valueMax={100}
-                  valueNow={Math.round((muted ? 0 : volume) * 100)}
-                  valueText={`${Math.round((muted ? 0 : volume) * 100)}%`}
-                  onPick={changeVolume}
-                  onKeyDown={(event) => {
-                    const by =
-                      event.key === "ArrowRight" || event.key === "ArrowUp"
-                        ? VOLUME_STEP
-                        : event.key === "ArrowLeft" || event.key === "ArrowDown"
-                          ? -VOLUME_STEP
-                          : null
-                    if (by === null) return
-                    event.preventDefault()
-                    event.stopPropagation()
-                    stepVolumeBy(by)
-                  }}
-                  size="volume"
-                />
-              </div>
-            )}
-            <SpeedMenu rate={rate} onPick={changeRate} />
+            <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+              {formatMediaTime(time, duration)} / {formatMediaTime(duration, duration)}
+            </span>
+            <div className="ml-auto flex items-center gap-2">
+              <SimpleTooltip content={muted ? "Unmute" : "Mute"}>
+                <ActionButton
+                  iconOnly
+                  purpose="quiet"
+                  size="sm"
+                  icon={muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2}
+                  onClick={toggleMute}
+                >
+                  {muted ? "Unmute" : "Mute"}
+                </ActionButton>
+              </SimpleTooltip>
+              {canSetVolume && (
+                <div data-part="volume" className="w-24">
+                  <PlayerRange
+                    label="Volume"
+                    value={muted ? 0 : volume}
+                    valueMax={100}
+                    valueNow={Math.round((muted ? 0 : volume) * 100)}
+                    valueText={`${Math.round((muted ? 0 : volume) * 100)}%`}
+                    onPick={changeVolume}
+                    onKeyDown={(event) => {
+                      const by =
+                        event.key === "ArrowRight" || event.key === "ArrowUp"
+                          ? VOLUME_STEP
+                          : event.key === "ArrowLeft" || event.key === "ArrowDown"
+                            ? -VOLUME_STEP
+                            : null
+                      if (by === null) return
+                      event.preventDefault()
+                      event.stopPropagation()
+                      stepVolumeBy(by)
+                    }}
+                    size="volume"
+                  />
+                </div>
+              )}
+              <SpeedMenu rate={rate} onPick={changeRate} onOpenChange={setMenuOpen} />
+              {canFullscreen && picture && (
+                <SimpleTooltip content={fullscreen ? "Exit full screen" : "Full screen"}>
+                  <ActionButton
+                    ref={fullscreenButton}
+                    iconOnly
+                    purpose="quiet"
+                    size="sm"
+                    icon={fullscreen ? Minimize : Maximize}
+                    onClick={toggleFullscreen}
+                  >
+                    {fullscreen ? "Exit full screen" : "Full screen"}
+                  </ActionButton>
+                </SimpleTooltip>
+              )}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </PortalContainer>
   )
 }
 
@@ -474,10 +615,18 @@ function speedWords(rate: number): string {
   return `${rate}×`
 }
 
-function SpeedMenu({ rate, onPick }: { rate: number; onPick: (rate: number) => void }) {
+function SpeedMenu({
+  rate,
+  onPick,
+  onOpenChange,
+}: {
+  rate: number
+  onPick: (rate: number) => void
+  onOpenChange: (open: boolean) => void
+}) {
   return (
     <span className="inline-flex">
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={(open) => onOpenChange(open)}>
         <SimpleTooltip content="Playback speed">
           <DropdownMenuTrigger
             render={

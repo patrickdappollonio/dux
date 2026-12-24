@@ -1,6 +1,7 @@
 // A video opened in the editor plays in dux's own player: it opens paused on its
 // first picture, plays and pauses from the bar, jumps where the scrubber is
-// clicked, names the time under the pointer, and its bar's controls share one height.
+// clicked, names the time under the pointer, its bar's controls share one height,
+// and Full screen shows the player itself across the screen and leaves again.
 
 const AGENT = "fix-login-redirect"
 const WORKTREE = "/data/dux/worktrees/demo-api/fix-login-redirect"
@@ -17,7 +18,7 @@ const video = () => {
 
 module.exports = {
   protects:
-    "A video opened in the editor plays in dux's own player: it opens paused on its picture with no browser controls, Play plays it and Pause holds it, a click on the scrubber jumps there, pointing at the scrubber shows the time there in a tooltip, and the bar's buttons and volume slider share one height.",
+    "A video opened in the editor plays in dux's own player: it opens paused on its picture with no browser controls, Play plays it and Pause holds it, a click on the scrubber jumps there, pointing at the scrubber shows the time there in a tooltip, and the bar's buttons and volume slider share one height, and Full screen puts the player itself in the browser's full-screen mode and Exit full screen leaves it with the focus back on Full screen.",
   async run(ctx, H) {
     const agent = await H.agentId(AGENT)
     ctx.after(() => H.lib.containerSh(`rm -f ${WORKTREE}/${FILE}`))
@@ -40,7 +41,7 @@ module.exports = {
     H.expect(opened.paused, `the video should open paused; it is playing at ${opened.time.toFixed(2)}s`)
     H.expect(!opened.controls, "the video should carry dux's bar and not the browser's own controls; it has the controls attribute")
 
-    // The bar's controls side by side: Play, Mute, the volume slider and the speed.
+    // The bar's controls side by side: Play, Mute, the volume slider, the speed and full screen.
     const heights = await dev.page.evaluate(() => {
       const box = (el) => (el === null ? null : Math.round(el.getBoundingClientRect().height))
       return {
@@ -48,12 +49,36 @@ module.exports = {
         mute: box(document.querySelector('button[aria-label="Mute"]')),
         volume: box(document.querySelector('[role="slider"][aria-label="Volume"]')),
         speed: box(document.querySelector('button[aria-label^="Playback speed"]')),
+        fullscreen: box(document.querySelector('button[aria-label="Full screen"]')),
       }
     })
     const distinct = new Set(Object.values(heights))
     H.expect(
       !Object.values(heights).includes(null) && distinct.size === 1,
-      `Play, Mute, the volume slider and Playback speed should share one height; they are ${JSON.stringify(heights)}`,
+      `Play, Mute, the volume slider, Playback speed and Full screen should all be there at one height; they are ${JSON.stringify(heights)}`,
+    )
+
+    await H.press(dev, { name: "^Full screen$", selector: "button" })
+    await H.waitFor(
+      dev.page,
+      () => {
+        const shown = document.fullscreenElement
+        return shown !== null && shown.getAttribute("role") === "group" && shown.contains(document.querySelector("video"))
+          ? true
+          : { seen: shown === null ? "nothing in full screen" : `${shown.tagName.toLowerCase()} ${shown.getAttribute("aria-label") || ""}` }
+      },
+      "Full screen to put the player, picture and bar, in the browser's full-screen mode",
+    )
+    await H.press(dev, { name: "^Exit full screen$", selector: "button" })
+    await H.waitFor(
+      dev.page,
+      () => {
+        const focused = document.activeElement?.getAttribute("aria-label") || document.activeElement?.tagName
+        return document.fullscreenElement === null && focused === "Full screen"
+          ? true
+          : { seen: `full screen ${document.fullscreenElement === null ? "left" : "still on"}, focus on ${focused}` }
+      },
+      "Exit full screen to leave it with the focus back on Full screen",
     )
 
     await H.press(dev, { name: "^Play$", selector: "button" })
