@@ -115,10 +115,6 @@ pub(crate) fn working_word_color(working: Color, muted: Color, step: usize) -> C
 /// drift between call sites.
 pub(crate) const DOT_GLYPH: &str = "●";
 
-/// The blinking glyph in the sidebar when an agent needs attention: the status
-/// dot, since the blink and the color are what read as "needs you".
-pub(crate) const ATTENTION_GLYPH: &str = DOT_GLYPH;
-
 /// The glyph on an agent or terminal row while the user types into its PTY: a
 /// slim left-half block that reads as a caret.
 pub(crate) const TYPING_GLYPH: &str = "▍";
@@ -162,6 +158,38 @@ pub(crate) struct Glyphs {
     /// The pin on the agent's first tab: the tab that starts and resumes the
     /// agent.
     pub pin: &'static str,
+    /// The blinking mark of an agent or a tab that needs the person, drawn in
+    /// the attention color.
+    pub attention: &'static str,
+    /// The blinking mark of an agent or a tab whose turn failed, drawn in the
+    /// error color.
+    pub failed: &'static str,
+    /// The status line's mark ahead of a message that informs.
+    pub status_info: &'static str,
+    /// The status line's mark ahead of a warning.
+    pub status_warning: &'static str,
+    /// The status line's mark ahead of an error.
+    pub status_error: &'static str,
+    /// A radio choice that is selected.
+    pub radio_selected: &'static str,
+    /// A radio choice that is not selected.
+    pub radio_unselected: &'static str,
+    /// The cell before a checkbox's mark.
+    pub checkbox_open: &'static str,
+    /// A checkbox's mark while ticked.
+    pub checkbox_checked: &'static str,
+    /// A checkbox's mark while not ticked.
+    pub checkbox_unchecked: &'static str,
+    /// The cell after a checkbox's mark.
+    pub checkbox_close: &'static str,
+    /// The server screen's marker of a line that informs.
+    pub log_info: &'static str,
+    /// The server screen's marker of a line about something that went right.
+    pub log_ok: &'static str,
+    /// The server screen's marker of a warning line.
+    pub log_warn: &'static str,
+    /// The server screen's marker of an error line.
+    pub log_error: &'static str,
 }
 
 /// Which glyph set the terminal UI draws its icons from (`[ui] nerd_font_icons`).
@@ -200,17 +228,39 @@ impl Glyphs {
         // U+26B2 NEUTER: a small ring with a stem, which reads as a pin and
         // stays one cell.
         pin: "\u{26B2}",
+        // The status dot: its blink and its color say which.
+        attention: DOT_GLYPH,
+        failed: DOT_GLYPH,
+        // One dot for every tone; the color tells them apart.
+        status_info: DOT_GLYPH,
+        status_warning: DOT_GLYPH,
+        status_error: DOT_GLYPH,
+        // U+25CB WHITE CIRCLE.
+        radio_selected: DOT_GLYPH,
+        radio_unselected: "\u{25CB}",
+        checkbox_open: "[",
+        checkbox_checked: "x",
+        checkbox_unchecked: " ",
+        checkbox_close: "]",
+        // U+279C HEAVY ROUND-TIPPED RIGHTWARDS ARROW, U+2713 CHECK MARK,
+        // U+26A0 WARNING SIGN, U+2717 BALLOT X: what `dux server` prints.
+        log_info: "\u{279C}",
+        log_ok: "\u{2713}",
+        log_warn: "\u{26A0}",
+        log_error: "\u{2717}",
     };
 
-    /// The opt-in Nerd Font set (Nerd Fonts v3), each codepoint named after its
-    /// entry in the official `glyphnames.json`; none is in the retired range.
+    /// The opt-in Nerd Font set, each codepoint named after its entry in the
+    /// official `glyphnames.json`; every one draws the same picture in Nerd
+    /// Fonts 2 and 3, and none is in the retired range.
     pub(crate) const NERD: Glyphs = Glyphs {
-        // nf-fa-folder
-        project: "\u{F07B}",
+        // nf-oct-repo
+        project: "\u{F401}",
         // nf-fa-star
         standalone: "\u{F005}",
-        // nf-md-subdirectory_arrow_right
-        owned_by: "\u{F060D}",
+        // The plain arrow: no Nerd icon outside Material Design, which fonts
+        // patched before Nerd Fonts 3 lack, draws this shape.
+        owned_by: "\u{21B3}",
         // nf-oct-git_pull_request
         pull_request: "\u{F407}",
         // nf-fa-triangle_exclamation (alias nf-fa-exclamation_triangle)
@@ -220,15 +270,39 @@ impl Glyphs {
         // nf-oct-chevron_right / nf-oct-chevron_down
         collapsed: "\u{F460}",
         expanded: "\u{F47C}",
-        // The same chevrons: the Nerd set has one disclosure picture.
-        monitor_collapsed: "\u{F460}",
-        monitor_expanded: "\u{F47C}",
+        // nf-oct-triangle_right / nf-oct-triangle_down: heavier than the
+        // chevrons, as the plain set's are, because they head a table row.
+        monitor_collapsed: "\u{F44A}",
+        monitor_expanded: "\u{F44B}",
         // nf-fa-server
         serving: "\u{F233}",
         // nf-oct-terminal
         terminals: "\u{F489}",
-        // nf-md-pin
-        pin: "\u{F0403}",
+        // nf-oct-pin
+        pin: "\u{F435}",
+        // nf-fa-bell
+        attention: "\u{F0F3}",
+        // nf-fa-times_circle
+        failed: "\u{F057}",
+        // nf-fa-info_circle, nf-fa-warning, nf-fa-times_circle
+        status_info: "\u{F05A}",
+        status_warning: "\u{F071}",
+        status_error: "\u{F057}",
+        // nf-fa-circle_dot / nf-fa-circle_o
+        radio_selected: "\u{F192}",
+        radio_unselected: "\u{F10C}",
+        // Blanks either side, so an icon a non-Mono font draws wider than its
+        // cell spills onto a blank.
+        checkbox_open: " ",
+        // nf-fa-square_check / nf-fa-square_o
+        checkbox_checked: "\u{F14A}",
+        checkbox_unchecked: "\u{F096}",
+        checkbox_close: " ",
+        // nf-fa-arrow_right, nf-fa-check, nf-fa-warning, nf-oct-x
+        log_info: "\u{F061}",
+        log_ok: "\u{F00C}",
+        log_warn: "\u{F071}",
+        log_error: "\u{F467}",
     };
 
     /// The set the live `[ui] nerd_font_icons` value selects.
@@ -243,7 +317,7 @@ impl Glyphs {
     /// Every glyph in the set, labelled, for tests that must cover them all;
     /// the destructuring makes a new field fail to compile until it is listed here.
     #[cfg(test)]
-    pub(crate) fn all(&self) -> [(&'static str, &'static str); 13] {
+    pub(crate) fn all(&self) -> [(&'static str, &'static str); 28] {
         let Self {
             project,
             standalone,
@@ -258,6 +332,21 @@ impl Glyphs {
             serving,
             terminals,
             pin,
+            attention,
+            failed,
+            status_info,
+            status_warning,
+            status_error,
+            radio_selected,
+            radio_unselected,
+            checkbox_open,
+            checkbox_checked,
+            checkbox_unchecked,
+            checkbox_close,
+            log_info,
+            log_ok,
+            log_warn,
+            log_error,
         } = *self;
         [
             ("project", project),
@@ -273,6 +362,21 @@ impl Glyphs {
             ("serving", serving),
             ("terminals", terminals),
             ("pin", pin),
+            ("attention", attention),
+            ("failed", failed),
+            ("status_info", status_info),
+            ("status_warning", status_warning),
+            ("status_error", status_error),
+            ("radio_selected", radio_selected),
+            ("radio_unselected", radio_unselected),
+            ("checkbox_open", checkbox_open),
+            ("checkbox_checked", checkbox_checked),
+            ("checkbox_unchecked", checkbox_unchecked),
+            ("checkbox_close", checkbox_close),
+            ("log_info", log_info),
+            ("log_ok", log_ok),
+            ("log_warn", log_warn),
+            ("log_error", log_error),
         ]
     }
 }
@@ -914,12 +1018,18 @@ impl Theme {
         blend_over(self.selection_bg, self.app_bg, 0.16)
     }
 
-    pub(crate) fn status_dot(&self, tone: crate::statusline::StatusTone) -> (&'static str, Color) {
+    /// The status line's mark for `tone` in `glyphs` and its color; busy is
+    /// always the dot, since the spinner beside it carries that tone.
+    pub(crate) fn status_dot(
+        &self,
+        tone: crate::statusline::StatusTone,
+        glyphs: &Glyphs,
+    ) -> (&'static str, Color) {
         match tone {
-            crate::statusline::StatusTone::Info => ("●", self.session_active),
-            crate::statusline::StatusTone::Busy => ("●", self.session_detached),
-            crate::statusline::StatusTone::Warning => ("●", self.warning_fg),
-            crate::statusline::StatusTone::Error => ("●", self.status_error_fg),
+            crate::statusline::StatusTone::Info => (glyphs.status_info, self.session_active),
+            crate::statusline::StatusTone::Busy => (DOT_GLYPH, self.session_detached),
+            crate::statusline::StatusTone::Warning => (glyphs.status_warning, self.warning_fg),
+            crate::statusline::StatusTone::Error => (glyphs.status_error, self.status_error_fg),
         }
     }
 
@@ -1095,12 +1205,17 @@ mod tests {
 
     /// The plain set is the default the docs describe, so its identity marks
     /// are pinned by codepoint: the reference mark for a project (the folder
-    /// emoji it replaced does not render in the stock macOS fonts) and the
-    /// eight-pointed star for a standalone row.
+    /// emoji it replaced does not render in the stock macOS fonts), the
+    /// eight-pointed star for a standalone row, and the arrow, pin and monitor
+    /// triangles the Nerd set's choices sit beside.
     #[test]
     fn the_plain_set_marks_a_project_with_the_reference_mark() {
         assert_eq!(Glyphs::PLAIN.project, "\u{203B}");
         assert_eq!(Glyphs::PLAIN.standalone, "\u{2737}");
+        assert_eq!(Glyphs::PLAIN.owned_by, "\u{21B3}");
+        assert_eq!(Glyphs::PLAIN.pin, "\u{26B2}");
+        assert_eq!(Glyphs::PLAIN.monitor_collapsed, "\u{25B6}");
+        assert_eq!(Glyphs::PLAIN.monitor_expanded, "\u{25BC}");
         assert_eq!(
             Glyphs::for_config(crate::theme::IconSet::Plain),
             &Glyphs::PLAIN
@@ -1110,11 +1225,45 @@ mod tests {
     /// The Nerd set is pinned against the official glyph names, must stay
     /// clear of U+F500-U+FD46 (the Material Design range Nerd Fonts v3
     /// retired, which draws nothing in a current font), and must differ from
-    /// the plain set glyph for glyph, or that icon does not belong in the set.
+    /// the plain set glyph for glyph, or that icon does not belong in the set;
+    /// the owned-by arrow is the one mark both sets share.
     #[test]
     fn the_nerd_set_uses_current_nerd_font_codepoints() {
-        assert_eq!(Glyphs::NERD.project, "\u{F07B}", "nf-fa-folder");
+        assert_eq!(Glyphs::NERD.project, "\u{F401}", "nf-oct-repo");
         assert_eq!(Glyphs::NERD.standalone, "\u{F005}", "nf-fa-star");
+        assert_eq!(Glyphs::NERD.pin, "\u{F435}", "nf-oct-pin");
+        assert_eq!(Glyphs::NERD.owned_by, Glyphs::PLAIN.owned_by);
+        assert_eq!(Glyphs::NERD.attention, "\u{F0F3}", "nf-fa-bell");
+        assert_eq!(Glyphs::NERD.failed, "\u{F057}", "nf-fa-times_circle");
+        assert_eq!(Glyphs::NERD.status_info, "\u{F05A}", "nf-fa-info_circle");
+        assert_eq!(Glyphs::NERD.status_warning, "\u{F071}", "nf-fa-warning");
+        assert_eq!(Glyphs::NERD.status_error, "\u{F057}", "nf-fa-times_circle");
+        assert_eq!(Glyphs::NERD.radio_selected, "\u{F192}", "nf-fa-circle_dot");
+        assert_eq!(Glyphs::NERD.radio_unselected, "\u{F10C}", "nf-fa-circle_o");
+        assert_eq!(
+            Glyphs::NERD.checkbox_checked,
+            "\u{F14A}",
+            "nf-fa-square_check"
+        );
+        assert_eq!(
+            Glyphs::NERD.checkbox_unchecked,
+            "\u{F096}",
+            "nf-fa-square_o"
+        );
+        assert_eq!(Glyphs::NERD.log_info, "\u{F061}", "nf-fa-arrow_right");
+        assert_eq!(Glyphs::NERD.log_ok, "\u{F00C}", "nf-fa-check");
+        assert_eq!(Glyphs::NERD.log_warn, "\u{F071}", "nf-fa-warning");
+        assert_eq!(Glyphs::NERD.log_error, "\u{F467}", "nf-oct-x");
+        assert_eq!(
+            Glyphs::NERD.monitor_collapsed,
+            "\u{F44A}",
+            "nf-oct-triangle_right"
+        );
+        assert_eq!(
+            Glyphs::NERD.monitor_expanded,
+            "\u{F44B}",
+            "nf-oct-triangle_down"
+        );
         assert_eq!(
             Glyphs::for_config(crate::theme::IconSet::Nerd),
             &Glyphs::NERD
@@ -1126,7 +1275,10 @@ mod tests {
                 !(0xF500..=0xFD46).contains(&cp),
                 "nerd {name} uses retired codepoint U+{cp:X}"
             );
-            assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");
+            // No Nerd icon outside Material Design, which Nerd Fonts 2 lacks, draws this arrow.
+            if name != "owned_by" {
+                assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");
+            }
         }
     }
 

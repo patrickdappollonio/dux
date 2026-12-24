@@ -1128,7 +1128,7 @@ mod tests {
         let cells = terminal.backend().buffer().content();
         OnScreen {
             dot: cells.iter().any(|cell| {
-                cell.symbol() == crate::theme::ATTENTION_GLYPH
+                cell.symbol() == crate::theme::Glyphs::PLAIN.attention
                     && cell.fg == app.theme.session_attention
             }),
             refused: cells

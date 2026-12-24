@@ -537,7 +537,7 @@ export const SETTINGS: SettingDescriptor[] = [
     key: "ui.nerd_font_icons",
     label: "Nerd Font icons",
     description:
-      "In the terminal app, draw icons (the project mark, the standalone star, the pull-request mark, warnings, the header chips) from a Nerd Font instead of plain Unicode. Off by default. It needs a Nerd Font set as your terminal's font, or the icons show as empty boxes. The web UI draws its own icons and is unaffected.",
+      "In the terminal app, draw icons (the project mark, the standalone star, the pull-request mark, warnings, the header chips) from a Nerd Font instead of plain Unicode. It also draws the first tab's pin, a bell on an agent that needs you and a cross on one that failed, an icon for each kind of status line message, and Nerd checkboxes and radio choices. Off by default. It needs a Nerd Font set as your terminal's font, or the icons show as empty boxes. The web UI draws its own icons and is unaffected.",
     surface: "tui",
     topic: "tui",
     control: { kind: "bool" },

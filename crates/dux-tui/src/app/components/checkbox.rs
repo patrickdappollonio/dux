@@ -9,7 +9,7 @@ use dux_core::prose::Prose;
 
 use super::name_chip::prose_lines;
 use super::wrap_lines::{char_display_width, display_width, wrap_styled_lines};
-use crate::theme::Theme;
+use crate::theme::{Glyphs, Theme};
 
 /// Whether a checkbox is ticked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,7 @@ pub(crate) struct Checkbox<'a> {
     label: CheckboxLabel<'a>,
     checked: bool,
     state: CheckboxState,
+    glyphs: &'static Glyphs,
 }
 
 impl<'a> Checkbox<'a> {
@@ -96,22 +97,35 @@ impl<'a> Checkbox<'a> {
         Self::INDENT
     }
 
-    pub(crate) fn new(label: &'a str) -> Self {
+    pub(crate) fn new(label: &'a str, glyphs: &'static Glyphs) -> Self {
         Self {
             label: CheckboxLabel::Plain(label),
             checked: false,
             state: CheckboxState::Normal,
+            glyphs,
         }
     }
 
     /// A checkbox whose label names something: every name in `prose` renders
     /// as the name chip, the words around it in the label style.
-    pub(crate) fn with_prose(prose: &'a Prose, theme: &'a Theme) -> Self {
+    pub(crate) fn with_prose(prose: &'a Prose, theme: &'a Theme, glyphs: &'static Glyphs) -> Self {
         Self {
             label: CheckboxLabel::Prose(prose, theme),
             checked: false,
             state: CheckboxState::Normal,
+            glyphs,
         }
+    }
+
+    /// The box, three cells wide in either glyph set.
+    fn marker(&self) -> String {
+        let glyphs = self.glyphs;
+        let mark = if self.checked {
+            glyphs.checkbox_checked
+        } else {
+            glyphs.checkbox_unchecked
+        };
+        format!("{}{mark}{}", glyphs.checkbox_open, glyphs.checkbox_close)
     }
 
     pub(crate) fn checked(mut self, mark: CheckMark) -> Self {
@@ -163,14 +177,14 @@ impl<'a> Checkbox<'a> {
                 }
             }
         };
-        let marker = if self.checked { "[x]" } else { "[ ]" };
+        let marker = self.marker();
         let mut lines = Vec::with_capacity(rows.len().max(1));
 
         for (index, row) in rows.into_iter().enumerate() {
             let mut spans = if index == 0 {
                 vec![
                     Span::raw(Self::PREFIX),
-                    Span::styled(marker.to_string(), marker_style),
+                    Span::styled(marker.clone(), marker_style),
                     Span::raw(Self::GAP),
                 ]
             } else {
@@ -190,10 +204,7 @@ impl<'a> Checkbox<'a> {
     pub(crate) fn inline_prefix(&self, marker_style: Style) -> Vec<Span<'static>> {
         vec![
             Span::raw(Self::PREFIX),
-            Span::styled(
-                if self.checked { "[x]" } else { "[ ]" }.to_string(),
-                self.marker_style(marker_style),
-            ),
+            Span::styled(self.marker(), self.marker_style(marker_style)),
             Span::raw(Self::GAP),
         ]
     }
@@ -325,7 +336,7 @@ mod tests {
     #[test]
     fn a_wide_label_wraps_by_display_width() {
         for label in ["漢字漢字", "ab 漢字漢字"] {
-            let checkbox = Checkbox::new(label);
+            let checkbox = Checkbox::new(label, &Glyphs::PLAIN);
             let layout = checkbox.layout(9, Style::default(), Style::default());
             for line in &layout.lines {
                 let width: usize = line
@@ -340,7 +351,7 @@ mod tests {
 
     #[test]
     fn checkbox_wraps_label_with_continuation_indent() {
-        let checkbox = Checkbox::new("Also delete the worktree and branch")
+        let checkbox = Checkbox::new("Also delete the worktree and branch", &Glyphs::PLAIN)
             .checked(CheckMark::Unchecked)
             .state(CheckboxState::Normal);
 
@@ -358,7 +369,7 @@ mod tests {
     fn checkbox_focus_boldens_label_and_marker() {
         let marker = Style::default();
         let label = Style::default();
-        let focused = Checkbox::new("Label").state(CheckboxState::Focused);
+        let focused = Checkbox::new("Label", &Glyphs::PLAIN).state(CheckboxState::Focused);
 
         assert!(
             focused
@@ -374,20 +385,31 @@ mod tests {
         );
     }
 
+    /// The box is the glyph set's: the bracketed ASCII box in the plain set, the
+    /// Nerd box between two blanks in the Nerd one, three cells in both, in the
+    /// inline prefix and the laid-out row alike.
     #[test]
-    fn checkbox_inline_prefix_uses_shared_ascii_marker() {
-        let unchecked = Checkbox::new("")
-            .checked(CheckMark::Unchecked)
-            .state(CheckboxState::Normal);
-        let checked = Checkbox::new("")
-            .checked(CheckMark::Checked)
-            .state(CheckboxState::Normal);
-
-        let unchecked_spans = unchecked.inline_prefix(Style::default());
-        let checked_spans = checked.inline_prefix(Style::default());
-
-        assert_eq!(unchecked_spans[1].content.as_ref(), "[ ]");
-        assert_eq!(checked_spans[1].content.as_ref(), "[x]");
+    fn checkbox_marker_is_the_glyph_sets_box_three_cells_wide() {
+        for (glyphs, unchecked_box, checked_box) in [
+            (&Glyphs::PLAIN, "[ ]", "[x]"),
+            (&Glyphs::NERD, " \u{F096} ", " \u{F14A} "),
+        ] {
+            for (mark, expected) in [
+                (CheckMark::Unchecked, unchecked_box),
+                (CheckMark::Checked, checked_box),
+            ] {
+                let checkbox = Checkbox::new("Label", glyphs).checked(mark);
+                let inline = checkbox.inline_prefix(Style::default());
+                assert_eq!(inline[1].content.as_ref(), expected);
+                let layout = checkbox.layout(20, Style::default(), Style::default());
+                assert_eq!(layout.lines[0].spans[1].content.as_ref(), expected);
+                assert_eq!(
+                    super::super::wrap_lines::display_width(expected),
+                    3,
+                    "{expected:?}"
+                );
+            }
+        }
     }
 
     /// A label that names something keeps the name as a chip on the row it
@@ -400,7 +422,7 @@ mod tests {
             .text("Also delete the branch ")
             .name("feat/login");
         let label_style = Style::default().fg(Color::Yellow);
-        let layout = Checkbox::with_prose(&prose, &theme)
+        let layout = Checkbox::with_prose(&prose, &theme, &Glyphs::PLAIN)
             .checked(CheckMark::Checked)
             .layout(24, Style::default(), label_style);
 
@@ -430,7 +452,7 @@ mod tests {
 
     #[test]
     fn checkbox_render_preserves_configured_background() {
-        let layout = Checkbox::new("Label")
+        let layout = Checkbox::new("Label", &Glyphs::PLAIN)
             .layout(
                 12,
                 Style::default().fg(Color::Yellow),
