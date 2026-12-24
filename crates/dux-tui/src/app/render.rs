@@ -35248,7 +35248,10 @@ mod tests {
             .map(|(x, y)| buf[(x, y)].symbol())
             .collect();
         for label in [" Tip ", " 41 lines below ", " feat/login "] {
-            assert!(drawn.contains(label), "{label:?} is not drawn between blanks");
+            assert!(
+                drawn.contains(label),
+                "{label:?} is not drawn between blanks"
+            );
         }
     }
 
