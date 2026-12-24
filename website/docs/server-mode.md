@@ -621,9 +621,9 @@ The details:
   whatever is left, tabs and terminals you closed that are still closing included. `0`
   force-kills at once; anything above 600 is treated as 600. Closing one tab or terminal
   while dux runs waits the top-level `shutdown_timeout_seconds` instead (see
-  [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)). A
-  second `Ctrl-c` in `dux server`, or a second press of the quit key in the flip, during the
-  wait stops it, kills what is still running and exits.
+  [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)).
+  A second `Ctrl-c` in `dux server`, or a second press of the quit key in the flip, during
+  the wait stops it, kills what is still running and exits.
 - **The connection caps** refuse a new connection with a `503` when you go over, until a slot frees. A cap of
   `0` blocks that whole class of socket until restart. The tab pool has its own cap so
   many-tab agents cannot starve others. Leave the caps alone unless you are running an

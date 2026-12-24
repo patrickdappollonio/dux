@@ -668,8 +668,9 @@ has stopped:
 
 Each is asked to exit, given the same shutdown grace as a quit (`shutdown_timeout_seconds`),
 and killed if it is still there. A tab or terminal you had already closed that is still
-closing is force-stopped at once, and so it is when you delete the agent without its worktree. The agent leaves the list at once; the removal finishes in
-the background and reports when it is done.
+closing is force-stopped at once, and so it is when you delete the agent without its
+worktree. The agent leaves the list at once; the removal finishes in the background and
+reports when it is done.
 
 It also waits for dux's own work in that worktree: a pull, a push, a commit, a branch rename,
 a recreate of the working copy or a save from the editor still running there is allowed to

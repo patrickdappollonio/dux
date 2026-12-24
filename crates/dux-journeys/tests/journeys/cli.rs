@@ -87,6 +87,25 @@ async fn terminal_state(dux: &Dux, id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// How many runs of [`STUBBORN`] have set their trap so far.
+async fn trapped(dux: &Dux) -> usize {
+    let run = dux
+        .exec(&format!("cat {TRAPPED} 2>/dev/null | wc -l"))
+        .await;
+    run.stdout.trim().parse().unwrap_or(0)
+}
+
+/// Wait until more than `before` runs of [`STUBBORN`] have set their trap, so
+/// a close cannot reach the newest before it ignores the signals.
+async fn a_stubborn_run_trapped(dux: &Dux, before: usize) {
+    eventually(
+        "the stubborn program to ignore the signals",
+        Duration::from_secs(30),
+        || async { (trapped(dux).await > before).then_some(()) },
+    )
+    .await;
+}
+
 /// Situation: a fresh `dux server` reachable from the network, no password,
 /// the demo repository on disk, and nothing added yet.
 ///
@@ -581,6 +600,9 @@ async fn cli_config_set_reports_how_the_running_dux_took_it() {
 /// only a force-stop ends it.
 const STUBBORN: &str = "/tmp/stubborn";
 
+/// The file each run of [`STUBBORN`] adds a line to once it ignores the signals.
+const TRAPPED: &str = "/tmp/stubborn-trapped";
+
 /// How long dux waits for a closed program before it force-stops it: long
 /// enough that only the second close can end the program within a journey.
 const CLOSE_WAIT_SECONDS: u64 = 120;
@@ -595,8 +617,9 @@ const CLOSE_WAIT_SECONDS: u64 = 120;
 /// program that does not exit must not vanish from the list while it still
 /// runs.
 ///
-/// Action: open a standalone terminal; close it with `--no-wait`; list the
-/// terminals; close it again. Add a tab on `stubborn` to the agent and start it;
+/// Action: open a standalone terminal and wait until its program says it
+/// ignores the signals; close it with `--no-wait`; list the terminals; close it
+/// again. Add a tab on `stubborn` to the agent, start it and wait the same way;
 /// close it with `--no-wait`; list the agent's tabs and show the agent; close it
 /// again.
 ///
@@ -614,6 +637,7 @@ async fn cli_a_close_the_program_ignores_stays_closing_until_closed_again() {
              cat > {STUBBORN} <<'EOF'\n\
              #!/bin/sh\n\
              trap '' HUP TERM INT\n\
+             echo \"$$\" >> {TRAPPED}\n\
              while :; do sleep 1; done\n\
              EOF\n\
              chmod +x {STUBBORN}\n\
@@ -640,7 +664,9 @@ async fn cli_a_close_the_program_ignores_stays_closing_until_closed_again() {
 /// A standalone terminal closed without waiting is listed as closing; closing
 /// it again force-stops it and empties the list.
 async fn a_closed_terminal_stays_closing_until_closed_again(dux: &Dux) {
+    let before = trapped(dux).await;
     let terminal = last_line(&cli_ok(dux, "terminals add --yes").await);
+    a_stubborn_run_trapped(dux, before).await;
     cli_ok(dux, &format!("terminals rm {terminal} --yes --no-wait")).await;
     assert_eq!(
         terminal_state(dux, &terminal).await.as_deref(),
@@ -678,8 +704,10 @@ async fn a_closed_tab_stays_closing_until_closed_again(dux: &Dux, agent: &str) {
         .next()
         .expect("an agent has a first tab")
         .to_string();
+    let before = trapped(dux).await;
     let tab = last_line(&cli_ok(dux, "agents tabs add closing-a --provider stubborn --yes").await);
     cli_ok(dux, &format!("agents tabs start closing-a {tab} --yes")).await;
+    a_stubborn_run_trapped(dux, before).await;
     eventually(
         "the stubborn tab to run",
         Duration::from_secs(30),

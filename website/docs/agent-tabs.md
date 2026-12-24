@@ -308,7 +308,8 @@ terminals and project and standalone terminals, on both surfaces.
   and how to force-stop it. It takes no typing and cannot be started or reopened, and the
   tabs beside it keep their numbers while it closes.
 - **Closing it again force-stops it** at once, without waiting out the rest. dux asks first,
-  with Cancel focused, and says that whatever still runs in it is gone.
+  with Cancel focused. A terminal's confirmation warns that whatever still runs in it is
+  gone; for a tab, the message after the force-stop says so.
   - **In the browser:** **Force stop…** on its card, in its pill's `⋯` (the only entry
     there) or in the `⋯` of a terminal in the list whose every tab is closing; a middle
     click on its pill asks the same.
@@ -319,7 +320,8 @@ terminals and project and standalone terminals, on both surfaces.
 - **A terminal with several tabs** reads Closing in the list only once every one of its
   tabs is closing; until then only the closing tab's pill does. Closing the whole terminal
   closes its running tabs as usual and force-stops the ones already closing, and the
-  confirmation says how many. A terminal whose every tab is closing takes no new tab.
+  confirmation says how many. A terminal whose every tab is closing takes no new tab, and
+  in the browser its control for a new tab is disabled.
 - **An agent** whose last running tab is closing reads Detached, as it would had you stopped
   that tab.
 - **When what it belongs to goes too:**
