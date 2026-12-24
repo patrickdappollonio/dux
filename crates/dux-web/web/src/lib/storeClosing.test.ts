@@ -341,6 +341,35 @@ describe("a dock terminal on screen that closes from elsewhere", () => {
   })
 })
 
+describe("a terminal on screen that this page closes", () => {
+  it("moves to the row's other tab at once, even before dux answers", async () => {
+    first = workspace(1, [], [], [terminal("t1", 0, 2), terminal("t2", 1, 2)])
+    const mod = await loadStore()
+    mod.selectTerminal("t1", { kind: "standalone" })
+    let answer!: (r: Response) => void
+    closeAnswer = new Promise((resolve) => (answer = resolve))
+    const closed = mod.deleteTerminal("t1")
+    push(mod, workspace(2, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t2" })
+    answer(json({}, 202))
+    await closed
+  })
+
+  it("moves to its dock neighbour at once, even before dux answers", async () => {
+    const dock = { kind: "session", sessionId: "s1" } as const
+    first = workspace(1, [], [], [dockTerminal("d1", 0), dockTerminal("d2", 1)])
+    const mod = await loadStore()
+    mod.selectTerminal("d1", dock)
+    let answer!: (r: Response) => void
+    closeAnswer = new Promise((resolve) => (answer = resolve))
+    const closed = mod.deleteTerminal("d1")
+    push(mod, workspace(2, [], [], [dockTerminal("d2", 1)], [closingDockTerminal("d1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "d2", owner: dock })
+    answer(json({}, 202))
+    await closed
+  })
+})
+
 describe("a phone's dock whose every terminal is closing", () => {
   it("is reached from the agent by the part switch, on a closing terminal's card", async () => {
     first = workspace(1, [], [], [], [closingDockTerminal("d1", 0)])
@@ -352,6 +381,31 @@ describe("a phone's dock whose every terminal is closing", () => {
       terminalId: "d1",
       owner: { kind: "session", sessionId: "s1" },
     })
+  })
+})
+
+describe("a phone's dock with an open terminal and a closing one", () => {
+  it("is reached from the agent by the part switch on the open one, though the closing one was shown last", async () => {
+    first = workspace(1, [], [], [dockTerminal("t1", 0)], [closingDockTerminal("d1", 1)])
+    const mod = await loadStore()
+    const dock = { kind: "session", sessionId: "s1" } as const
+    mod.selectTerminal("d1", dock)
+    mod.selectTab("s1", "s1")
+    mod.switchPhonePart("s1")
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "t1", owner: dock })
+  })
+})
+
+describe("a layout change while a closing dock terminal's card is on screen", () => {
+  it("sends typing where the drawn stack sends it: to the agent's tab, since the card takes none", async () => {
+    first = workspace(1, [], [], [dockTerminal("t1", 0)], [closingDockTerminal("d1", 1)])
+    const mod = await loadStore()
+    const dock = { kind: "session", sessionId: "s1" } as const
+    mod.selectTerminal("d1", dock)
+    mod.setStackLayout("s1", "terminal")
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "d1", owner: dock })
+    mod.setStackLayout("s1", "split")
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "s1" })
   })
 })
 

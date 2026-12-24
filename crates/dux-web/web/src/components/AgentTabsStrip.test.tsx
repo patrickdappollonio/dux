@@ -968,6 +968,23 @@ describe("AgentTabsStrip provider marks", () => {
   })
 })
 
+// A Tab press, as the browser takes it: unless a handler takes the key, focus
+// moves to the next element in document order that Tab stops at. jsdom moves no
+// focus on a key, so this does what the browser would.
+function pressTab(): void {
+  const from = document.activeElement ?? document.body
+  if (!fireEvent.keyDown(from, { key: "Tab" })) return
+  const stops = [
+    ...document.querySelectorAll<HTMLElement>(
+      "a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]",
+    ),
+  ].filter((el) => el.tabIndex >= 0 && el.closest("[inert]") === null)
+  const next = stops.find(
+    (el) => from === document.body || (from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+  )
+  next?.focus()
+}
+
 describe("AgentTabsStrip with a tab closing", () => {
   // `s1` and `c3` are open; `b2`, made between them, was closed from between them.
   function withClosing(): SessionView {
@@ -1014,20 +1031,19 @@ describe("AgentTabsStrip with a tab closing", () => {
     expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true")
   })
 
-  it("reaches Force stop… by keyboard: the pill takes focus, its ⋯ is a button, ArrowDown opens the menu", async () => {
+  it("reaches Force stop… by keyboard: Tab into the strip, ArrowRight to the pill, Tab to its ⋯, ArrowDown, Enter", async () => {
     render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
-    const pill = screen.getAllByRole("tab")[1]
-    pill.focus()
-    expect(document.activeElement).toBe(pill)
-    const trigger = within(pill).getByLabelText("Tab actions")
-    expect(trigger.tagName).toBe("BUTTON")
-    expect(trigger.getAttribute("tabindex")).not.toBe("-1")
-    trigger.focus()
-    expect(document.activeElement).toBe(trigger)
-    fireEvent.keyDown(trigger, { key: "ArrowDown" })
+    const pills = screen.getAllByRole("tab")
+    pressTab()
+    expect(document.activeElement).toBe(pills[0])
+    fireEvent.keyDown(pills[0], { key: "ArrowRight" })
+    expect(document.activeElement).toBe(pills[1])
+    pressTab()
+    expect(document.activeElement).toBe(within(pills[1]).getByLabelText("Tab actions"))
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" })
     const item = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Force stop…" })
     await waitFor(() => expect(document.activeElement).toBe(item))
-    fireEvent.click(item)
+    fireEvent.keyDown(item, { key: "Enter" })
     expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "tab", sessionId: "s1", tabId: "b2" })
   })
 

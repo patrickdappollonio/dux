@@ -4727,8 +4727,13 @@ export function switchPhonePart(sessionId: string): void {
     return
   }
   // A dock whose every terminal is closing opens on a closing one's card.
-  const closing = dockClosingTerminals(closingTerminalsOf(state.spine), sessionId).map((t) => t.id)
-  const terminal = lastShownTerminal(sessionId, [...dockTerminalIds(sessionId), ...closing])
+  const open = dockTerminalIds(sessionId)
+  const terminal = lastShownTerminal(
+    sessionId,
+    open.length > 0
+      ? open
+      : dockClosingTerminals(closingTerminalsOf(state.spine), sessionId).map((t) => t.id),
+  )
   if (terminal === null) return
   selectTerminal(terminal, { kind: "session", sessionId })
 }
@@ -4925,6 +4930,7 @@ function typingAfterLayout(
     target,
     session,
     terminals: state.spine?.terminals ?? [],
+    closingTerminals: state.spine?.closing_terminals,
     stackLayouts,
     stackTerminals: state.stackTerminals,
     stackTabs: state.stackTabs,

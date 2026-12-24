@@ -1,5 +1,6 @@
 // A terminal tab whose shell ignores the signals a close sends stays in its
-// row's strip as Closing; picking it shows its card in the row's pane, its menu
+// row's strip as Closing; picking it shows its card in the row's pane, the pane
+// header's menu leads with Force stop… and offers no editor, its pill's menu
 // holds Force stop… alone, which asks first with Cancel focused, and confirming
 // stops it so its pill leaves and the view lands on the row's other tab. The
 // row gets its second tab through the API, and the undo is registered before
@@ -10,7 +11,7 @@ const STUBBORN = "trap '' HUP TERM INT"
 
 module.exports = {
   protects:
-    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, its menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
+    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, the pane header's menu offers Force stop… first and no editor, its pill's menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
   async run(ctx, H) {
     const { rowId, hash, first } = await standaloneRow(H)
     await closeAddedTabsAfter(ctx, H, rowId)
@@ -56,12 +57,28 @@ module.exports = {
       "the closing tab's card in the row's pane, its pill selected and no terminal screen",
     )
 
-    await H.press(dev, { name: "^Terminal actions$", selector: "button", within: "[data-closing-pill]" })
-    const items = await dev.page.evaluate(() =>
-      [...document.querySelectorAll('[role="menuitem"]')]
-        .filter((el) => el.getBoundingClientRect().width > 0)
-        .map((el) => (el.textContent || "").trim()),
+    // The pane header's menu offers what can be done to the closing tab: Force
+    // stop… first, and no editor, which a closing terminal cannot root.
+    const visibleItems = () =>
+      dev.page.evaluate(() =>
+        [...document.querySelectorAll('[role="menuitem"]')]
+          .filter((el) => el.getBoundingClientRect().width > 0)
+          .map((el) => (el.textContent || "").trim()),
+      )
+    await H.press(dev, {
+      name: "^Terminal actions$",
+      selector: "button",
+      within: "header:has([data-testid=changes-pane-spacer])",
+    })
+    const paneItems = await visibleItems()
+    H.expect(
+      paneItems[0] === "Force stop…" && !paneItems.some((i) => /editor/i.test(i)),
+      `the pane header's menu should offer Force stop… first and no editor; it holds ${paneItems.map((i) => `"${i}"`).join(", ")}`,
     )
+    await dev.page.keyboard.press("Escape")
+
+    await H.press(dev, { name: "^Terminal actions$", selector: "button", within: "[data-closing-pill]" })
+    const items = await visibleItems()
     H.expect(
       items.length === 1 && items[0] === "Force stop…",
       `the closing tab's menu should hold Force stop… alone; it holds ${items.map((i) => `"${i}"`).join(", ")}`,
