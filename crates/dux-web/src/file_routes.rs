@@ -4045,9 +4045,9 @@ mod tests {
                 .unwrap();
             assert_eq!(validators(&part), (Some(etag.clone()), modified.clone()));
 
-            // Rewritten in place at the same length and stamped with the same
-            // modification time, as a write inside one timestamp tick would leave it,
-            // or a tool that keeps the time: the change time still moves.
+            // Rewritten in place at the same length, then its modification time set
+            // back to what it was, as a tool that keeps the time does: the change time
+            // still moves.
             let when = std::fs::metadata(&file).unwrap().modified().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(30));
             std::fs::write(&file, vec![5u8; 1000]).unwrap();
