@@ -532,7 +532,10 @@ impl App {
     /// Apply one reaper pass: dispatch worktree removals waiting on a dead
     /// process, and deliver completed detach and close outcomes to the status line.
     pub(crate) fn apply_reaped_terminations(&mut self) {
+        let closing = self.closing_ids();
         let reaped = self.engine.reap_terminating_ptys();
+        // The list and the strips drew what was closing; what left goes from them.
+        self.after_closing_left(&closing);
         for removal in reaped.removals {
             self.mark_frame_dirty();
             let _busy = self.engine.dispatch_deferred_worktree_removal(removal);

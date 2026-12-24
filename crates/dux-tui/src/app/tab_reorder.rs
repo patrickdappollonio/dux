@@ -130,7 +130,7 @@ impl App {
             return;
         };
         let session_id = session_id.as_str();
-        let now = self.session_tab_ids(session_id);
+        let now = self.strip_tab_ids(session_id);
         let now = now.as_slice();
         if let Some(drawn) = self.last_tab_strip.clone()
             && drawn.session_id == session_id

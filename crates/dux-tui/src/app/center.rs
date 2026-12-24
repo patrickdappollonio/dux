@@ -9,7 +9,7 @@ use super::row_card::changes_agent_row;
 use super::selection::snapshot_cell_columns;
 use super::terminal_links::{LinkPressDecision, sgr_button_code};
 use super::{
-    App, CenterMode, FocusPane, FullscreenOverlay, InputTarget, KeyClaim, LaunchView,
+    App, CenterMode, CenterPart, FocusPane, FullscreenOverlay, InputTarget, KeyClaim, LaunchView,
     MouseReporting, OnDormant, PendingLinkClick,
 };
 use crate::keybindings::{Action, BindingScope};
@@ -122,6 +122,19 @@ impl App {
         // A terminal row's tabs are a dock strip of their own.
         if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
             return Ok(self.handle_dock_tab_action(action));
+        }
+        // A closing tab takes only the moves between tabs and its close again.
+        if self.part_closing_id(CenterPart::Main).is_some()
+            && matches!(
+                action,
+                Action::StopTab
+                    | Action::StartNewConversation
+                    | Action::MakeTabFirst
+                    | Action::MoveTabLeft
+                    | Action::MoveTabRight
+            )
+        {
+            return Ok(true);
         }
         match action {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),
@@ -402,6 +415,10 @@ impl App {
         self.engine.spawn_foreground_pr_check(&session_id);
         // Resolve the focused tab so activation acts on the visible tab.
         let tab_id = self.focused_tab_id(&session_id);
+        // A closing tab is never started again: its card is all it shows.
+        if self.is_closing(&tab_id) {
+            return Ok(());
+        }
         if self.engine.providers.contains_key(TabIdRef::new(&tab_id)) {
             self.reset_pty_scrollback();
             self.input_target = InputTarget::Agent;
@@ -2114,6 +2131,7 @@ mod tests {
         app.center_mode = CenterMode::Agent;
 
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: "tab-1".to_string(),

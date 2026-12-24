@@ -7,7 +7,7 @@ pub const ONLY_TAB_CLOSE_REFUSAL: &str = "This is the agent's only tab, so closi
 
 /// The way prose names a tab: the strip's label with its first character
 /// upper-cased, its disambiguating suffix included. Mirrors the web's `tabProseLabel`.
-pub(crate) fn prose_tab_label(strip_label: &str) -> String {
+pub fn prose_tab_label(strip_label: &str) -> String {
     let mut chars = strip_label.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),

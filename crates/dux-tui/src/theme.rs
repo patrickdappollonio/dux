@@ -123,6 +123,10 @@ pub(crate) const ATTENTION_GLYPH: &str = DOT_GLYPH;
 /// slim left-half block that reads as a caret.
 pub(crate) const TYPING_GLYPH: &str = "▍";
 
+/// The glyph on a terminal row or a tab pill a person closed whose program has
+/// not exited yet: a dotted circle, the fading step after the detached `◎`.
+pub(crate) const CLOSING_GLYPH: &str = "◌";
+
 /// The terminal UI's icon set: every icon with a Nerd Font counterpart, in one
 /// place; `PLAIN` is the default and `NERD` the opt-in add-on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

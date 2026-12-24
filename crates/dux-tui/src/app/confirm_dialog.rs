@@ -26,7 +26,7 @@ use super::{
 use crate::keybindings::{Action, BindingScope};
 use crate::model::ChangedFile;
 use crate::theme::FocusState;
-use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
+use dux_core::ids::{SessionIdRef, TabId};
 use dux_core::worker::{BranchWarningKind, CreateAgentRequest, NonDefaultBranchAction};
 
 /// The width every Confirm dialog asks for, border included. Narrower only on
@@ -950,19 +950,23 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_delete_terminal(&mut self, answer: ConfirmAnswer) -> bool {
-        let (terminal_id, whole_row) = match &self.prompt {
+        let (terminal_id, whole_row, on_closing) = match &self.prompt {
             PromptState::ConfirmDeleteTerminal {
                 terminal_id,
                 whole_row,
+                on_closing,
                 ..
-            } => (terminal_id.clone(), whole_row.clone()),
+            } => (terminal_id.clone(), whole_row.clone(), *on_closing),
             _ => return false,
         };
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Confirm
-            && let Some(refused) = self.guarded_by(&asked, |app| match &whole_row {
-                Some(row) => app.do_delete_terminal_row(&row.row_id),
-                None => app.do_delete_terminal(&terminal_id),
+            && let Some(refused) = self.guarded_by(&asked, |app| match (&whole_row, on_closing) {
+                (Some(row), _) => app.do_delete_terminal_row(&row.row_id),
+                (None, dux_core::engine::OnClosing::Leave) => app.do_delete_terminal(&terminal_id),
+                (None, dux_core::engine::OnClosing::ForceStop) => {
+                    app.do_force_stop_terminal(&terminal_id)
+                }
             })
         {
             self.reopen_naming_attached(asked, refused);
@@ -1369,14 +1373,21 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_close_tab(&mut self, answer: ConfirmAnswer) -> bool {
-        let (session_id, tab_id) = match &self.prompt {
+        let (session_id, tab_id, on_closing) = match &self.prompt {
             PromptState::ConfirmCloseTab {
-                session_id, tab_id, ..
-            } => (session_id.clone(), tab_id.clone()),
+                session_id,
+                tab_id,
+                on_closing,
+                ..
+            } => (session_id.clone(), tab_id.clone(), *on_closing),
             _ => return false,
         };
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Cancel || self.refuse_row_change_of(&session_id) {
+            return false;
+        }
+        if on_closing == dux_core::engine::OnClosing::ForceStop {
+            self.force_stop_closing_tab(&session_id, &tab_id);
             return false;
         }
         if let Err(in_the_way) = self.engine.check_admission(
@@ -1399,19 +1410,6 @@ impl App {
                 return false;
             }
         };
-        // Read both names off the pre-close strip, since labels can renumber
-        // after the close; built the same way the web's status is.
-        let closed_label = self
-            .engine
-            .tab_prose_label(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id));
-        let successor_label = self
-            .engine
-            .successor_slot_tab(SessionIdRef::new(&session_id))
-            .map(|t| TabId::new(t.id.clone()))
-            .and_then(|id| {
-                self.engine
-                    .tab_prose_label(SessionIdRef::new(&session_id), id.as_ref_id())
-            });
         // The strip as the user saw it, and whether the tab on screen is the one
         // going: a close lands beside the closed tab like a browser tab.
         let strip_before = self.session_tab_ids(&session_id);
@@ -1441,38 +1439,15 @@ impl App {
                 };
                 self.set_focused_tab(&session_id, &target);
                 self.rebuild_left_items();
-                // A close that took the agent's last live tab, or promoted a new
-                // first tab, changed more than the tab acted on, so the line says so.
-                let detached_tail = if outcome.detached {
-                    " That was the agent's last live tab, so the agent detached. It stays in Projects and can be reopened at any time."
-                } else {
-                    " The agent's other tabs are still running."
-                };
-                let closed = match (&outcome.promoted, &closed_label, &successor_label) {
-                    (Some(_), Some(closed), Some(next)) => dux_core::status_text![
-                        "Closed the first tab, ",
-                        n(closed),
-                        ". ",
-                        n(next),
-                        " took its place as the agent's first tab."
-                    ],
-                    (Some(_), None, Some(next)) => dux_core::status_text![
-                        "Closed the agent's first tab. ",
-                        n(next),
-                        " took its place as the agent's first tab."
-                    ],
-                    (_, Some(closed), _) => {
-                        dux_core::status_text!["Closed the ", n(closed), " tab."]
+                // A running tab is followed under its busy until its program is
+                // gone, where the engine says it closed; one that ran nothing
+                // closed already.
+                match outcome.closing {
+                    Some(busy) => {
+                        self.apply_reaction(dux_core::engine::EventReaction::Status(busy.status()));
                     }
-                    (_, None, _) => "Tab closed.".into(),
-                };
-                // The conversation the tab left goes right after the close, in
-                // the sentence the browser's toast also says.
-                let closed = match &outcome.conversation_left {
-                    Some(left) => left.after(closed),
-                    None => closed,
-                };
-                self.set_info(dux_core::status_text![closed, detached_tail]);
+                    None => self.set_info(outcome.closed),
+                }
             }
             Err(e) => {
                 self.set_error(format!("Could not close the tab: {e}"));
@@ -2212,6 +2187,7 @@ mod tests {
             (
                 "ConfirmDeleteTerminal(foreground)",
                 PromptState::ConfirmDeleteTerminal {
+                    on_closing: dux_core::engine::OnClosing::Leave,
                     attached: Vec::new(),
                     whole_row: None,
                     terminal_id: "t1".to_string(),
@@ -4292,6 +4268,7 @@ mod tests {
         let terminal_id = app.active_terminal_id.clone().expect("the new terminal");
 
         app.prompt = PromptState::ConfirmDeleteTerminal {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             whole_row: None,
             terminal_id: terminal_id.clone(),
@@ -4340,6 +4317,7 @@ mod tests {
         let terminal_id = app.active_terminal_id.clone().expect("the new terminal");
 
         app.prompt = PromptState::ConfirmDeleteTerminal {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             whole_row: None,
             terminal_id,
@@ -4374,6 +4352,7 @@ mod tests {
             .insert(TabId::new(tab_id.clone()), spawn_test_provider(&worktree));
         app.set_focused_tab(&session_id, &tab_id);
         let prompt = || PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: tab_id.clone(),
@@ -4473,6 +4452,7 @@ mod tests {
         app.focus = FocusPane::Center;
 
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: "tab-1".to_string(),
@@ -4490,8 +4470,9 @@ mod tests {
             "tab-2",
             "focus should land on the live sibling, not the dormant session-slot tab"
         );
-        // An extra tab's close says which tab went, and nothing about a
-        // successor, because the slot did not move.
+        // An extra tab's close says which tab went, once its program is gone,
+        // and nothing about a successor, because the slot did not move.
+        reap_until_gone(&mut app, "tab-1");
         let status = app
             .status
             .most_recent_tui()
@@ -4523,6 +4504,7 @@ mod tests {
             .record_tab_conversation_for_tests("tab-1", "copilot", "7890abcd");
         app.set_focused_tab(&session_id, "tab-1");
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: "tab-1".to_string(),
@@ -4629,6 +4611,7 @@ mod tests {
         app.set_focused_tab(&session_id, &slot_tab);
 
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: slot_tab.clone(),
@@ -4658,16 +4641,30 @@ mod tests {
             "tab-1",
             "focus follows the promotion"
         );
+        reap_until_gone(&mut app, &slot_tab);
         let status = app
             .status
             .most_recent_tui()
             .map_or_default(|(_, text)| text);
         assert!(
             status.contains("Closed the first tab, Codex.")
-                && status.contains("Codex 2 took its place as the agent's first tab.")
-                && status.contains("other tabs are still running"),
+                && status.contains("Codex 2 took its place as the agent's first tab."),
             "the line must name the promotion: {status}"
         );
+    }
+
+    /// Run the reaper until the closed tab `tab_id`'s program is gone, so the
+    /// close's final is on the line.
+    fn reap_until_gone(app: &mut App, tab_id: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.engine.closing_state(tab_id).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{tab_id} was never reaped"
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Spawn a throwaway long-lived PTY, the way the kill-running tests do.
