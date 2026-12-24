@@ -2931,6 +2931,15 @@ pub(crate) fn wind_down_children(
     let terminals = engine.companion_terminals.len();
     let abort = Some(&quit.requested);
     let report = if agents + terminals == 0 {
+        // Programs a person closed share the quit's wait, said so it is never
+        // silent; they are not counted in a report.
+        let closing = engine.closing_programs_left();
+        if !closing.is_empty() {
+            quit.start();
+            let start = dux_core::engine::format_closing_wait_start(closing, grace);
+            console.progress(&start);
+            status(&start);
+        }
         // No children to report on, but the removals of deleted agents still run.
         engine.shutdown_children_waiting(grace, abort, &mut on_wait);
         None
@@ -4222,6 +4231,63 @@ mod tests {
             "{}",
             lines[2]
         );
+    }
+
+    /// A quit with nothing open but a terminal a person closed says on the
+    /// console that it waits for it, and waits.
+    #[test]
+    fn a_wind_down_with_only_a_closing_terminal_says_it_waits_for_it() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done".to_string(),
+        ];
+        let (id, _) = engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal to close");
+        let ready_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !engine.companion_terminals[&id].client.has_output() {
+            assert!(
+                std::time::Instant::now() < ready_by,
+                "the shell never printed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: id,
+                force: false,
+            })
+            .expect("closed");
+        let ring = dux_core::activity::ActivityRing::new(100);
+        let console = crate::console::Console::test_ring_capture(ring.clone());
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let grace = std::time::Duration::from_millis(400);
+
+        let started = std::time::Instant::now();
+        let report = super::wind_down_children(&mut engine, &console, grace, &quit, |_| {}, || {});
+
+        assert!(started.elapsed() >= grace, "the quit did not wait");
+        assert!(report.is_none(), "a closing terminal is counted nowhere");
+        console.flush();
+        let lines: Vec<String> = ring
+            .snapshot()
+            .lines
+            .iter()
+            .map(dux_core::serve_log::LogLine::text)
+            .collect();
+        let said = dux_core::engine::format_closing_wait_start(
+            dux_core::engine::ClosingLeft {
+                terminals: 1,
+                tabs: 0,
+            },
+            grace,
+        );
+        assert!(lines.iter().any(|line| line.ends_with(&said)), "{lines:?}");
     }
 
     /// A quit with no agent or terminal running still finishes the worktree

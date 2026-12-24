@@ -132,8 +132,8 @@ pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use auto_reopen::AutoReopenTab;
 pub use closing::{
-    ClosingBusy, ClosingShell, ClosingTab, ClosingTerminal, OnClosing, PendingClose,
-    close_pty_status_key, close_terminal_row_status_key,
+    ClosingBusy, ClosingLeft, ClosingShell, ClosingTab, ClosingTerminal, OnClosing, PendingClose,
+    close_pty_status_key, close_terminal_row_status_key, format_closing_wait_start,
 };
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
@@ -9001,6 +9001,13 @@ impl Engine {
             Some(left) => left.after(closed),
             None => closed,
         };
+        // A close that took the agent's last live tab changed more than the tab.
+        let after = match (was_running, detached) {
+            (true, true) => ClosedTabEffect::Detached,
+            (_, false) => ClosedTabEffect::OthersRunning,
+            (false, true) => ClosedTabEffect::Nothing,
+        }
+        .sentence();
         let closing = was_running.then(|| {
             self.begin_pending_close(
                 closing::close_pty_status_key(tab_id),
@@ -9008,6 +9015,7 @@ impl Engine {
                 closing::ClosedThing::Tab {
                     label: closed_label.unwrap_or_else(|| tab_id.to_string()),
                     closed: closed.clone(),
+                    after: after.clone(),
                 },
             )
         });
@@ -9015,7 +9023,7 @@ impl Engine {
             detached,
             promoted,
             conversation_left,
-            closed,
+            closed: closing::followed_by(&closed, [after]),
             closing,
         })
     }
@@ -9313,6 +9321,28 @@ fn closed_tab_sentence(
         ],
         (_, Some(closed), _) => status_text!["Closed the ", n(closed), " tab."],
         (_, None, _) => "Closed the tab.".into(),
+    }
+}
+
+/// What a tab's close did to its agent, said after the close: that the agent
+/// detached when the tab was its last live one, or that its other tabs run on;
+/// nothing when the agent ran nothing before or after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedTabEffect {
+    Detached,
+    OthersRunning,
+    Nothing,
+}
+
+impl ClosedTabEffect {
+    fn sentence(self) -> crate::status_text::StatusText {
+        match self {
+            Self::Detached => " That was the agent's last live tab, so the agent detached. It \
+                               stays in Projects and can be reopened at any time."
+                .into(),
+            Self::OthersRunning => " The agent's other tabs are still running.".into(),
+            Self::Nothing => crate::status_text::StatusText::default(),
+        }
     }
 }
 

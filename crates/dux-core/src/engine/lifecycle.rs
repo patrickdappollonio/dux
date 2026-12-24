@@ -829,7 +829,7 @@ fn shutdown_aborted(abort: Option<&AtomicBool>) -> bool {
     abort.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
-fn pty_has_exited(client: &mut PtyClient) -> bool {
+pub(crate) fn pty_has_exited(client: &mut PtyClient) -> bool {
     client.is_exited() || client.try_wait().is_some()
 }
 
@@ -1397,11 +1397,23 @@ impl Engine {
         let term = self.companion_terminals.remove(terminal_id)?;
         let by_person = by == super::closing::ClosedBy::Person;
         let closing = by_person.then(|| {
+            // Its last output on the wall clock, as the list sorts a live row.
+            let updated_at = self
+                .terminal_activity_at
+                .get(terminal_id)
+                .copied()
+                .or_else(|| {
+                    let last = self.pty_activity.get(terminal_id)?;
+                    let ago = chrono::Duration::from_std(last.elapsed()).unwrap_or_default();
+                    Some(chrono::Utc::now() - ago)
+                })
+                .unwrap_or(term.created_at);
             super::ClosingShell::Terminal(super::ClosingTerminal {
                 owner: term.owner.clone(),
                 label: term.label.clone(),
                 sort_order: term.sort_order,
                 created_at: term.created_at,
+                updated_at,
             })
         });
         if by_person {
@@ -1938,11 +1950,7 @@ impl Engine {
         };
         if totals.is_empty() {
             // Closing programs share the quit's wait but not its summary.
-            if self
-                .terminating_ptys
-                .iter()
-                .any(|entry| entry.closing.is_some())
-            {
+            if !self.awaited_by_a_close().is_empty() {
                 self.wait_for_shutdown_ptys(Instant::now(), grace, abort, &mut on_wait);
                 self.force_stop_closing_programs();
             }
@@ -2011,24 +2019,13 @@ impl Engine {
             .companion_terminals
             .values_mut()
             .all(|terminal| pty_has_exited(&mut terminal.client));
+        let awaited = self.awaited_by_a_close();
         let closing_exited = self
             .terminating_ptys
             .iter_mut()
-            .filter(|entry| entry.closing.is_some())
+            .filter(|entry| awaited.contains(&entry.id))
             .all(|entry| pty_has_exited(&mut entry.client));
         agents_exited && terminals_exited && closing_exited
-    }
-
-    /// Force-stop every program a person closed that is still running, at the
-    /// end of the quit's wait, leaving each for the reaper, due now.
-    fn force_stop_closing_programs(&mut self) {
-        let now = Instant::now();
-        for entry in &mut self.terminating_ptys {
-            if entry.closing.is_some() && !pty_has_exited(&mut entry.client) {
-                entry.client.force_terminate();
-                entry.deadline = now;
-            }
-        }
     }
 
     fn force_shutdown_survivors(&mut self) -> ShutdownTally {

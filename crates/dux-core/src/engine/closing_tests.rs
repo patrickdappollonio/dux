@@ -17,6 +17,10 @@ use crate::pty_owners::RowKey;
 use crate::statusline::StatusTone;
 use crate::wire::WireCommand;
 
+/// What a tab's close says last when the tab was its agent's last live one.
+const DETACHED: &str = " That was the agent's last live tab, so the agent detached. It stays in \
+                        Projects and can be reopened at any time.";
+
 /// A shell that ignores the signals a close sends, so its close waits out the
 /// grace; it prints once it ignores them.
 const STUBBORN: &str = "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done";
@@ -47,6 +51,31 @@ fn fixture(shell: &str) -> Fixture {
         engine,
         _tmp: tmp,
         dir,
+    }
+}
+
+/// A program that exits on the first signal a close sends.
+fn quick_provider(cwd: &Path) -> PtyClient {
+    let args = ["-c".to_string(), "echo ready; exec cat".to_string()];
+    let client = PtyClient::spawn_with_env("sh", &args, cwd, 24, 80, 1000, &[]).expect("spawn");
+    wait_for_output(&client);
+    client
+}
+
+/// Wait until terminating program `id` has exited, without reaping it.
+fn wait_until_exited(engine: &mut Engine, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let entry = engine
+            .terminating_ptys
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .expect("still terminating");
+        if crate::engine::lifecycle::pty_has_exited(&mut entry.client) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{id} never exited");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -157,6 +186,7 @@ fn a_closed_terminal_stays_closing_in_its_row_until_the_wait_ends() {
                 label: label.clone(),
                 sort_order,
                 created_at,
+                updated_at: created_at,
             }
         )]
     );
@@ -455,7 +485,7 @@ fn a_closed_tab_has_no_stored_row_and_is_closing_until_its_program_exits() {
         finals[0].message,
         format!(
             "Closed the Claude 2 tab. Its program did not exit within {grace} seconds, so dux \
-             force-stopped it."
+             force-stopped it.{DETACHED}"
         )
     );
     assert_eq!(engine.closing_tabs_of("s1").len(), 0);
@@ -597,12 +627,14 @@ fn a_closing_tab_closed_again_with_force_is_gone_at_the_next_reap() {
     assert_eq!(finals[0].tone, StatusTone::Warning);
     assert_eq!(
         finals[0].message,
-        "Closed the Claude 2 tab. dux force-stopped its program."
+        format!("Closed the Claude 2 tab. dux force-stopped its program.{DETACHED}")
     );
 }
 
+/// One press of the agent's Force stop says how its closing tab ended once,
+/// in its own count: the tab's close only retires its busy.
 #[test]
-fn force_stopping_an_agent_reaches_its_closing_tab() {
+fn force_stopping_an_agent_reaches_its_closing_tab_and_says_so_once() {
     let mut fixture = fixture(STUBBORN);
     agent_with_a_running_extra_tab(&mut fixture);
     let engine = &mut fixture.engine;
@@ -617,20 +649,54 @@ fn force_stopping_an_agent_reaches_its_closing_tab() {
         ),
         "{outcome:?}"
     );
-    let finals: Vec<StatusUpdate> = engine
+    let finals: Vec<EventReaction> = engine
         .reap_terminating_ptys()
         .finals
         .into_iter()
-        .map(status_of)
+        .map(ResolvedFinal::into_reaction)
         .collect();
     assert!(
         engine.closing_state("t2").is_none(),
         "gone at the next reap"
     );
+    assert!(
+        matches!(finals.as_slice(), [EventReaction::ClearStatus(key)] if key == "close-pty:t2"),
+        "the close's busy is retired without a second sentence: {finals:?}"
+    );
+}
+
+/// A closing tab whose program already exited by itself when the agent's
+/// Force stop came is not counted as force-stopped, and its close says it
+/// closed cleanly.
+#[test]
+fn force_stopping_an_agent_does_not_claim_a_closing_tab_that_already_exited() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let tab = sample_tab("t2", "s1", "claude", 1);
+    engine.session_store.insert_agent_tab(&tab).unwrap();
+    engine.agent_tabs.insert(TabId::new("t2"), tab);
+    engine
+        .providers
+        .insert(TabId::new("t2"), quick_provider(fixture.dir.path()));
+    engine.sessions[0].status = SessionStatus::Active;
+    engine.close_tab("s1", "t2").expect("close");
+    wait_until_exited(engine, "t2");
+
+    let outcome = engine.force_detach_session("s1");
+
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::ForceDetachOutcome::NotRunning { .. }
+        ),
+        "nothing was force-stopped: {outcome:?}"
+    );
+    let finals = reap_all(engine);
     assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(
         finals[0].message,
-        "Closed the Claude 2 tab. dux force-stopped its program."
+        format!("Closed the Claude 2 tab.{DETACHED}")
     );
 }
 
@@ -709,7 +775,9 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
         (
             Some("close-pty:t2"),
             StatusTone::Warning,
-            "Closed the Claude 2 tab. dux force-stopped its program.",
+            "Closed the Claude 2 tab. dux force-stopped its program. That was the agent's last \
+             live tab, so the agent detached. It stays in Projects and can be reopened at any \
+             time.",
         ),
         (
             Some(terminal_key.as_str()),
@@ -772,7 +840,9 @@ fn removing_a_project_takes_its_terminals_along_and_a_closing_ones_close_still_e
         (Some(closing_key.as_str()), closing_said.as_str()),
         (
             Some("close-pty:t2"),
-            "Closed the Claude 2 tab. dux force-stopped its program.",
+            "Closed the Claude 2 tab. dux force-stopped its program. That was the agent's last \
+             live tab, so the agent detached. It stays in Projects and can be reopened at any \
+             time.",
         ),
     ];
     expected.sort_by(|a, b| a.0.cmp(&b.0));
@@ -822,6 +892,49 @@ fn a_quit_with_only_a_closing_shell_still_waits_for_it() {
         engine.terminating_ptys[0].deadline <= Instant::now(),
         "force-stopped after the wait"
     );
+    // The kill lands before the reaper looks, so only the mark on its close
+    // keeps the final from calling it a clean exit.
+    wait_until_exited(engine, &closing);
+    let finals = reap_all(engine);
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Warning, "{finals:?}");
+    assert!(
+        finals[0].message.starts_with("Force-stopped terminal"),
+        "{}",
+        finals[0].message
+    );
+}
+
+#[test]
+fn a_quit_waits_for_and_force_stops_a_closing_terminal_whose_project_was_removed() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let (closing, _) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+    close_terminal(engine, &closing);
+    engine
+        .apply(Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "p1".to_string(),
+        })
+        .expect("removed");
+    assert!(engine.closing_state(&closing).is_none(), "no longer drawn");
+    let grace = Duration::from_millis(400);
+
+    assert_eq!(engine.closing_programs_left().terminals, 1);
+    let started = Instant::now();
+    engine.shutdown_children_waiting(grace, None, || {});
+
+    assert!(started.elapsed() >= grace, "the quit waits for it");
+    let entry = &engine.terminating_ptys[0];
+    assert_eq!(entry.id, closing);
+    assert!(
+        entry.deadline <= Instant::now(),
+        "force-stopped by the quit"
+    );
+    wait_until_exited(engine, &closing);
+    let finals = reap_all(engine);
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Warning, "{finals:?}");
 }
 
 #[test]
@@ -836,7 +949,191 @@ fn a_quit_ends_its_wait_when_the_closing_shell_exits() {
     engine.shutdown_children_waiting(Duration::from_secs(10), None, || {});
 
     let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(200),
+        "returned after {waited:?}, before the shell's trap let it exit"
+    );
     assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+    let finals = reap_all(engine);
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(
+        finals[0].tone,
+        StatusTone::Info,
+        "it exited by itself: {finals:?}"
+    );
+}
+
+#[test]
+fn forcing_a_closing_terminal_that_already_exited_does_not_say_force_stopped() {
+    let mut fixture = fixture("echo ready; exec cat");
+    let engine = &mut fixture.engine;
+    let (alone, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    close_terminal(engine, &alone);
+    wait_until_exited(engine, &alone);
+
+    let said = force_close_terminal(engine, &alone);
+
+    assert!(
+        !said[0].message.contains("Force-stopping"),
+        "{}",
+        said[0].message
+    );
+    let finals = reap_all(engine);
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
+    assert!(
+        finals[0].message.starts_with("Closed terminal"),
+        "{}",
+        finals[0].message
+    );
+}
+
+#[test]
+fn a_forced_row_close_does_not_say_force_stopped_of_a_tab_that_already_exited() {
+    let mut fixture = fixture("echo ready; exec cat");
+    let engine = &mut fixture.engine;
+    let (a, _) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+    let row = engine.terminal_row_id(&a).unwrap().to_string();
+    close_terminal(engine, &a);
+    wait_until_exited(engine, &a);
+
+    engine
+        .apply(Command::DeleteTerminalRow {
+            row_id: row,
+            force: true,
+        })
+        .expect("closed");
+
+    let finals = reap_all(engine);
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
+}
+
+#[test]
+fn deleting_an_agent_through_its_command_makes_no_closing_record_of_its_live_tab() {
+    use crate::engine::test_support::{agent_worktree, repo};
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let worktree = agent_worktree(&mut engine, tmp.path(), &repo, "agent");
+    let session = engine.sessions.last().expect("the agent").clone();
+    engine.session_store.create_session(&session).unwrap();
+    let tab = sample_tab("t2", "s-agent", "claude", 1);
+    engine.session_store.insert_agent_tab(&tab).unwrap();
+    engine.agent_tabs.insert(TabId::new("t2"), tab);
+    engine
+        .providers
+        .insert(TabId::new("t2"), stubborn_provider(&worktree));
+    engine.sessions.last_mut().unwrap().status = SessionStatus::Active;
+
+    engine
+        .apply(Command::BeginDeleteSession {
+            session_id: "s-agent".to_string(),
+            delete_worktree: false,
+            delete_branch: None,
+            branches: None,
+            delete_folder: None,
+        })
+        .expect("delete begins");
+
+    assert!(
+        engine.terminating_ptys.iter().any(|entry| entry.id == "t2"),
+        "test premise: its live tab is stopping"
+    );
+    assert!(engine.closing_state("t2").is_none());
+    assert_eq!(engine.closing_tabs_of("s-agent").len(), 0);
+    assert_eq!(engine.pending_closes.len(), 0);
+    end_the_wait(&mut engine);
+    reap_all(&mut engine);
+}
+
+#[test]
+fn removing_a_project_through_its_command_makes_no_closing_record_of_a_live_tab() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_a_running_extra_tab(&mut fixture);
+    let engine = &mut fixture.engine;
+    let (open, _) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+
+    engine
+        .apply(Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "p1".to_string(),
+        })
+        .expect("removed");
+
+    assert!(
+        engine.terminating_ptys.iter().any(|entry| entry.id == "t2"),
+        "test premise: its agent's live tab is stopping"
+    );
+    assert!(engine.closing_state("t2").is_none());
+    assert!(engine.closing_state(&open).is_none());
+    assert_eq!(engine.closing_terminals().len(), 0);
+    assert_eq!(engine.pending_closes.len(), 0);
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+#[test]
+fn closing_one_of_several_running_tabs_says_the_others_still_run() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_a_running_extra_tab(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine
+        .providers
+        .insert(TabId::new("s1-slot"), stubborn_provider(fixture.dir.path()));
+
+    let outcome = engine.close_tab("s1", "t2").expect("close");
+
+    assert!(!outcome.detached);
+    assert_eq!(
+        outcome.closed,
+        "Closed the Claude 2 tab. The agent's other tabs are still running."
+    );
+    end_the_wait(engine);
+    let finals = reap_all(engine);
+    assert_eq!(
+        finals[0].message,
+        format!(
+            "Closed the Claude 2 tab. Its program did not exit within {} seconds, so dux \
+             force-stopped it. The agent's other tabs are still running.",
+            engine.individual_close_grace().as_secs()
+        )
+    );
+}
+
+#[test]
+fn closing_the_last_running_tab_says_the_agent_detached_and_can_be_reopened() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_a_running_extra_tab(&mut fixture);
+    let engine = &mut fixture.engine;
+
+    let outcome = engine.close_tab("s1", "t2").expect("close");
+
+    assert!(outcome.detached);
+    assert_eq!(
+        outcome.closed,
+        format!("Closed the Claude 2 tab.{DETACHED}")
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+#[test]
+fn a_closing_terminal_keeps_its_last_output_time_as_it_was_closed() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let (id, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    let printed = chrono::Utc::now() - chrono::Duration::minutes(5);
+    engine.terminal_activity_at.insert(id.clone(), printed);
+
+    close_terminal(engine, &id);
+
+    let (_, closing) = engine.closing_terminals()[0];
+    assert_eq!(closing.updated_at, printed);
+    end_the_wait(engine);
+    reap_all(engine);
 }
 
 #[test]
