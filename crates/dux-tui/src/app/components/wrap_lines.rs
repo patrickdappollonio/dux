@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::is_name_chip;
+use crate::theme::{RoundEnds, is_name_chip};
 
 /// Display width of `s`, summed from its grapheme clusters, so every cut agrees
 /// with the renderer about a CJK glyph or an emoji sequence.
@@ -243,11 +243,29 @@ impl LineWrapper {
             // `row_width > 0` keeps a single glyph wider than the row from looping
             // forever; it overflows one row instead, as ratatui's renderer clips it.
             if self.row_width + cell.width > self.width && self.row_width > 0 {
+                let carried = self.end_partner(&cell);
                 self.break_row();
+                if let Some(carried) = carried {
+                    self.row_width += carried.width;
+                    self.row.push(carried);
+                }
             }
             self.row_width += cell.width;
             self.row.push(cell);
         }
+    }
+
+    /// The cell a hard break before `next` takes off the full row so a rounded
+    /// end is never alone on a row: an opening end the row ends with, or the
+    /// letter before a closing end that would start the next row.
+    fn end_partner(&mut self, next: &Cell) -> Option<Cell> {
+        let last = self.row.last()?;
+        if self.row.len() < 2 || !(RoundEnds::opens(&last.text) || RoundEnds::closes(&next.text)) {
+            return None;
+        }
+        let carried = self.row.pop()?;
+        self.row_width -= carried.width;
+        Some(carried)
     }
 
     fn finish(mut self) -> Vec<Vec<Cell>> {

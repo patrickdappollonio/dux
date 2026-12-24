@@ -259,4 +259,42 @@ mod tests {
             );
         }
     }
+
+    /// The rows a sentence of `before`, the chip of `name` and " now?" wraps to
+    /// at `width`, with Nerd icons on.
+    fn nerd_rows(before: &str, name: &str, width: usize) -> Vec<String> {
+        let prose = Prose::new().text(before).name(name).text(" now?");
+        let lines = prose_lines(&prose, "", Style::default(), &nerd(theme()));
+        super::super::wrap_styled_lines(&lines, width)
+            .iter()
+            .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_chip_one_cell_wider_than_its_row_keeps_a_letter_with_each_end() {
+        // The chip is 12 wide: its closing end would start the third row alone.
+        assert_eq!(
+            nerd_rows("Delete ", "feat/login", 11),
+            vec!["Delete", "\u{E0B6}feat/logi", "n\u{E0B4} now?"]
+        );
+    }
+
+    #[test]
+    fn a_chip_many_rows_wide_keeps_a_letter_with_each_end() {
+        // The chip is 3 rows and one cell wide, and the word glued to it fills
+        // the first row up to the opening end.
+        let name = "abcdefghijklmnopqrstuvwxyz012345";
+        let rows = nerd_rows("Delete0123", name, 11);
+        assert_eq!(
+            rows,
+            vec![
+                "Delete0123",
+                "\u{E0B6}abcdefghij",
+                "klmnopqrstu",
+                "vwxyz01234",
+                "5\u{E0B4} now?",
+            ]
+        );
+    }
 }

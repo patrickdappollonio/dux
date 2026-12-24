@@ -425,6 +425,16 @@ impl RoundEnds {
         }
     }
 
+    /// Whether `symbol` is the rounded end that opens a filled element.
+    pub(crate) fn opens(symbol: &str) -> bool {
+        symbol == RoundEnds::NERD.left
+    }
+
+    /// Whether `symbol` is the rounded end that closes a filled element.
+    pub(crate) fn closes(symbol: &str) -> bool {
+        symbol == RoundEnds::NERD.right
+    }
+
     /// Blank every end in `area`, for a repaint that recolors cells and so
     /// takes away the fill an end closed, which would leave it a bare half
     /// circle where the plain look's pad goes blank.
