@@ -20,6 +20,9 @@ pub struct AttachedEntry {
     /// its connection while looking at it.
     pub driving: bool,
     pub(crate) target_kind: TargetKind,
+    /// Whether `target_label` is the target's id, because nothing names it any
+    /// more.
+    pub(crate) target_is_id: bool,
     pub(crate) target_label: String,
     /// The agent the tab or terminal belongs to, when it belongs to one.
     pub agent_label: Option<String>,
@@ -59,10 +62,13 @@ pub fn attached_entry_prose(entry: &AttachedEntry) -> Prose {
     } else {
         ", lost its connection while in "
     });
-    prose.push_text(match entry.target_kind {
-        TargetKind::Tab => "tab ",
-        TargetKind::Terminal => "terminal ",
-    });
+    // A terminal's name says it is a terminal, its id does not; a tab's name is
+    // its provider's.
+    match (entry.target_kind, entry.target_is_id) {
+        (TargetKind::Tab, _) => prose.push_text("tab "),
+        (TargetKind::Terminal, true) => prose.push_text("terminal "),
+        (TargetKind::Terminal, false) => {}
+    }
     prose.push_name(entry.target_label.clone());
     if let Some(agent) = &entry.agent_label {
         prose.push_text(" of agent ");

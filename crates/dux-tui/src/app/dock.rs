@@ -978,8 +978,6 @@ impl App {
     /// The tab keys with the dock focused, or on a terminal row: they walk
     /// its pills.
     pub(super) fn handle_dock_tab_action(&mut self, action: Action) -> bool {
-        use super::reorder::MoveDir;
-        let terminal_row = self.selected_row_first_tab().is_some();
         let index = match action {
             Action::SelectTab1 => Some(0),
             Action::SelectTab2 => Some(1),
@@ -999,13 +997,6 @@ impl App {
         match action {
             Action::NextTab => self.focus_dock_relative(FocusStep::Forward),
             Action::PrevTab => self.focus_dock_relative(FocusStep::Backward),
-            Action::NewTab if terminal_row => self.add_terminal_row_tab(),
-            Action::NewTab => self.show_companion_terminal(),
-            Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
-            Action::MakeTabFirst if terminal_row => self.refuse_make_row_tab_first(),
-            Action::MakeTabFirst => self.refuse_make_terminal_first(),
-            Action::MoveTabLeft => self.move_dock_terminal(MoveDir::Up),
-            Action::MoveTabRight => self.move_dock_terminal(MoveDir::Down),
             _ => return false,
         }
         true

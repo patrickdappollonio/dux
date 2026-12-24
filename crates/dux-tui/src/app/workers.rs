@@ -550,10 +550,20 @@ impl App {
         }
         // A detach's or a close's spinner is retired by what happened to the child,
         // not by a timer; the reaper is the only place that knows how it ended.
-        for outcome in reaped.finals {
+        // A waiting close's busy said again names its tab as the strip reads now.
+        for reaction in reaped
+            .finals
+            .into_iter()
+            .map(dux_core::engine::ResolvedFinal::into_reaction)
+            .chain(
+                reaped
+                    .busies
+                    .into_iter()
+                    .map(dux_core::engine::EventReaction::Status),
+            )
+        {
             self.mark_frame_dirty();
             let routing = self.companion_routing();
-            let reaction = outcome.into_reaction();
             self.notify_companion(&reaction);
             self.apply_routed_reaction(reaction, &routing);
         }

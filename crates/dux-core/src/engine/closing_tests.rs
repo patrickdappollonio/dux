@@ -175,7 +175,7 @@ fn a_closed_terminal_stays_closing_in_its_row_until_the_wait_ends() {
     assert_eq!(said[0].tone, StatusTone::Busy);
     assert_eq!(said[0].key.as_deref(), Some(key.as_str()));
     assert!(engine.status_op_is_live(&key));
-    assert!(!said[0].message.contains("stopped"), "{}", said[0].message);
+    assert_eq!(said[0].message, format!("Closing {label}…"));
     assert!(!engine.companion_terminals.contains_key(&first));
     assert_eq!(
         engine.closing_terminals(),
@@ -218,12 +218,12 @@ fn a_closed_terminal_stays_closing_in_its_row_until_the_wait_ends() {
     assert_eq!(finals[0].key.as_deref(), Some(key.as_str()));
     assert_eq!(finals[0].tone, StatusTone::Info);
     let grace = engine.individual_close_grace().as_secs();
-    assert!(
-        finals[0]
-            .message
-            .contains(&format!("did not exit within {grace} seconds")),
-        "{}",
-        finals[0].message
+    assert_eq!(
+        finals[0].message,
+        format!(
+            "{label} did not exit within {grace} seconds, so dux force-stopped it. Anything \
+             that was running in it is gone."
+        )
     );
     assert_eq!(engine.closing_terminals().len(), 0);
     assert_eq!(engine.terminal_rows.get(&row).unwrap().tabs, vec![second]);
@@ -252,7 +252,7 @@ fn a_terminal_that_exits_on_the_signal_leaves_with_a_success_final() {
 fn closing_a_closing_terminal_again_is_the_retry() {
     let mut fixture = fixture(STUBBORN);
     let engine = &mut fixture.engine;
-    let (id, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    let (id, label) = ready(engine.create_standalone_terminal(24, 80), engine);
     let key = format!("close-pty:{id}");
     engine
         .apply_wire_recorded(
@@ -294,16 +294,16 @@ fn closing_a_closing_terminal_again_is_the_retry() {
     let said = forced.status.expect("answered");
     assert_eq!(said.tone, "busy");
     assert_eq!(said.key.as_deref(), Some(key.as_str()));
+    assert_eq!(said.message, format!("Force-stopping {label}…"));
 
     let finals = engine.reap_terminating_ptys().finals;
     assert!(engine.closing_state(&id).is_none(), "gone at the next reap");
     let finals: Vec<StatusUpdate> = finals.into_iter().map(status_of).collect();
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].tone, StatusTone::Info);
-    assert!(
-        finals[0].message.starts_with("Force-stopped terminal"),
-        "{}",
-        finals[0].message
+    assert_eq!(
+        finals[0].message,
+        format!("Force-stopped {label}. Anything that was running in it is gone.")
     );
 }
 
@@ -806,7 +806,7 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
         (
             format!("close-pty:{terminal}"),
             format!(
-                "The agent was deleted, and \"{terminal_label}\", which was closing, went with it."
+                "The agent was deleted, and {terminal_label}, which was closing, went with it."
             ),
         ),
     ];
@@ -865,8 +865,8 @@ fn removing_a_project_takes_its_terminals_along_and_a_closing_ones_close_still_e
     let grace = engine.individual_close_grace().as_secs();
     let closing_key = format!("close-pty:{closing}");
     let closing_said = format!(
-        "Terminal \"{label}\" did not exit within {grace} seconds, so dux \
-         force-stopped it. Anything that was running in it is gone."
+        "{label} did not exit within {grace} seconds, so dux force-stopped it. Anything that \
+         was running in it is gone."
     );
     let mut said: Vec<(String, Option<String>)> = finals
         .into_iter()
@@ -921,7 +921,7 @@ fn a_quit_waits_for_a_closing_shell_then_force_stops_it_and_counts_it_nowhere() 
 fn a_quit_with_only_a_closing_shell_still_waits_for_it() {
     let mut fixture = fixture(STUBBORN);
     let engine = &mut fixture.engine;
-    let (closing, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    let (closing, label) = ready(engine.create_standalone_terminal(24, 80), engine);
     close_terminal(engine, &closing);
     let grace = Duration::from_millis(400);
 
@@ -941,7 +941,9 @@ fn a_quit_with_only_a_closing_shell_still_waits_for_it() {
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
     assert!(
-        finals[0].message.starts_with("Force-stopped terminal"),
+        finals[0]
+            .message
+            .starts_with(&format!("Force-stopped {label}.")),
         "{}",
         finals[0].message
     );
@@ -1009,7 +1011,7 @@ fn a_quit_ends_its_wait_when_the_closing_shell_exits() {
 fn forcing_a_closing_terminal_that_already_exited_does_not_say_force_stopped() {
     let mut fixture = fixture("echo ready; exec cat");
     let engine = &mut fixture.engine;
-    let (alone, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    let (alone, label) = ready(engine.create_standalone_terminal(24, 80), engine);
     close_terminal(engine, &alone);
     wait_until_exited(engine, &alone);
 
@@ -1024,7 +1026,7 @@ fn forcing_a_closing_terminal_that_already_exited_does_not_say_force_stopped() {
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
     assert!(
-        finals[0].message.starts_with("Closed terminal"),
+        finals[0].message.starts_with(&format!("Closed {label}.")),
         "{}",
         finals[0].message
     );
@@ -1269,9 +1271,8 @@ fn a_row_close_says_the_deadline_force_stopped_only_the_tab_it_did() {
     assert_eq!(
         finals[0].message,
         format!(
-            "Closed terminal \"{name}\" and its other tab. 1 of their shells did not \
-             exit within {grace} seconds, so dux force-stopped it. Anything that was running in \
-             them is gone."
+            "Closed {name} and its other tab. 1 of their shells did not exit within {grace} \
+             seconds, so dux force-stopped it. Anything that was running in them is gone."
         )
     );
 }
@@ -1291,8 +1292,8 @@ fn a_row_close_says_a_person_force_stopped_only_the_tab_they_did() {
     assert_eq!(
         finals[0].message,
         format!(
-            "Closed terminal \"{name}\" and its other tab, and dux force-stopped 1 \
-             of their shells. Anything that was running in them is gone."
+            "Closed {name} and its other tab, and dux force-stopped 1 of their shells. \
+             Anything that was running in them is gone."
         )
     );
 }
@@ -1301,7 +1302,7 @@ fn a_row_close_says_a_person_force_stopped_only_the_tab_they_did() {
 fn forcing_a_closing_terminal_whose_close_was_lost_still_answers() {
     let mut fixture = fixture(STUBBORN);
     let engine = &mut fixture.engine;
-    let (id, _) = ready(engine.create_standalone_terminal(24, 80), engine);
+    let (id, label) = ready(engine.create_standalone_terminal(24, 80), engine);
     close_terminal(engine, &id);
     engine.pending_closes.clear();
 
@@ -1315,7 +1316,9 @@ fn forcing_a_closing_terminal_whose_close_was_lost_still_answers() {
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].key.as_deref(), Some(key.as_str()));
     assert!(
-        finals[0].message.starts_with("Force-stopped terminal"),
+        finals[0]
+            .message
+            .starts_with(&format!("Force-stopped {label}.")),
         "{}",
         finals[0].message
     );
@@ -1382,11 +1385,6 @@ fn a_closing_tab_keeps_its_number_and_so_do_the_tabs_after_it() {
 
     end_the_wait(engine);
     let finals = reap_all(engine);
-    assert!(
-        finals[0].message.starts_with("Closed the Claude 2 tab."),
-        "{}",
-        finals[0].message
-    );
     assert_eq!(
         strip_labels(engine),
         vec![
@@ -1394,6 +1392,18 @@ fn a_closing_tab_keeps_its_number_and_so_do_the_tabs_after_it() {
             ("t3".to_string(), "claude 2".to_string()),
         ],
         "the tabs renumber once the closing one leaves"
+    );
+    assert!(
+        finals[0]
+            .message
+            .starts_with("Closed one Claude tab that was closing."),
+        "the open tab now holds its number: {}",
+        finals[0].message
+    );
+    assert!(
+        !finals[0].message.contains("Claude 2"),
+        "{}",
+        finals[0].message
     );
 }
 
@@ -1484,12 +1494,11 @@ fn reap_one(engine: &mut Engine, id: &str) -> Vec<StatusUpdate> {
     finals
 }
 
-/// A close's final names its tab as the strip reads when the final is said:
-/// the older closing tab left first, so the younger one took its number, and
-/// the open tab after them still reads the number the younger one was closed
-/// under.
+/// A close's final never names its tab by a number an open tab holds as it
+/// is said: the older closing tab left first, so the younger one took its
+/// number, and once the younger one leaves the open tab after them takes it.
 #[test]
-fn a_closes_final_names_its_tab_by_the_number_it_has_when_it_ends() {
+fn a_closes_final_names_no_tab_by_a_number_an_open_tab_holds_as_it_ends() {
     let mut fixture = fixture(STUBBORN);
     agent_with_four_claude_tabs(&mut fixture);
     let engine = &mut fixture.engine;
@@ -1507,14 +1516,23 @@ fn a_closes_final_names_its_tab_by_the_number_it_has_when_it_ends() {
 
     let finals = reap_one(engine, "t3");
 
+    assert_eq!(
+        strip_labels(engine),
+        vec![
+            ("s1-slot".to_string(), "claude".to_string()),
+            ("t4".to_string(), "claude 2".to_string()),
+        ]
+    );
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert!(
-        finals[0].message.starts_with("Closed the Claude 2 tab."),
+        finals[0]
+            .message
+            .starts_with("Closed one Claude tab that was closing."),
         "{}",
         finals[0].message
     );
     assert!(
-        !finals[0].message.contains("Claude 3"),
+        !finals[0].message.contains("Claude 2") && !finals[0].message.contains("Claude 3"),
         "{}",
         finals[0].message
     );
@@ -1523,8 +1541,8 @@ fn a_closes_final_names_its_tab_by_the_number_it_has_when_it_ends() {
 }
 
 /// The tab that took the first place is named in the final as the strip reads
-/// it once the closed tab has left, while the closed tab keeps the number it
-/// had as it left.
+/// it once the closed tab has left; the closed tab, whose name it took, is
+/// named by its place alone.
 #[test]
 fn a_closes_final_names_the_new_first_tab_as_the_strip_reads_once_the_closed_one_left() {
     let mut fixture = fixture(STUBBORN);
@@ -1548,10 +1566,194 @@ fn a_closes_final_names_the_new_first_tab_as_the_strip_reads_once_the_closed_one
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert!(
         finals[0].message.starts_with(
-            "Closed the first tab, Claude. Claude took its place as the agent's first tab."
+            "Closed the agent's first tab. Claude took its place as the agent's first tab."
         ),
         "{}",
         finals[0].message
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// Two first tabs closed one after the other and reaped in one pass: the
+/// first's final says the tab that took its place has gone too and names the
+/// one that holds the place now, and the second's names it as the tab that
+/// took its place, each by the names the strip reads once both have left.
+#[test]
+fn a_first_tabs_final_says_where_the_first_place_went_when_its_successor_left_too() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_three_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    let slot = stubborn_provider(fixture.dir.path());
+    engine.providers.insert(TabId::new("s1-slot"), slot);
+    let first = engine
+        .close_tab("s1", "s1-slot")
+        .expect("close the first tab");
+    assert_eq!(first.promoted, Some(TabId::new("t2")));
+    let second = engine
+        .close_tab("s1", "t2")
+        .expect("close the new first tab");
+    assert_eq!(second.promoted, Some(TabId::new("t3")));
+
+    end_the_wait(engine);
+    let finals = reap_all(engine);
+
+    assert_eq!(
+        strip_labels(engine),
+        vec![("t3".to_string(), "claude".to_string())]
+    );
+    let said = |key: &str| {
+        finals
+            .iter()
+            .find(|status| status.key.as_deref() == Some(key))
+            .map_or_else(
+                || panic!("no final under {key}: {finals:?}"),
+                |status| status.message.clone(),
+            )
+    };
+    let first_said = said("close-pty:s1-slot");
+    assert!(
+        first_said.starts_with(
+            "Closed the agent's first tab. The tab that took its place has closed too, and \
+             Claude is the agent's first tab now."
+        ),
+        "{first_said}"
+    );
+    let second_said = said("close-pty:t2");
+    assert!(
+        second_said.starts_with(
+            "Closed the first tab, Claude 2. Claude took its place as the agent's first tab."
+        ),
+        "{second_said}"
+    );
+}
+
+/// A close's standing busy is said again under its key when a tab that left
+/// before it renumbers its tab, so it names the tab as the strip reads now.
+#[test]
+fn a_closes_busy_names_its_tab_again_once_the_strip_renumbers() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.close_tab("s1", "t2").expect("close t2");
+    let closing = engine.close_tab("s1", "t3").expect("close t3");
+    assert_eq!(
+        closing.closing.expect("t3 is closing").message.message(),
+        "Closing the Claude 3 tab…"
+    );
+    for entry in &mut engine.terminating_ptys {
+        if entry.id == "t2" {
+            entry.deadline = Instant::now();
+        }
+    }
+
+    let reaped = engine.reap_terminating_ptys();
+
+    assert_eq!(reaped.finals.len(), 1, "{:?}", reaped.finals);
+    let [busy] = reaped.busies.as_slice() else {
+        panic!(
+            "the waiting close's busy is said again: {:?}",
+            reaped.busies
+        );
+    };
+    assert_eq!(busy.tone, StatusTone::Busy);
+    assert_eq!(busy.key.as_deref(), Some("close-pty:t3"));
+    assert_eq!(busy.message, "Closing the Claude 2 tab…");
+    assert!(
+        engine.reap_terminating_ptys().busies.is_empty(),
+        "nothing renumbered since"
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// The one busy the next reap says again, under close `key`'s key.
+fn busy_said_again(engine: &mut Engine, key: &str) -> String {
+    let reaped = engine.reap_terminating_ptys();
+    let [busy] = reaped.busies.as_slice() else {
+        panic!(
+            "the waiting close's busy is said again: {:?}",
+            reaped.busies
+        );
+    };
+    assert_eq!(busy.tone, StatusTone::Busy);
+    assert_eq!(busy.key.as_deref(), Some(key));
+    busy.message.clone()
+}
+
+/// A stopped tab leaves at once, reaping nothing, and the close still
+/// waiting names its tab as the strip renumbered.
+#[test]
+fn a_closes_busy_names_its_tab_again_once_a_stopped_tab_leaves() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.providers.remove(crate::ids::TabIdRef::new("t2"));
+    engine.close_tab("s1", "t3").expect("close t3");
+
+    let outcome = engine.close_tab("s1", "t2").expect("close t2");
+
+    assert!(outcome.closing.is_none(), "t2 ran nothing");
+    assert_eq!(
+        busy_said_again(engine, "close-pty:t3"),
+        "Closing the Claude 2 tab…"
+    );
+    assert!(
+        engine.reap_terminating_ptys().busies.is_empty(),
+        "nothing renumbered since"
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// A stopped tab that changes provider gives up its number, and the close
+/// still waiting names its tab as the strip renumbered.
+#[test]
+fn a_closes_busy_names_its_tab_again_once_a_stopped_tab_changes_provider() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.providers.remove(crate::ids::TabIdRef::new("t2"));
+    engine.close_tab("s1", "t3").expect("close t3");
+
+    engine
+        .change_tab_provider("s1", "t2", &ProviderKind::new("codex"))
+        .expect("change t2's provider");
+
+    assert_eq!(
+        busy_said_again(engine, "close-pty:t3"),
+        "Closing the Claude 2 tab…"
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// A tab that ran nothing closes at once, and its final names it by what it
+/// was when the tab after it takes its number in the same moment.
+#[test]
+fn a_stopped_tabs_close_names_no_tab_by_a_number_an_open_tab_holds() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_three_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.providers.remove(crate::ids::TabIdRef::new("t2"));
+
+    let outcome = engine.close_tab("s1", "t2").expect("close");
+
+    assert!(outcome.closing.is_none(), "nothing to wait for");
+    assert_eq!(
+        strip_labels(engine),
+        vec![
+            ("s1-slot".to_string(), "claude".to_string()),
+            ("t3".to_string(), "claude 2".to_string()),
+        ]
+    );
+    assert!(
+        outcome
+            .closed
+            .message()
+            .starts_with("Closed one stopped Claude tab."),
+        "{}",
+        outcome.closed.message()
     );
     end_the_wait(engine);
     reap_all(engine);
@@ -1691,4 +1893,59 @@ fn shared_fixture_strip(fixture: &mut Fixture, strip: &[serde_json::Value]) -> V
         assert!(engine.closing_state(id).is_some(), "{id} is closing");
     }
     ids
+}
+
+#[test]
+fn a_tab_named_by_its_provider_needs_no_article_whatever_the_name_starts_with() {
+    use crate::engine::closing::{ClosedTabWas, FirstPlace, closed_tab_sentence};
+    for provider in ["Opencode", "Claude", "Xcode agent"] {
+        let closing = closed_tab_sentence(
+            None,
+            Some(provider),
+            ClosedTabWas::Closing,
+            FirstPlace::NotFirst,
+        );
+        assert_eq!(
+            closing.message(),
+            format!("Closed one {provider} tab that was closing.")
+        );
+        let stopped = closed_tab_sentence(
+            None,
+            Some(provider),
+            ClosedTabWas::Stopped,
+            FirstPlace::NotFirst,
+        );
+        assert_eq!(
+            stopped.message(),
+            format!("Closed one stopped {provider} tab.")
+        );
+    }
+}
+
+#[test]
+fn a_closing_terminal_is_named_by_its_label_in_the_list_of_who_is_attached() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let (id, label) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+    close_terminal(engine, &id);
+    assert!(engine.closing_state(&id).is_some());
+    let blocker = |id: &str| crate::attachments::Blocker {
+        surface: crate::attachments::Surface::Browser,
+        device: None,
+        address: None,
+        verified: true,
+        driving: true,
+        target: crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Terminal,
+            id: id.to_string(),
+            agent: None,
+        },
+    };
+
+    let entries = engine.attached_entries(&[blocker(&id), blocker("term-gone")]);
+
+    assert_eq!(entries[0].target_label, label);
+    assert!(!entries[0].target_is_id);
+    assert_eq!(entries[1].target_label, "term-gone");
+    assert!(entries[1].target_is_id);
 }

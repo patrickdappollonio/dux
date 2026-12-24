@@ -396,6 +396,7 @@ describe("the sentences both surfaces print", () => {
           verified: args.verified as boolean,
           driving: args.driving as boolean,
           targetKind: args.target_kind as "tab" | "terminal",
+          targetIsId: (args.target_is_id as boolean | undefined) ?? false,
           targetLabel: args.target_label as string,
           agentLabel: args.agent_label as string | null,
         })

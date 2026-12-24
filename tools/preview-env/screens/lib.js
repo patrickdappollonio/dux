@@ -338,20 +338,31 @@ async function closingRowTab(page, after) {
   const second = ((await get("/api/v1/workspace")).terminals || []).find(
     (t) => t.row && t.row.id === row.rowId && t.id !== row.id,
   )
+  // The shell leaves this file once it ignores the signals, so the close waits
+  // for the shell itself and not for a pause.
+  const trapped = "/tmp/closing-row-tab-trapped"
+  containerSh(`rm -f ${trapped}`)
   after(async () => {
     if (second) {
       await api("DELETE", `/api/v1/terminals/${second.id}?force_stop=true&force_connected=true`).catch(() => {})
       await sleep(1000)
     }
     await row.undo()
+    containerSh(`rm -f ${trapped}`)
   })
   if (!second) throw new Error("the standalone row has no second tab to close")
   await goto(page, `#/terminal/${second.id}`)
   await takeOver(page)
   await page.mouse.click(900, 500)
-  await page.keyboard.type("trap '' HUP TERM INT", { delay: 20 })
+  await page.keyboard.type(`trap '' HUP TERM INT; touch ${trapped}`, { delay: 20 })
   await page.keyboard.press("Enter")
-  await sleep(800)
+  const deadline = Date.now() + 15000
+  while (containerSh(`test -f ${trapped} && echo trapped || true`).trim() !== "trapped") {
+    if (Date.now() > deadline) {
+      throw new Error("the second tab's shell did not say it ignores the signals a close sends within 15 seconds")
+    }
+    await sleep(100)
+  }
   await goto(page, row.hash)
   await takeOver(page)
   await api("DELETE", `/api/v1/terminals/${second.id}?force_connected=true`)

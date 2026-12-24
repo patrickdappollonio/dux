@@ -709,7 +709,8 @@ pub(crate) fn changed_files_poll_delay(interval: Duration, last_sweep: Duration)
 }
 
 /// The warning for input a pty's full write queue dropped; `what` is
-/// "the agent " or "the terminal ", followed by its name.
+/// "the agent " for an agent's tab and empty for a terminal, whose name already
+/// says it is one, followed by its name.
 fn dropped_input_status(pty_id: &str, what: &str, name: &str) -> StatusUpdate {
     // Not sticky: the program that stopped reading is still on screen, so the
     // person can see where to look.
@@ -2888,11 +2889,8 @@ impl Engine {
         }
         for (terminal_id, terminal) in &self.companion_terminals {
             if terminal.client.take_input_drop_report(repeat_after) {
-                self.post_status(dropped_input_status(
-                    terminal_id,
-                    "the terminal ",
-                    &terminal.label,
-                ));
+                // A terminal's name already says it is a terminal.
+                self.post_status(dropped_input_status(terminal_id, "", &terminal.label));
             }
         }
     }
@@ -8933,10 +8931,7 @@ impl Engine {
         // Read off the strip as it is before the close, since labels can renumber.
         let sid = SessionIdRef::new(session_id);
         let closed_label = self.tab_prose_label(sid, TabIdRef::new(tab_id));
-        let successor_label = self
-            .successor_slot_tab(sid)
-            .map(|t| TabId::new(t.id.clone()))
-            .and_then(|id| self.tab_prose_label(sid, id.as_ref_id()));
+        let provider = owner.provider.clone();
         let closing = self.closing_tab_record(session_id, TabIdRef::new(tab_id), &owner);
         let promoted =
             if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id)) {
@@ -8992,10 +8987,13 @@ impl Engine {
                 self.update_pr_sync_sessions();
             }
         }
-        let closed = closed_tab_sentence(
-            promoted.as_ref(),
+        let closed = self.closed_tab_notice(
+            sid,
+            tab_id,
             closed_label.as_deref(),
-            successor_label.as_deref(),
+            provider.as_ref(),
+            was_running.into(),
+            promoted.as_ref(),
         );
         let closed = match &conversation_left {
             Some(left) => left.after(closed),
@@ -9015,6 +9013,7 @@ impl Engine {
                     session_id: session_id.to_string(),
                     tab_id: tab_id.to_string(),
                     label: closed_label.unwrap_or_else(|| tab_id.to_string()),
+                    provider,
                     promoted: promoted.clone(),
                     conversation_left: conversation_left.clone(),
                     after,
@@ -9300,31 +9299,6 @@ pub struct CloseTabOutcome {
     /// The busy to show while the tab's program shuts down, `None` when it ran
     /// nothing and the close is already complete.
     pub closing: Option<ClosingBusy>,
-}
-
-/// The sentence that confirms a tab's close, from its strip label and that of
-/// the tab that took the first place.
-fn closed_tab_sentence(
-    promoted: Option<&TabId>,
-    closed: Option<&str>,
-    successor: Option<&str>,
-) -> crate::status_text::StatusText {
-    match (promoted, closed, successor) {
-        (Some(_), Some(closed), Some(next)) => status_text![
-            "Closed the first tab, ",
-            n(closed),
-            ". ",
-            n(next),
-            " took its place as the agent's first tab."
-        ],
-        (Some(_), None, Some(next)) => status_text![
-            "Closed the agent's first tab. ",
-            n(next),
-            " took its place as the agent's first tab."
-        ],
-        (_, Some(closed), _) => status_text!["Closed the ", n(closed), " tab."],
-        (_, None, _) => "Closed the tab.".into(),
-    }
 }
 
 /// What a tab's close did to its agent, said after the close: that the agent

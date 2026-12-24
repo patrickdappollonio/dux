@@ -3606,12 +3606,18 @@ impl EngineService {
         if reaped.closing_left || !reaped.finals.is_empty() {
             self.note_mutation();
         }
+        // A waiting close's busy said again names its tab as the strip reads now.
         let finals: Vec<WireStatus> = reaped
             .finals
             .into_iter()
-            .flat_map(|outcome| {
-                dux_core::wire::wire_statuses_from_reaction(&outcome.into_reaction())
-            })
+            .map(dux_core::engine::ResolvedFinal::into_reaction)
+            .chain(
+                reaped
+                    .busies
+                    .into_iter()
+                    .map(dux_core::engine::EventReaction::Status),
+            )
+            .flat_map(|reaction| dux_core::wire::wire_statuses_from_reaction(&reaction))
             .collect();
         self.send_statuses(engine, finals);
         // Tabs a recreate stopped start again once the reaper has seen the last of them

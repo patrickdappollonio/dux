@@ -241,21 +241,21 @@ pick agents without a `show` for each.
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
 
-`dux terminals ls` has the columns `ID`, `LABEL`, `OWNER`, `ROW`, `TAB`, `STATE`, `RUNNING`
-and `BROWSERS`. `STATE` is `open`, or `closing` for a terminal you closed whose shell has not
-exited yet; a closing terminal shows nothing under `RUNNING` and `BROWSERS`. A project or
-standalone terminal is a tab of a row of the agents list: `ROW` is that row's id, which stays
-the same however many of its tabs close, and `TAB` is the terminal's place among the row's
-tabs, such as `2/3`, counting the closing ones. An agent's own terminals sit with the agent
-and leave both blank. `--row` on `add` and `rm` takes the row's id, or the id or name of any
-terminal in it. A row holds at most `[ui] agent_tabs_max` open tabs, as an agent does: one
-more is refused, and its closing tabs do not count. Closing the row's last tab closes the
-row, which stays in the list as closing until its shell has exited. Its `BROWSERS` counts
-the same way, for the browsers with the terminal open. A browser with any of an agent's tabs
-or terminals open counts on every terminal of that agent, because the whole agent is one
-row, and one with any tab of a terminal open counts on every tab of that terminal. Only the
-ones driving it, or that lost their connection while driving it, hold up closing it (see
-below).
+`dux terminals ls` has the columns `ID`, `LABEL`, `OWNER`, `ROW`, `TAB`, `STATE`,
+`RUNNING` and `BROWSERS`. `STATE` is `open`, or `closing` for a terminal you closed whose
+shell has not exited yet; a closing terminal shows nothing under `RUNNING` and `BROWSERS`.
+A project or standalone terminal is a tab of a row of the agents list: `ROW` is that row's
+id, which stays the same however many of its tabs close, and `TAB` is the terminal's place
+among the row's tabs, such as `2/3`, counting the closing ones. An agent's own terminals
+sit with the agent and leave both blank. `--row` on `add` and `rm` takes the row's id, or
+the id or name of any terminal in it. A row holds at most `[ui] agent_tabs_max` open tabs,
+as an agent does: one more is refused, and its closing tabs do not count. Closing the
+row's last tab closes the row, which stays in the list as closing until its shell has
+exited. Its `BROWSERS` counts the same way, for the browsers with the terminal open. A
+browser with any of an agent's tabs or terminals open counts on every terminal of that
+agent, because the whole agent is one row, and one with any tab of a terminal open counts
+on every tab of that terminal. Only the ones driving it, or that lost their connection
+while driving it, hold up closing it (see below).
 
 ## Changes ask first, and wait until they are done
 

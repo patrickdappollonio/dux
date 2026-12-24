@@ -118,20 +118,14 @@ impl App {
         self.open_macro_bar();
     }
 
-    fn handle_center_tab_action(&mut self, action: Action) -> Result<bool> {
+    fn handle_center_tab_action(&mut self, action: Action) -> bool {
         // A terminal row's tabs are a dock strip of their own.
         if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
-            return Ok(self.handle_dock_tab_action(action));
+            return self.handle_dock_tab_action(action);
         }
         match action {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),
             Action::PrevTab => self.focus_tab_relative(FocusStep::Backward),
-            Action::NewTab => self.open_new_tab_provider_prompt()?,
-            Action::StopTab => self.stop_focused_tab_prompt(),
-            Action::StartNewConversation => self.start_new_conversation_in_focused_tab(),
-            Action::MakeTabFirst => self.make_focused_tab_first(),
-            Action::MoveTabLeft => self.move_focused_tab(super::reorder::MoveDir::Up),
-            Action::MoveTabRight => self.move_focused_tab(super::reorder::MoveDir::Down),
             Action::SelectTab1 => self.focus_tab_index(0),
             Action::SelectTab2 => self.focus_tab_index(1),
             Action::SelectTab3 => self.focus_tab_index(2),
@@ -141,16 +135,16 @@ impl App {
             Action::SelectTab7 => self.focus_tab_index(6),
             Action::SelectTab8 => self.focus_tab_index(7),
             Action::SelectTab9 => self.focus_tab_index(8),
-            _ => return Ok(false),
+            _ => return false,
         }
-        Ok(true)
+        true
     }
 
     fn handle_center_agent_action(&mut self, action: Action, key: KeyEvent) -> Result<()> {
         if changes_agent_row(action) && self.refuse_row_change() {
             return Ok(());
         }
-        if self.handle_center_tab_action(action)? {
+        if self.handle_center_tab_action(action) {
             return Ok(());
         }
         match action {

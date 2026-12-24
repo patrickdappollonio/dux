@@ -775,7 +775,7 @@
         "agent_label": null
       },
       "segments": [
-        "a browser at 192.0.2.7 (unverified), lost its connection while in terminal ",
+        "a browser at 192.0.2.7 (unverified), lost its connection while in ",
         {
           "name": "Terminal 2",
           "quoted": false
@@ -800,7 +800,7 @@
           "name": "the dux TUI",
           "quoted": false
         },
-        ", typing in terminal ",
+        ", typing in ",
         {
           "name": "Terminal 1",
           "quoted": false
@@ -808,6 +808,32 @@
         " of agent ",
         {
           "name": "feat/login",
+          "quoted": false
+        }
+      ]
+    },
+    {
+      "what": "a browser typing in a terminal nothing names any more, which is told by its id",
+      "sentence": "attached_entry",
+      "args": {
+        "device": "Chrome on macOS",
+        "surface": "browser",
+        "address": null,
+        "verified": true,
+        "driving": true,
+        "target_kind": "terminal",
+        "target_label": "term-7",
+        "target_is_id": true,
+        "agent_label": null
+      },
+      "segments": [
+        {
+          "name": "Chrome on macOS",
+          "quoted": false
+        },
+        ", typing in terminal ",
+        {
+          "name": "term-7",
           "quoted": false
         }
       ]

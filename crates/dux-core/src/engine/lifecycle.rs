@@ -445,8 +445,8 @@ fn refused_resume_notice(
 /// The notice a closed terminal earns, in the one wording both surfaces use.
 pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
     crate::status_text![
-        "Closed terminal ",
-        q(label),
+        "Closed ",
+        n(label),
         ". Its shell has stopped, so anything that was running in it \
          is gone."
     ]
@@ -461,8 +461,8 @@ pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text
         more => format!("its other {more} tabs"),
     };
     crate::status_text![
-        "Closed terminal ",
-        q(name),
+        "Closed ",
+        n(name),
         format!(
             " and {others}. Their shells have stopped, so anything that was running \
              in them is gone."
@@ -692,6 +692,9 @@ pub struct ReapedTerminations {
     pub removals: Vec<DeferredWorktreeRemoval>,
     /// The finals of detaches and closes whose last process is gone.
     pub finals: Vec<crate::engine::ResolvedFinal>,
+    /// The busies of closes still waiting, said again because a tab that left
+    /// renumbered the tab they name.
+    pub busies: Vec<crate::engine::StatusUpdate>,
     /// Whether a terminal or tab a surface drew as closing left, whether or
     /// not its close is over.
     pub closing_left: bool,
@@ -1748,16 +1751,13 @@ impl Engine {
             return ReapedTerminations::default();
         }
         let now = Instant::now();
-        // A close's final names the closed tab as the strip reads with it still on it.
-        let as_left = self.closing_tab_strips();
         let mut dispatch = Vec::new();
         let mut reaped_ids = Vec::new();
         // The ids that had to be SIGKILLed, which is the only thing that tells a
         // detach's two outcome sentences apart.
         let mut forced_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut closing_left = false;
-        let mut remaining = Vec::with_capacity(self.terminating_ptys.len());
-        for mut entry in std::mem::take(&mut self.terminating_ptys) {
+        let mut reaping = Vec::with_capacity(self.terminating_ptys.len());
+        for entry in &mut self.terminating_ptys {
             let exited = pty_has_exited(&mut entry.client);
             if exited {
                 crate::logger::debug(&format!(
@@ -1771,7 +1771,23 @@ impl Engine {
                     "force-killed terminating {:?} {} (\"{}\") after the grace period elapsed",
                     entry.kind, entry.id, entry.label
                 ));
-            } else {
+            }
+            reaping.push(exited || now >= entry.deadline);
+        }
+        // A close's final names the closed tab as the strip reads with it still
+        // on it, which only a pass that reaps something needs.
+        let as_left = if reaping.contains(&true) {
+            self.closing_tab_strips()
+        } else {
+            super::closing::ClosingTabStrips::new()
+        };
+        let mut closing_left = false;
+        let mut remaining = Vec::with_capacity(self.terminating_ptys.len());
+        for (entry, reaped) in std::mem::take(&mut self.terminating_ptys)
+            .into_iter()
+            .zip(reaping)
+        {
+            if !reaped {
                 remaining.push(entry);
                 continue;
             }
@@ -1819,11 +1835,13 @@ impl Engine {
         }
 
         let mut finals = self.settle_pending_detachments(&reaped_ids, &forced_ids);
-        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids, &as_left));
+        let (closed, busies) = self.settle_pending_closes(&reaped_ids, &forced_ids, &as_left);
+        finals.extend(closed);
 
         ReapedTerminations {
             removals: dispatch,
             finals,
+            busies,
             closing_left,
         }
     }
@@ -5737,8 +5755,13 @@ mod tests {
     /// sentence and it names what went with the shell.
     #[test]
     fn a_closed_terminals_notice_names_it_and_what_stopped_with_it() {
-        let notice = closed_terminal_notice("dev server");
-        assert!(notice.starts_with("Closed terminal \"dev server\"."));
+        let notice = closed_terminal_notice("Terminal 4");
+        assert!(
+            notice.starts_with("Closed Terminal 4."),
+            "{}",
+            notice.message()
+        );
+        assert_eq!(notice.chip_names(), ["Terminal 4"]);
         assert!(notice.contains("Its shell has stopped"));
     }
 
@@ -5748,18 +5771,18 @@ mod tests {
     fn a_closed_terminal_rows_notice_counts_only_tabs_that_went_with_it() {
         assert_eq!(
             closed_terminal_row_notice("dev server", 1).message(),
-            "Closed terminal \"dev server\". Its shell has stopped, so anything that was running \
-             in it is gone."
+            "Closed dev server. Its shell has stopped, so anything that was running in it is \
+             gone."
         );
         assert_eq!(
-            closed_terminal_row_notice("dev server", 2).message(),
-            "Closed terminal \"dev server\" and its other tab. Their shells have \
-             stopped, so anything that was running in them is gone."
+            closed_terminal_row_notice("Terminal 4", 2).message(),
+            "Closed Terminal 4 and its other tab. Their shells have stopped, so anything that \
+             was running in them is gone."
         );
         assert!(
             closed_terminal_row_notice("dev server", 3)
                 .message()
-                .starts_with("Closed terminal \"dev server\" and its other 2 tabs.")
+                .starts_with("Closed dev server and its other 2 tabs.")
         );
     }
 
@@ -8881,7 +8904,9 @@ mod tests {
         assert_eq!(said.len(), 1, "one warning for the episode");
         assert_eq!(said[0].tone, crate::statusline::StatusTone::Warning);
         assert!(
-            said[0].message.contains("was dropped"),
+            said[0]
+                .message
+                .starts_with("Some input sent to \"Terminal 1\" was dropped"),
             "{}",
             said[0].message
         );

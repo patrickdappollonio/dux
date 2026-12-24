@@ -3,9 +3,10 @@
 
 import { sessionLabel } from "./agentWorkspace"
 import { tabProseLabel } from "./agentTabs"
+import { closingTerminalOf } from "./closing"
 import { deviceLabel } from "./deviceLabel"
 import { chip, type Prose, type ProseSegment } from "./prose"
-import type { SessionView, TerminalView } from "./types"
+import type { ClosingTerminalView, SessionView, TerminalView } from "./types"
 
 /** One attachment in the way, as the server sends it. */
 export interface AttachedBlocker {
@@ -99,6 +100,8 @@ export interface AttachedEntry {
   verified: boolean
   driving: boolean
   targetKind: "tab" | "terminal"
+  /** True when `targetLabel` is the target's id, because nothing names it any more. */
+  targetIsId?: boolean
   targetLabel: string
   agentLabel: string | null
 }
@@ -106,7 +109,11 @@ export interface AttachedEntry {
 /** Resolves blocker labels from the spine, falling back to target ids when missing. */
 export function attachedEntries(
   blockers: readonly AttachedBlocker[],
-  spine: { sessions: SessionView[]; terminals: TerminalView[] } | null,
+  spine: {
+    sessions: SessionView[]
+    terminals: TerminalView[]
+    closing_terminals?: ClosingTerminalView[]
+  } | null,
 ): AttachedEntry[] {
   return blockers.map((blocker) => {
     const { target } = blocker
@@ -116,7 +123,8 @@ export function attachedEntries(
     const label =
       target.kind === "tab"
         ? session && tabProseLabel(session.tabs, target.id, session.closing_tabs)
-        : spine?.terminals.find((t) => t.id === target.id)?.label
+        : (spine?.terminals.find((t) => t.id === target.id) ??
+            closingTerminalOf(spine, target.id))?.label
     return {
       device: deviceLabel(blocker.device),
       surface: blocker.surface,
@@ -124,6 +132,7 @@ export function attachedEntries(
       verified: blocker.verified,
       driving: blocker.driving,
       targetKind: target.kind,
+      targetIsId: label === undefined,
       targetLabel: label ?? target.id,
       agentLabel: session ? sessionLabel(session) : null,
     }
@@ -161,7 +170,10 @@ export function attachedEntryProse(entry: AttachedEntry): Prose {
     if (!entry.verified) words += " (unverified)"
   }
   words += entry.driving ? ", typing in " : ", lost its connection while in "
-  words += entry.targetKind === "tab" ? "tab " : "terminal "
+  // A terminal's name says it is a terminal, its id does not; a tab's name is its
+  // provider's.
+  if (entry.targetKind === "tab") words += "tab "
+  else if (entry.targetIsId === true) words += "terminal "
   out.push(words, chip(entry.targetLabel))
   if (entry.agentLabel !== null) out.push(" of agent ", chip(entry.agentLabel))
   return out

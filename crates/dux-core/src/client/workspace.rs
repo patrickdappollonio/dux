@@ -511,7 +511,7 @@ fn in_no_terminal_row(label: &str) -> CliError {
     CliError::new(
         Exit::Usage,
         format!(
-            "Terminal {label} belongs to an agent, which keeps its terminals itself, so it is in no terminal row. Name a project or standalone terminal, or its row, as dux terminals ls lists them."
+            "{label} belongs to an agent, which keeps its terminals itself, so it is in no terminal row. Name a project or standalone terminal, or its row, as dux terminals ls lists them."
         ),
     )
 }
@@ -4845,10 +4845,7 @@ pub fn terminals_add(
                 format!(" ({})", owner_words(&first.owner, &document))
             });
             (
-                format!(
-                    "Open a terminal as a new tab of terminal row {}{owner}",
-                    row.name()
-                ),
+                format!("Open a terminal as a new tab of {}{owner}", row.name()),
                 format!("/api/v1/terminal-rows/{}/terminals", segment(&row.id)),
             )
         }
@@ -4908,7 +4905,7 @@ pub fn terminals_rm(
     };
     let owner = owner_words(terminal.owner(), &document);
     let (question, path) = match terminal {
-        ListedTerminal::Open(open) => (format!("Close terminal {} ({owner})", open.label), path),
+        ListedTerminal::Open(open) => (format!("Close {} ({owner})", open.label), path),
         // Closing it again is the retry: a close without force_stop only says it
         // is already closing.
         ListedTerminal::Closing(closing) => (
@@ -4981,17 +4978,13 @@ fn terminal_row_rm(
     let open_labels: Vec<&str> = open.iter().map(|t| t.label.as_str()).collect();
     let closing_labels: Vec<&str> = closing.iter().map(|t| t.label.as_str()).collect();
     let question = match (open_labels.is_empty(), closing_labels.is_empty()) {
-        (_, true) => format!(
-            "Close terminal row {name}{owner} and every tab of it: {}",
-            labels(&open_labels)
-        ),
+        (_, true) => format!("Close every tab of {name}{owner}: {}", labels(&open_labels)),
         (true, false) => format!(
-            "Force-stop every tab of terminal row {name}{owner}, which are already closing: {}",
+            "Force-stop every tab of {name}{owner}, already closing: {}",
             labels(&closing_labels)
         ),
         (false, false) => format!(
-            "Close terminal row {name}{owner} and every tab of it: {}, and force-stop {}, \
-             already closing",
+            "Close every tab of {name}{owner}: {}, and force-stop {}, already closing",
             labels(&open_labels),
             labels(&closing_labels)
         ),
@@ -5675,7 +5668,7 @@ fn agent_words(name: &str) -> NoMoveWords {
 
 fn terminal_words(name: &str) -> NoMoveWords {
     NoMoveWords {
-        subject: format!("Terminal row {name}"),
+        subject: name.to_string(),
         first: "at the top of the sidebar".to_string(),
         last: "at the bottom of the sidebar".to_string(),
         at: "in the sidebar".to_string(),
@@ -5811,31 +5804,25 @@ pub fn terminals_move(client: &Client, query: &str, to: MoveTo) -> Result<Planne
         return Err(CliError::new(
             Exit::Usage,
             format!(
-                "Terminal {} belongs to an agent, so it has no row of its own in the sidebar: it docks under the agent. Move the agent instead.",
+                "{} belongs to an agent, so it has no row of its own in the sidebar: it docks under the agent. Move the agent instead.",
                 terminal.label
             ),
         ));
     };
     let rows = plan.rows.len();
-    let (index, update) = match sidebar_move(
-        &state,
-        &plan,
-        from,
-        to,
-        &terminal_words(&name),
-        &format!("terminal row {name}"),
-    )? {
-        SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
-        SidebarMove::To { index, update } => (index, update),
-    };
+    let (index, update) =
+        match sidebar_move(&state, &plan, from, to, &terminal_words(&name), &name)? {
+            SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
+            SidebarMove::To { index, update } => (index, update),
+        };
     let success = format!(
-        "Moved terminal row {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
+        "Moved {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
         index + 1,
         rows
     );
     Ok(Planned::new(
         format!(
-            "Move terminal row {name} to position {} of {} in the sidebar",
+            "Move {name} to position {} of {} in the sidebar",
             index + 1,
             rows
         ),
@@ -8625,7 +8612,10 @@ mod terminal_row_tests {
         let closing = terminals_rm(&client, "Stuck", TerminalsRm::Row, IfAttached::Refuse).unwrap();
         assert_eq!(closing.path, "/api/v1/terminal-rows/trow-3?force_stop=true");
         assert!(
-            closing.question.contains("row Kept"),
+            closing
+                .question
+                .starts_with("Force-stop every tab of Kept (")
+                && closing.question.ends_with("), already closing: Stuck"),
             "a closing row goes by the name it had: {}",
             closing.question
         );
@@ -8650,7 +8640,9 @@ mod terminal_row_tests {
                 "{query}"
             );
             assert!(
-                planned.question.contains("Terminal 1"),
+                planned
+                    .question
+                    .starts_with("Open a terminal as a new tab of Terminal 1 ("),
                 "{}",
                 planned.question
             );
@@ -8662,7 +8654,7 @@ mod terminal_row_tests {
         )
         .expect_err("an agent's terminal is in no row");
         assert!(
-            refused.message.contains("belongs to an agent"),
+            refused.message.starts_with("Docked belongs to an agent"),
             "{}",
             refused.message
         );
@@ -8676,6 +8668,11 @@ mod terminal_row_tests {
         let one =
             terminals_rm(&client, "term-2", TerminalsRm::Terminal, IfAttached::Refuse).unwrap();
         assert_eq!(one.path, "/api/v1/projects/p1/terminals/term-2");
+        assert!(
+            one.question.starts_with("Close Terminal 2 ("),
+            "the question leads with the terminal's name: {}",
+            one.question
+        );
 
         let row = terminals_rm(&client, "term-2", TerminalsRm::Row, IfAttached::GoAhead).unwrap();
         assert_eq!(
@@ -8683,7 +8680,8 @@ mod terminal_row_tests {
             "/api/v1/terminal-rows/trow-1?force_connected=true"
         );
         assert!(
-            row.question.contains("Terminal 1, Terminal 2"),
+            row.question.starts_with("Close every tab of Terminal 1 (")
+                && row.question.ends_with("): Terminal 1, Terminal 2"),
             "the question names every tab it closes: {}",
             row.question
         );
@@ -9061,7 +9059,7 @@ mod ordering_tests {
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
-            "Moved terminal row Terminal 1 to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
+            "Moved Terminal 1 to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
         );
         let posts = posts(&dux);
         assert_eq!(posts.len(), 1, "{posts:?}");
@@ -9089,7 +9087,10 @@ mod ordering_tests {
         let refused = terminals_move(&dux.client, "t1", MoveTo::Top).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert!(
-            refused.message.contains("docks under the agent"),
+            refused
+                .message
+                .starts_with("Terminal 1 belongs to an agent")
+                && refused.message.contains("docks under the agent"),
             "{}",
             refused.message
         );
@@ -9369,7 +9370,7 @@ mod ordering_tests {
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
-            "Moved terminal row Terminal 1 to position 2 of 4 in the sidebar. The sidebar is now in your own manual order.\n"
+            "Moved Terminal 1 to position 2 of 4 in the sidebar. The sidebar is now in your own manual order.\n"
         );
         let posts = posts(&dux);
         assert_eq!(posts.len(), 1, "{posts:?}");

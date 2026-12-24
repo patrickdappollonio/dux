@@ -24,10 +24,12 @@ agent with several tabs shows the highest state among its tabs, in this order:
 
 Failed sits just under Needs you until you have looked at it, and under Working after you
 have. A stopped agent reads **Detached** or **Exited** instead. One whose last running tab
-you closed reads **Detached** while that tab's program is still exiting, and the tab's pill
-reads **Closing** until the program is gone. A closed terminal does the same: its pill reads
-**Closing**, and so does its row in the list once every tab of it is closing; see
-[A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
+you closed reads **Detached** while that tab's program is still exiting, and the tab's
+pill reads **Closing** until the program is gone. A closed terminal does the same: its
+pill reads **Closing**, and a project or standalone terminal's row in the list reads it
+too once every tab of it is closing, while an agent's own terminal has no row of its own.
+In the terminal UI a terminal whose strip is hidden, such as one with no other tab, has no
+pill while it closes; see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
 
 ## Where each shows
 

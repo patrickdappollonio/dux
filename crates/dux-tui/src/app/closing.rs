@@ -701,6 +701,95 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_on_a_terminal_row_offers_no_agent_action() {
+        let agent = dock_app(1);
+        assert!(
+            center_hints(&agent).contains(&"Rename") && center_hints(&agent).contains(&"Layout"),
+            "test premise: an agent offers both: {:?}",
+            center_hints(&agent)
+        );
+        let (mut row, _) = row_app(2);
+        for state in ["open", "closing"] {
+            draw(&mut row);
+            let hints = center_hints(&row);
+            for absent in ["Rename", "Layout", "Reconnect", "Terminal"] {
+                assert!(
+                    !hints.contains(&absent),
+                    "an {state} terminal row offers {absent}: {hints:?}"
+                );
+            }
+            if state == "open" {
+                close_shown_terminal(&mut row);
+            }
+        }
+    }
+
+    /// Beside an agent that is stopped while its dock has terminals, the
+    /// reconnect key starts the agent whichever part has focus, so it is
+    /// offered on a closing dock terminal and a closing tab as on the agent's
+    /// own part.
+    #[test]
+    fn the_footer_offers_reconnect_beside_a_stopped_agent_on_a_closing_part_too() {
+        let mut dock = dock_app(2);
+        let slot = dock.engine.sessions[0].slot_tab_id().to_string();
+        dock.engine.providers.remove(TabIdRef::new(&slot));
+        dock.session_surface = dux_core::model::SessionSurface::Terminal;
+        let closed = close_shown_terminal(&mut dock);
+        dock.show_dock_terminal(&closed);
+        assert!(
+            dock.selected_agent_stopped_beside_dock(),
+            "test premise: the agent is stopped beside its dock"
+        );
+        draw(&mut dock);
+        assert!(
+            center_hints(&dock).contains(&"Reconnect"),
+            "a closing dock terminal offers no Reconnect: {:?}",
+            center_hints(&dock)
+        );
+        let session_id = dock.engine.sessions[0].id.clone();
+        dock.set_dock_layout(&session_id, crate::app::DockLayout::Split);
+        dock.session_surface = dux_core::model::SessionSurface::Agent;
+        draw(&mut dock);
+        assert_eq!(
+            (dock.focused_part(), dock.input_target),
+            (crate::app::CenterPart::Main, crate::app::InputTarget::None),
+            "test premise: the agent's part has focus"
+        );
+        assert!(
+            center_hints(&dock).contains(&"Reconnect"),
+            "the agent's own part offers Reconnect: {:?}",
+            center_hints(&dock)
+        );
+
+        let (mut tab, session_id) = tab_app();
+        stubborn_tab(&mut tab, "tab-1");
+        close_shown_tab(&mut tab);
+        let slot = tab.engine.sessions[0].slot_tab_id().to_string();
+        tab.engine.providers.remove(TabIdRef::new(&slot));
+        tab.engine
+            .create_companion_terminal(&session_id, 24, 80)
+            .expect("a dock terminal");
+        tab.set_dock_layout(&session_id, crate::app::DockLayout::Split);
+        tab.session_surface = dux_core::model::SessionSurface::Agent;
+        tab.set_focused_tab(&session_id, "tab-1");
+        draw(&mut tab);
+        assert!(
+            tab.selected_agent_stopped_beside_dock(),
+            "test premise: the agent is stopped beside its dock"
+        );
+        assert_eq!(
+            tab.part_closing_id(tab.focused_part()).as_deref(),
+            Some("tab-1"),
+            "test premise: the closing tab has focus"
+        );
+        assert!(
+            center_hints(&tab).contains(&"Reconnect"),
+            "a closing tab offers no Reconnect: {:?}",
+            center_hints(&tab)
+        );
+    }
+
+    #[test]
     fn a_closing_row_wears_the_detached_colour() {
         let (mut app, _row) = row_app(1);
         close_shown_terminal(&mut app);
@@ -866,10 +955,17 @@ mod tests {
         let (mut app, _row) = row_app(2);
         let closed = close_shown_terminal(&mut app);
         let key = dux_core::engine::close_pty_status_key(&closed);
+        let Some(dux_core::engine::ClosingShell::Terminal(terminal)) =
+            app.engine.closing_state(&closed)
+        else {
+            panic!("{closed} is a closing terminal");
+        };
+        let label = terminal.label.clone();
 
         let shown = app.status.most_recent().expect("a status");
         assert_eq!(shown.key.as_deref(), Some(key.as_str()));
         assert_eq!(shown.tone, StatusTone::Busy.as_wire());
+        assert_eq!(shown.message, format!("Closing {label}…"));
 
         assert!(app.engine.status_op_is_live(&key), "the busy is live work");
 
@@ -877,7 +973,10 @@ mod tests {
         let under = statuses_under(&app, &key);
         assert_eq!(under.len(), 1, "{under:?}");
         assert_eq!(under[0].0, StatusTone::Info.as_wire());
-        assert!(under[0].1.starts_with("Closed terminal"), "{under:?}");
+        assert!(
+            under[0].1.starts_with(&format!("Closed {label}.")),
+            "{under:?}"
+        );
         assert!(
             !app.engine.status_op_is_live(&key),
             "its final retired the live key"
