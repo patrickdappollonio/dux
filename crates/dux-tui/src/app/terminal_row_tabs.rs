@@ -69,15 +69,36 @@ impl App {
             })
     }
 
-    /// Close the terminal-close dialog once its terminal, or its row, is gone, and
-    /// a force-stop dialog once what it would force-stop has exited, as Cancel
-    /// would; true when it closed.
+    /// Close the terminal-close dialog once its terminal, or its row, is gone, a
+    /// whole-row dialog once what it would do changed, a tab's close dialog once
+    /// its tab left or started closing elsewhere, and a force-stop dialog once
+    /// what it would force-stop has exited, as Cancel would; true when it closed.
     pub(crate) fn close_dialog_whose_terminal_went(&mut self) -> bool {
-        let gone = match &self.prompt {
+        let gone = self.dialog_target_went();
+        if gone {
+            self.cancel_prompt();
+        }
+        gone
+    }
+
+    /// Whether what the open close or force-stop dialog would act on is gone or
+    /// changed, as [`Self::close_dialog_whose_terminal_went`] reads it.
+    pub(crate) fn dialog_target_went(&self) -> bool {
+        match &self.prompt {
             PromptState::ConfirmDeleteTerminal {
                 whole_row: Some(row),
                 ..
-            } => self.engine.terminal_rows.get(&row.row_id).is_none(),
+            } => {
+                self.engine.terminal_rows.get(&row.row_id).is_none()
+                    || self.open_terminal_row_tabs(&row.row_id).len() != row.open
+                    || self.terminal_row_closing_tabs(&row.row_id) != row.closing
+            }
+            PromptState::ConfirmCloseTab {
+                session_id,
+                tab_id,
+                on_closing: dux_core::engine::OnClosing::Leave,
+                ..
+            } => self.is_closing(tab_id) || !self.session_tab_ids(session_id).contains(tab_id),
             PromptState::ConfirmDeleteTerminal {
                 terminal_id,
                 on_closing: dux_core::engine::OnClosing::Leave,
@@ -93,12 +114,8 @@ impl App {
                 on_closing: dux_core::engine::OnClosing::ForceStop,
                 ..
             } => !self.is_closing(terminal_id),
-            _ => return false,
-        };
-        if gone {
-            self.cancel_prompt();
+            _ => false,
         }
-        gone
     }
 
     pub(crate) fn terminal_row_key(&self, terminal_id: &str) -> String {
@@ -239,7 +256,11 @@ impl App {
             foreground_cmd,
             focus: ConfirmFocus::Cancel,
             attached: Vec::new(),
-            whole_row: Some(WholeTerminalRow { row_id }),
+            whole_row: Some(WholeTerminalRow {
+                open: tabs.len(),
+                closing,
+                row_id,
+            }),
             on_closing: dux_core::engine::OnClosing::Leave,
         };
     }
@@ -1053,8 +1074,10 @@ mod tests {
         assert!(screen.contains("2 browsers"), "{screen}");
     }
 
+    /// The dialog does what it said when it opened, so a tab leaving the row
+    /// closes it rather than changing what its confirm does.
     #[test]
-    fn the_close_row_dialog_follows_the_rows_tabs_and_closes_with_the_row() {
+    fn the_close_row_dialog_closes_when_a_tab_leaves_the_row() {
         let (mut app, row) = app_with_a_terminal_row(3);
         let ids = tabs(&app, &row);
         app.focus = FocusPane::Left;
@@ -1062,22 +1085,13 @@ mod tests {
         assert!(draw(&mut app).contains("Close all 3 tabs of"));
 
         exit_shell(&mut app, &ids[0]);
-        let screen = draw(&mut app);
-        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
-        assert!(screen.contains("Close 2 tabs"), "{screen}");
-
-        exit_shell(&mut app, &ids[1]);
-        let screen = draw(&mut app);
-        assert!(!screen.contains("tabs of"), "{screen}");
-        assert!(screen.contains("Close Terminal"), "{screen}");
-        assert!(!screen.contains("Close Terminal Tabs"), "{screen}");
-
-        exit_shell(&mut app, &ids[2]);
         draw(&mut app);
+
         assert!(
             matches!(app.prompt, PromptState::None),
-            "the dialog closes with the row"
+            "the dialog closes once the row changed"
         );
+        assert_eq!(tabs(&app, &row).len(), 2, "nothing else was closed");
     }
 
     /// The screen with each run of spaces cut to one, since a name chip is
@@ -1115,16 +1129,13 @@ mod tests {
         assert!(screen.contains(&top), "{screen}");
         assert_eq!(screen.matches("will be killed").count(), 2, "{screen}");
 
-        // Draining the exit refreshes what the other shells run, so the
-        // third tab's program is set again once the second is gone.
-        exit_shell(&mut app, &ids[1]);
         app.engine
             .companion_terminals
-            .get_mut(&ids[2])
-            .expect("the third tab")
-            .foreground_cmd = Some("top".to_string());
+            .get_mut(&ids[1])
+            .expect("the second tab")
+            .foreground_cmd = None;
         let screen = squash(&draw(&mut app));
-        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
+        assert!(screen.contains("Close all 3 tabs of"), "{screen}");
         assert!(!screen.contains(&vim), "{screen}");
         assert!(screen.contains(&top), "{screen}");
 

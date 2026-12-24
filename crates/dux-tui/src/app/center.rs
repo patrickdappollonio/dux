@@ -9,7 +9,7 @@ use super::row_card::changes_agent_row;
 use super::selection::snapshot_cell_columns;
 use super::terminal_links::{LinkPressDecision, sgr_button_code};
 use super::{
-    App, CenterMode, CenterPart, FocusPane, FullscreenOverlay, InputTarget, KeyClaim, LaunchView,
+    App, CenterMode, FocusPane, FullscreenOverlay, InputTarget, KeyClaim, LaunchView,
     MouseReporting, OnDormant, PendingLinkClick,
 };
 use crate::keybindings::{Action, BindingScope};
@@ -122,19 +122,6 @@ impl App {
         // A terminal row's tabs are a dock strip of their own.
         if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
             return Ok(self.handle_dock_tab_action(action));
-        }
-        // A closing tab takes only the moves between tabs and its close again.
-        if self.part_closing_id(CenterPart::Main).is_some()
-            && matches!(
-                action,
-                Action::StopTab
-                    | Action::StartNewConversation
-                    | Action::MakeTabFirst
-                    | Action::MoveTabLeft
-                    | Action::MoveTabRight
-            )
-        {
-            return Ok(true);
         }
         match action {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),

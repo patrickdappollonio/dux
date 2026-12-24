@@ -950,6 +950,9 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_delete_terminal(&mut self, answer: ConfirmAnswer) -> bool {
+        // A whole-row dialog whose row changed since the last tick does
+        // nothing, rather than something other than what it said.
+        let went = self.dialog_target_went();
         let (terminal_id, whole_row, on_closing) = match &self.prompt {
             PromptState::ConfirmDeleteTerminal {
                 terminal_id,
@@ -961,8 +964,9 @@ impl App {
         };
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Confirm
+            && !(went && whole_row.is_some())
             && let Some(refused) = self.guarded_by(&asked, |app| match (&whole_row, on_closing) {
-                (Some(row), _) => app.do_delete_terminal_row(&row.row_id),
+                (Some(row), _) => app.do_delete_terminal_row(row),
                 (None, dux_core::engine::OnClosing::Leave) => app.do_delete_terminal(&terminal_id),
                 (None, dux_core::engine::OnClosing::ForceStop) => {
                     app.do_force_stop_terminal(&terminal_id)
@@ -1386,8 +1390,10 @@ impl App {
         if answer == ConfirmAnswer::Cancel || self.refuse_row_change_of(&session_id) {
             return false;
         }
-        if on_closing == dux_core::engine::OnClosing::ForceStop {
-            self.force_stop_closing_tab(&session_id, &tab_id);
+        // A tab that started closing elsewhere since the dialog opened is
+        // answered as the wire answers it: already closing.
+        if on_closing == dux_core::engine::OnClosing::ForceStop || self.is_closing(&tab_id) {
+            self.close_closing_tab(&session_id, &tab_id, on_closing);
             return false;
         }
         if let Err(in_the_way) = self.engine.check_admission(
@@ -4648,7 +4654,8 @@ mod tests {
             .map_or_default(|(_, text)| text);
         assert!(
             status.contains("Closed the first tab, Codex.")
-                && status.contains("Codex 2 took its place as the agent's first tab."),
+                && status.contains("Codex 2 took its place as the agent's first tab.")
+                && status.contains("other tabs are still running"),
             "the line must name the promotion: {status}"
         );
     }

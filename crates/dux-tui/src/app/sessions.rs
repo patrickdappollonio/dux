@@ -2303,6 +2303,9 @@ impl App {
     /// Make the selected agent's focused tab its first tab; the engine's sentence
     /// confirms it.
     pub(crate) fn make_focused_tab_first(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2338,6 +2341,9 @@ impl App {
 
     /// Start a new conversation in the selected agent's focused tab; a running tab is refused.
     pub(crate) fn start_new_conversation_in_focused_tab(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2358,6 +2364,9 @@ impl App {
     /// Stop the selected agent's focused tab: one with no process stops at once, so it does not
     /// return at startup and a start of it that waits never runs; a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2689,11 +2698,18 @@ impl App {
     /// Spawns a new terminal for the owner (project, or none) of the terminal
     /// whose row is selected in the agents list.
     pub(crate) fn spawn_terminal_for_selected_terminal(&mut self) {
-        let Some(owner) = self
-            .selected_terminal_row()
-            .and_then(|id| self.engine.companion_terminals.get(&id))
-            .map(|terminal| terminal.owner.clone())
-        else {
+        // A closing row's sibling belongs to the owner its closing tab had.
+        let Some(owner) = self.selected_terminal_row().and_then(|id| {
+            match self.engine.companion_terminals.get(&id) {
+                Some(terminal) => Some(terminal.owner.clone()),
+                None => match self.engine.closing_state(&id)? {
+                    dux_core::engine::ClosingShell::Terminal(closing) => {
+                        Some(closing.owner.clone())
+                    }
+                    dux_core::engine::ClosingShell::Tab(_) => None,
+                },
+            }
+        }) else {
             self.set_warning("No terminal selected.");
             return;
         };
@@ -3354,9 +3370,10 @@ impl App {
     /// returned for the dialog.
     pub(crate) fn do_delete_terminal_row(
         &mut self,
-        row_id: &str,
+        row: &super::WholeTerminalRow,
     ) -> Option<dux_core::engine::Attached> {
-        let on_closing = if self.terminal_row_closing_tabs(row_id) > 0 {
+        let row_id = row.row_id.as_str();
+        let on_closing = if row.closing > 0 {
             dux_core::engine::OnClosing::ForceStop
         } else {
             dux_core::engine::OnClosing::Leave
@@ -15862,7 +15879,14 @@ mod tests {
 
         app.status
             .set(now, None, crate::statusline::StatusTone::Info, "");
-        assert!(app.do_delete_terminal_row(&row_id).is_none());
+        assert!(
+            app.do_delete_terminal_row(&crate::app::WholeTerminalRow {
+                row_id: row_id.clone(),
+                open: 1,
+                closing: 0,
+            })
+            .is_none()
+        );
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
             !app.status.text().contains("op-cfg-term")

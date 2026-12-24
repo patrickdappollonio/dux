@@ -273,17 +273,19 @@ impl App {
         }))
     }
 
-    /// Force-stop closing tab `tab_id` of agent `session_id`.
-    pub(crate) fn row_force_stop_tab(
+    /// Close closing tab `tab_id` of agent `session_id` again, force-stopping
+    /// its program with `ForceStop`.
+    pub(crate) fn row_close_closing_tab(
         &mut self,
         session_id: &str,
         tab_id: &str,
+        on: dux_core::engine::OnClosing,
     ) -> Option<Result<WireCommandOutcome>> {
         let session_id = self.permitted_row(session_id)?;
         Some(self.engine.apply_wire(WireCommand::CloseAgentTab {
             session_id: session_id.to_string(),
             tab_id: tab_id.to_string(),
-            force: true,
+            force: on == dux_core::engine::OnClosing::ForceStop,
         }))
     }
 

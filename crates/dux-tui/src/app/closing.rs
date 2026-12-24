@@ -11,12 +11,23 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::components::{CardContent, Hint, PaneCardBlock, pane_hint_line_after};
-use super::{App, CenterPart, ConfirmFocus, PromptState};
-use crate::keybindings::Action;
+use super::{App, CenterPart, ConfirmFocus, FocusPane, PromptState, StatusTone};
+use crate::keybindings::{Action, BindingScope};
 use dux_core::engine::{ClosingShell, OnClosing};
 use dux_core::ids::TabIdRef;
 use dux_core::model::TerminalOwner;
 use dux_core::prose::Prose;
+
+/// How a person is told to force-stop a closing terminal or tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ForceStopRoute {
+    /// Pressing this key asks to force-stop it.
+    Key(String),
+    /// Running `close-tab` asks to force-stop it.
+    Command,
+    /// `close-tab` asks to force-stop it once the focus is on it.
+    CommandOnceFocused,
+}
 
 impl App {
     /// Whether `id` is a terminal or tab a person closed whose program has not
@@ -86,6 +97,31 @@ impl App {
         ids
     }
 
+    /// Say that closing `id` is already closing, and what closing it again
+    /// does, when anything but its force-stop was asked of it; true when it
+    /// is closing.
+    pub(crate) fn refused_as_closing(&mut self, id: &str) -> bool {
+        let Some(shell) = self.engine.closing_state(id) else {
+            return false;
+        };
+        let text = shell.already_closing();
+        self.set_status_text(StatusTone::Warning, text);
+        true
+    }
+
+    /// [`Self::refused_as_closing`] for the selected agent's tab on screen.
+    pub(crate) fn refused_as_closing_tab(&mut self) -> bool {
+        self.part_closing_id(CenterPart::Main)
+            .is_some_and(|id| self.refused_as_closing(&id))
+    }
+
+    /// [`Self::refused_as_closing`] for the terminal the dock or a terminal
+    /// row shows.
+    pub(crate) fn refused_as_closing_terminal(&mut self) -> bool {
+        self.focused_terminal_to_close()
+            .is_some_and(|id| self.refused_as_closing(&id))
+    }
+
     /// The closing terminal or tab `part` shows, when it shows one.
     pub(crate) fn part_closing_id(&self, part: CenterPart) -> Option<String> {
         let id = match part {
@@ -98,15 +134,28 @@ impl App {
         self.is_closing(&id).then_some(id)
     }
 
-    /// Whether the list row of closing terminal `id` passes a live sidebar
-    /// query, by the label it had.
-    pub(crate) fn closing_row_matches_filter(&self, id: &str, query: &str) -> bool {
+    /// Whether closing terminal `id` passes a live sidebar query, by what a
+    /// live terminal is matched by: its label, its owner and its project.
+    pub(crate) fn closing_terminal_matches_filter(&self, id: &str, query: &str) -> bool {
         match self.engine.closing_state(id) {
-            Some(ClosingShell::Terminal(terminal)) => {
-                dux_core::agent_search::matches_terminal(&terminal.label, None, "", "", query)
-            }
+            Some(ClosingShell::Terminal(terminal)) => dux_core::agent_search::matches_terminal(
+                &terminal.label,
+                None,
+                &self.closing_owner_label(id, &terminal.owner),
+                &self.owner_project_name(&terminal.owner),
+                query,
+            ),
             Some(ClosingShell::Tab(_)) | None => false,
         }
+    }
+
+    /// The owner a closing terminal's list row names, as a live one's does.
+    pub(crate) fn closing_owner_label(&self, id: &str, owner: &TerminalOwner) -> String {
+        let spawn_dir = self
+            .engine
+            .closing_spawn_dir(id)
+            .unwrap_or_else(|| std::path::Path::new(""));
+        self.owner_label(owner, spawn_dir)
     }
 
     /// The label closing terminal or tab `id` goes by.
@@ -117,15 +166,65 @@ impl App {
         })
     }
 
-    /// The key that closes `id` again, which force-stops it; empty when the
-    /// action has no key.
-    fn force_stop_key(&self, id: &str) -> String {
-        match self.engine.closing_state(id) {
-            Some(ClosingShell::Tab(_)) => self.bindings.label_for(Action::CloseTab),
-            Some(ClosingShell::Terminal(_)) | None => {
-                self.bindings.label_for(Action::DeleteSession)
-            }
+    /// How the card shown for closing `id` tells a person to force-stop it,
+    /// with the focus as it is: a key only when pressing it asks to force-stop
+    /// this very thing, else the command.
+    pub(crate) fn force_stop_route(&self, id: &str) -> ForceStopRoute {
+        let keys: &[Action] = match self.engine.closing_state(id) {
+            Some(ClosingShell::Terminal(_)) => &[Action::DeleteSession, Action::CloseTab],
+            Some(ClosingShell::Tab(_)) => &[Action::CloseTab],
+            None => &[],
+        };
+        if let Some(key) = keys
+            .iter()
+            .filter(|action| self.key_force_stops(**action, id))
+            .map(|action| self.bindings.label_for(*action))
+            .find(|label| !label.is_empty())
+        {
+            return ForceStopRoute::Key(key);
         }
+        if self.close_tab_command_reaches(id) {
+            ForceStopRoute::Command
+        } else {
+            ForceStopRoute::CommandOnceFocused
+        }
+    }
+
+    /// Whether pressing `action`'s key now opens the force-stop of closing
+    /// `id` itself, and not of its whole row, another tab, or its agent.
+    fn key_force_stops(&self, action: Action, id: &str) -> bool {
+        let scope = match self.focus {
+            FocusPane::Left => BindingScope::Left,
+            FocusPane::Center => BindingScope::Center,
+            FocusPane::Files => return false,
+        };
+        if !self.bindings.binds_in(action, scope) {
+            return false;
+        }
+        match (action, self.focus) {
+            // On a terminal row the list's delete closes the whole row.
+            (Action::DeleteSession, FocusPane::Left) => {
+                self.selected_row_first_tab().is_some()
+                    && self.selected_terminal_row_tabs() == [id.to_string()]
+            }
+            (Action::DeleteSession, FocusPane::Center) => {
+                self.focused_terminal_to_close().as_deref() == Some(id)
+            }
+            (Action::CloseTab, FocusPane::Center) => self.close_tab_command_reaches(id),
+            _ => false,
+        }
+    }
+
+    /// Whether `close-tab`, and the close-tab key in the center pane, would
+    /// act on closing `id` with the focus as it is.
+    fn close_tab_command_reaches(&self, id: &str) -> bool {
+        if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
+            return self.focused_terminal_to_close().as_deref() == Some(id);
+        }
+        matches!(self.engine.closing_state(id), Some(ClosingShell::Tab(_)))
+            && self
+                .selected_session()
+                .is_some_and(|session| self.focused_tab_id(&session.id) == id)
     }
 
     /// The card a pane shows in place of closing terminal or tab `id`: that it
@@ -137,31 +236,26 @@ impl App {
         let Some(shell) = self.engine.closing_state(id) else {
             return;
         };
-        let label = self.closing_label(id).unwrap_or_default();
-        let closing = match shell {
-            ClosingShell::Terminal(_) => Prose::new()
-                .text("Terminal ")
-                .name(label)
-                .text(" is closing: dux is waiting for its shell to exit."),
-            ClosingShell::Tab(_) => Prose::new()
-                .text("The ")
-                .name(label)
-                .text(" tab is closing: dux is waiting for its program to exit."),
-        };
-        let key = self.force_stop_key(id);
-        let again = if key.is_empty() {
-            CardContent::Sentence(
+        let (kind, label) = shell.prose_parts();
+        let closing = dux_core::closing_prose::closing_prose(kind, &label);
+        let again = match self.force_stop_route(id) {
+            ForceStopRoute::Key(key) => CardContent::KeyHint {
+                before: "Press ".to_string(),
+                key,
+                after: " to force-stop it now.".to_string(),
+            },
+            ForceStopRoute::Command => CardContent::Sentence(
                 Prose::new()
                     .text("Run ")
                     .name("close-tab")
                     .text(" again to force-stop it now."),
-            )
-        } else {
-            CardContent::KeyHint {
-                before: "Press ".to_string(),
-                key,
-                after: " to force-stop it now.".to_string(),
-            }
+            ),
+            ForceStopRoute::CommandOnceFocused => CardContent::Sentence(
+                Prose::new()
+                    .text("Move the focus to it, then run ")
+                    .name("close-tab")
+                    .text(" to force-stop it now."),
+            ),
         };
         let blocks = [
             PaneCardBlock::new(RANK_CLOSING, CardContent::Sentence(closing)),
@@ -173,11 +267,9 @@ impl App {
     /// The hint bar under a closing thing's card.
     pub(super) fn closing_hint_line(&self, id: &str, width: u16) -> Line<'static> {
         let lead = Span::styled("Closing.", Style::default().fg(self.theme.session_detached));
-        let key = self.force_stop_key(id);
-        let hints = if key.is_empty() {
-            Vec::new()
-        } else {
-            vec![Hint::key(key, "force-stop").pinned()]
+        let hints = match self.force_stop_route(id) {
+            ForceStopRoute::Key(key) => vec![Hint::key(key, "force-stop").pinned()],
+            ForceStopRoute::Command | ForceStopRoute::CommandOnceFocused => Vec::new(),
         };
         pane_hint_line_after(&self.theme, lead, &hints, width)
     }
@@ -215,10 +307,11 @@ impl App {
         };
     }
 
-    /// Force-stop closing tab `tab_id` of agent `session_id`, which the force
-    /// dialog confirmed.
-    pub(crate) fn force_stop_closing_tab(&mut self, session_id: &str, tab_id: &str) {
-        let Some(sent) = self.row_force_stop_tab(session_id, tab_id) else {
+    /// Close closing tab `tab_id` of agent `session_id` again: `ForceStop`, which
+    /// the force dialog confirmed, force-stops its program, and `Leave` says it
+    /// is already closing.
+    pub(crate) fn close_closing_tab(&mut self, session_id: &str, tab_id: &str, on: OnClosing) {
+        let Some(sent) = self.row_close_closing_tab(session_id, tab_id, on) else {
             return;
         };
         match sent {
@@ -300,9 +393,40 @@ mod tests {
     }
 
     fn row_app_with(bindings: crate::keybindings::RuntimeBindings, tabs: usize) -> (App, String) {
+        row_app_running(bindings, tabs, &["cat"])
+    }
+
+    /// A shell that ignores the signals a close sends, so it stays closing
+    /// until it is force-stopped; it prints once it ignores them.
+    const STUBBORN: &str = "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done";
+
+    /// [`row_app`] whose shells ignore a close's signals.
+    fn stubborn_row_app(tabs: usize) -> (App, String) {
+        let (app, row) = row_app_running(default_bindings(), tabs, &["sh", "-c", STUBBORN]);
+        for tab in &app.engine.terminal_rows.get(&row).expect("the row").tabs {
+            wait_for_output(&app.engine.companion_terminals[tab].client);
+        }
+        (app, row)
+    }
+
+    /// Wait for a program to print, which a stubborn one does once it ignores
+    /// the signals, so a close cannot overtake its trap.
+    fn wait_for_output(client: &dux_core::pty::PtyClient) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.has_output() {
+            assert!(Instant::now() < deadline, "the program never printed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn row_app_running(
+        bindings: crate::keybindings::RuntimeBindings,
+        tabs: usize,
+        command: &[&str],
+    ) -> (App, String) {
         let mut app = test_app(bindings);
-        app.engine.config.terminal.command = "cat".to_string();
-        app.engine.config.terminal.args = Vec::new();
+        app.engine.config.terminal.command = command[0].to_string();
+        app.engine.config.terminal.args = command[1..].iter().map(ToString::to_string).collect();
         let (first, _) = app
             .engine
             .create_standalone_terminal(24, 80)
@@ -329,9 +453,22 @@ mod tests {
     /// The test agent running, with `terminals` terminals running `cat` in its
     /// dock, selected, with focus on the center pane.
     fn dock_app(terminals: usize) -> App {
+        dock_app_running(terminals, &["cat"])
+    }
+
+    /// [`dock_app`] whose shells ignore a close's signals.
+    fn stubborn_dock_app(terminals: usize) -> App {
+        let app = dock_app_running(terminals, &["sh", "-c", STUBBORN]);
+        for terminal in app.engine.companion_terminals.values() {
+            wait_for_output(&terminal.client);
+        }
+        app
+    }
+
+    fn dock_app_running(terminals: usize, command: &[&str]) -> App {
         let mut app = test_app(default_bindings());
-        app.engine.config.terminal.command = "cat".to_string();
-        app.engine.config.terminal.args = Vec::new();
+        app.engine.config.terminal.command = command[0].to_string();
+        app.engine.config.terminal.args = command[1..].iter().map(ToString::to_string).collect();
         let session_id = app.engine.sessions[0].id.clone();
         let slot = app.engine.sessions[0].slot_tab_id().as_str().to_string();
         let worktree = std::env::temp_dir();
@@ -389,6 +526,21 @@ mod tests {
         app.set_focused_tab(&session_id, "tab-1");
         app.reconcile_center_target();
         (app, session_id)
+    }
+
+    /// Run a program that ignores a close's signals in tab `tab_id`.
+    fn stubborn_tab(app: &mut App, tab_id: &str) {
+        let client = dux_core::pty::PtyClient::spawn(
+            "/bin/sh",
+            &["-c".to_string(), STUBBORN.to_string()],
+            &std::env::temp_dir(),
+            24,
+            80,
+            1_000,
+        )
+        .expect("spawn");
+        wait_for_output(&client);
+        app.engine.providers.insert(TabId::new(tab_id), client);
     }
 
     fn agent_item(app: &App) -> usize {
@@ -683,18 +835,24 @@ mod tests {
         assert_eq!(shown.key.as_deref(), Some(key.as_str()));
         assert_eq!(shown.tone, StatusTone::Busy.as_wire());
 
+        assert!(app.engine.status_op_is_live(&key), "the busy is live work");
+
         reap_until_gone(&mut app, &closed);
         let under = statuses_under(&app, &key);
         assert_eq!(under.len(), 1, "{under:?}");
         assert_eq!(under[0].0, StatusTone::Info.as_wire());
         assert!(under[0].1.starts_with("Closed terminal"), "{under:?}");
+        assert!(
+            !app.engine.status_op_is_live(&key),
+            "its final retired the live key"
+        );
     }
 
     // ---- Outcome 4: the close binding asks to force-stop ----
 
     #[test]
     fn the_close_binding_on_a_closing_row_asks_to_force_stop_it() {
-        let (mut app, _row) = row_app(1);
+        let (mut app, _row) = stubborn_row_app(1);
         let closed = close_shown_terminal(&mut app);
         app.focus = FocusPane::Left;
         app.handle_key(close_key()).unwrap();
@@ -718,14 +876,14 @@ mod tests {
             app.engine
                 .pending_closes
                 .iter()
-                .any(|close| close.forced_on_request),
+                .any(dux_core::engine::PendingClose::is_forced),
             "confirming sends the close with force"
         );
     }
 
     #[test]
     fn the_close_binding_on_a_closing_dock_terminal_asks_to_force_stop_it() {
-        let mut app = dock_app(2);
+        let mut app = stubborn_dock_app(2);
         app.session_surface = dux_core::model::SessionSurface::Terminal;
         let closed = close_shown_terminal(&mut app);
         app.show_dock_terminal(&closed);
@@ -737,7 +895,7 @@ mod tests {
             app.engine
                 .pending_closes
                 .iter()
-                .any(|close| close.forced_on_request),
+                .any(dux_core::engine::PendingClose::is_forced),
             "confirming sends the close with force"
         );
     }
@@ -745,6 +903,7 @@ mod tests {
     #[test]
     fn closing_a_closing_agent_tab_asks_to_force_stop_it() {
         let (mut app, _session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
         close_shown_tab(&mut app);
         app.set_focused_tab(&app.engine.sessions[0].id.clone(), "tab-1");
         app.close_focused_tab_prompt();
@@ -756,7 +915,7 @@ mod tests {
             app.engine
                 .pending_closes
                 .iter()
-                .any(|close| close.forced_on_request),
+                .any(dux_core::engine::PendingClose::is_forced),
             "confirming sends the close with force"
         );
     }
@@ -842,20 +1001,358 @@ mod tests {
         );
     }
 
+    /// The close-tab key is bound in no pane, so pressing it reaches nothing,
+    /// and the tab card names the command that does.
     #[test]
-    fn the_tab_card_names_the_rebound_close_tab_key() {
+    fn the_tab_card_names_close_tab_when_no_key_reaches_it() {
         let bindings = bindings_with_overrides(&[(Action::CloseTab, &["ctrl-w"])]);
         let (mut app, session_id) = tab_app_with(bindings);
         close_shown_tab(&mut app);
         app.set_focused_tab(&session_id, "tab-1");
         let label = app.bindings.label_for(Action::CloseTab);
 
-        let screen = draw(&mut app);
+        let line = card_instruction(&draw(&mut app));
+        assert!(!line.contains(&label), "{line}");
+        assert!(line.contains("Run close-tab again"), "{line}");
+    }
+
+    /// The card's sentence that says how to force-stop, read across the rows
+    /// it wraps over with the box drawing and the chips' padding taken out.
+    fn card_instruction(screen: &[String]) -> String {
+        let flat = screen
+            .join(" ")
+            .replace(['│', '╭', '╮', '╰', '╯', '─'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let end = flat
+            .find("to force-stop it now.")
+            .unwrap_or_else(|| panic!("no instruction on the card: {screen:#?}"));
+        let start = flat[..end]
+            .rfind("exit.")
+            .map_or(0, |at| at + "exit.".len());
+        flat[start..end + "to force-stop it now.".len()]
+            .trim()
+            .to_string()
+    }
+
+    // ---- The card names a key only where the key force-stops it ----
+
+    #[test]
+    fn a_closing_tab_of_a_row_with_a_live_tab_names_close_tab_with_the_list_focused() {
+        let (mut app, row) = stubborn_row_app(2);
+        let closed = close_shown_terminal(&mut app);
+        app.terminal_row_shown.insert(row, closed);
+        app.focus = FocusPane::Left;
+        let key = app.bindings.label_for(Action::DeleteSession);
+
+        let line = card_instruction(&draw(&mut app));
+
         assert!(
-            screen
-                .iter()
-                .any(|line| line.contains(&label) && line.contains("force-stop")),
-            "the card names {label}: {screen:#?}"
+            !line.contains(&key),
+            "{key} opens the whole row's dialog here: {line}"
         );
+        assert!(line.contains("close-tab"), "{line}");
+    }
+
+    #[test]
+    fn a_closing_dock_terminal_with_the_agent_focused_names_no_key() {
+        let mut app = stubborn_dock_app(2);
+        app.session_surface = dux_core::model::SessionSurface::Terminal;
+        let closed = close_shown_terminal(&mut app);
+        app.show_dock_terminal(&closed);
+        app.session_surface = dux_core::model::SessionSurface::Agent;
+        let key = app.bindings.label_for(Action::DeleteSession);
+
+        let line = card_instruction(&draw(&mut app));
+
+        assert!(!line.contains(&key), "{key} deletes the agent here: {line}");
+        assert!(
+            line.contains("Move the focus to it, then run close-tab"),
+            "{line}"
+        );
+    }
+
+    // ---- Every action on a closing thing says why it did nothing ----
+
+    #[test]
+    fn tab_commands_on_a_closing_tab_say_it_is_closing() {
+        let (mut app, session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
+        close_shown_tab(&mut app);
+        app.set_focused_tab(&session_id, "tab-1");
+        for command in [
+            "stop-agent-tab",
+            "start-new-conversation",
+            "make-first-tab",
+            "move-tab-left",
+            "move-tab-right",
+        ] {
+            app.status.set(Instant::now(), None, StatusTone::Info, "");
+
+            app.execute_command(command).unwrap();
+
+            let said = app.status.text();
+            assert!(said.contains("is already closing"), "{command}: {said}");
+            assert!(!said.contains("unknown"), "{command}: {said}");
+            assert!(app.engine.closing_state("tab-1").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn moving_a_closing_dock_terminal_says_it_is_closing() {
+        let mut app = stubborn_dock_app(2);
+        app.session_surface = dux_core::model::SessionSurface::Terminal;
+        let closed = close_shown_terminal(&mut app);
+        app.show_dock_terminal(&closed);
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+
+        app.execute_command("move-tab-left").unwrap();
+
+        assert!(
+            app.status.text().contains("is already closing"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn a_new_terminal_from_a_closing_row_opens_one_for_its_owner() {
+        let (mut app, _row) = stubborn_row_app(1);
+        close_shown_terminal(&mut app);
+        app.focus = FocusPane::Left;
+
+        app.spawn_terminal_for_selected_terminal();
+
+        assert_eq!(
+            app.engine.companion_terminals.len(),
+            1,
+            "{}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn a_new_tab_on_a_closing_row_says_why_it_opened_none() {
+        let (mut app, row) = stubborn_row_app(1);
+        close_shown_terminal(&mut app);
+        app.focus = FocusPane::Left;
+
+        app.execute_command("add-terminal-tab").unwrap();
+
+        assert_eq!(
+            app.engine
+                .terminal_rows
+                .get(&row)
+                .expect("the row")
+                .tabs
+                .len(),
+            1
+        );
+        assert!(
+            app.status.text().contains("is closing"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    // ---- Dialogs close when what they would do changes ----
+
+    #[test]
+    fn the_whole_row_dialog_closes_when_its_last_live_tab_closes_elsewhere() {
+        let (mut app, row) = stubborn_row_app(2);
+        let closed = close_shown_terminal(&mut app);
+        app.focus = FocusPane::Left;
+        app.confirm_close_terminal_row();
+        assert!(
+            matches!(
+                app.prompt,
+                PromptState::ConfirmDeleteTerminal {
+                    whole_row: Some(_),
+                    ..
+                }
+            ),
+            "test premise: the whole-row dialog is up"
+        );
+        let live = app
+            .open_terminal_row_tabs(&row)
+            .into_iter()
+            .find(|tab| *tab != closed)
+            .expect("the live tab");
+
+        app.engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: live,
+                force: false,
+            })
+            .expect("closed elsewhere");
+        app.drain_events();
+
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn a_polite_close_tab_dialog_closes_when_its_tab_starts_closing_elsewhere() {
+        let (mut app, session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
+        app.close_focused_tab_prompt();
+        assert!(
+            matches!(app.prompt, PromptState::ConfirmCloseTab { .. }),
+            "test premise: the close dialog is up"
+        );
+
+        app.engine
+            .close_tab(&session_id, "tab-1")
+            .expect("closed elsewhere");
+        app.drain_events();
+
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn a_polite_close_of_a_tab_closing_elsewhere_says_already_closing() {
+        let (mut app, session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
+        app.close_focused_tab_prompt();
+        app.engine
+            .close_tab(&session_id, "tab-1")
+            .expect("closed elsewhere");
+
+        app.resolve_confirm_close_tab(ConfirmAnswer::Confirm);
+
+        let said = app.status.text();
+        assert!(said.contains("is already closing"), "{said}");
+        assert!(!said.contains("unknown"), "{said}");
+    }
+
+    // ---- A closing row keeps its place and its search ----
+
+    #[test]
+    fn a_closing_row_sorts_by_its_output_time_as_it_was_closed() {
+        let (mut app, _row) = stubborn_row_app(1);
+        let shown = app.active_terminal_id.clone().expect("a terminal");
+        let printed = chrono::Utc::now() - chrono::Duration::minutes(3);
+        app.engine
+            .terminal_activity_at
+            .insert(shown.clone(), printed);
+        close_shown_terminal(&mut app);
+
+        let facts = app.list_terminal_facts(std::slice::from_ref(&shown));
+
+        assert_eq!(facts[0].updated_at, printed);
+    }
+
+    #[test]
+    fn a_closing_project_terminal_row_matches_a_search_for_its_project() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.terminal.command = "sh".to_string();
+        app.engine.config.terminal.args = vec!["-c".to_string(), STUBBORN.to_string()];
+        let project = app.engine.projects[0].clone();
+        let (id, _) = app
+            .engine
+            .create_project_terminal(&project.id, 24, 80)
+            .expect("a project terminal");
+        wait_for_output(&app.engine.companion_terminals[&id].client);
+        app.engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: id,
+                force: false,
+            })
+            .expect("closed");
+
+        app.agent_filter = Some(crate::app::TextInput::with_text(project.name.clone()));
+        app.rebuild_left_items();
+
+        assert_eq!(
+            terminal_items(&app).len(),
+            1,
+            "the closing row matches by its project"
+        );
+    }
+
+    // ---- What the agent pane and its strips count and name ----
+
+    #[test]
+    fn the_agent_pane_does_not_count_a_closing_terminal() {
+        let mut app = stubborn_dock_app(2);
+        app.session_surface = dux_core::model::SessionSurface::Terminal;
+        close_shown_terminal(&mut app);
+
+        let title = app.center_pane_agent_title();
+
+        assert!(title.ends_with("(+ 1 terminal)"), "{title}");
+    }
+
+    #[test]
+    fn a_closing_tab_and_a_live_tab_never_share_a_label() {
+        let (mut app, session_id) = tab_app();
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        stubborn_tab(&mut app, &slot);
+        app.set_focused_tab(&session_id, &slot);
+        app.close_focused_tab_prompt();
+        app.resolve_confirm_close_tab(ConfirmAnswer::Confirm);
+        assert!(app.engine.closing_state(&slot).is_some(), "test premise");
+
+        let session = app.engine.sessions[0].clone();
+        let strip = app.strip_tab_ids(&session_id);
+        let items = app.tab_strip_items(&session, &strip);
+
+        let closing: Vec<String> = items
+            .iter()
+            .filter(|item| item.life == crate::app::render::PillLife::Closing)
+            .map(|item| item.label.trim_end_matches(" · Closing").to_string())
+            .collect();
+        let live: Vec<&String> = items
+            .iter()
+            .filter(|item| item.life == crate::app::render::PillLife::Open)
+            .map(|item| &item.label)
+            .collect();
+        assert_eq!(closing.len(), 1, "{closing:?} beside {live:?}");
+        assert!(!live.contains(&&closing[0]), "{closing:?} beside {live:?}");
+    }
+
+    #[test]
+    fn a_closing_pill_and_its_word_wear_the_detached_colour() {
+        let (mut app, _session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
+        close_shown_tab(&mut app);
+        let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        let buffer = terminal.backend().buffer();
+        let list = app.mouse_layout.left_list;
+        let row = (0..buffer.area.height)
+            .find(|&y| {
+                (list.right()..buffer.area.width)
+                    .any(|x| buffer[(x, y)].symbol() == crate::theme::CLOSING_GLYPH)
+            })
+            .expect("a closing pill in the strip");
+        let glyph = (list.right()..buffer.area.width)
+            .find(|&x| buffer[(x, row)].symbol() == crate::theme::CLOSING_GLYPH)
+            .expect("the glyph");
+        assert_eq!(buffer[(glyph, row)].fg, app.theme.session_detached);
+        let word = (glyph..buffer.area.width.saturating_sub(7))
+            .find(|&x| {
+                (0..7)
+                    .map(|i| buffer[(x + i, row)].symbol())
+                    .collect::<String>()
+                    == "Closing"
+            })
+            .expect("the word Closing on the pill");
+        assert_eq!(buffer[(word, row)].fg, app.theme.session_detached);
+    }
+
+    #[test]
+    fn a_reaped_closing_tab_on_screen_lands_on_its_neighbour() {
+        let (mut app, session_id) = tab_app();
+        close_shown_tab(&mut app);
+        app.set_focused_tab(&session_id, "tab-1");
+        draw(&mut app);
+
+        reap_until_gone(&mut app, "tab-1");
+        draw(&mut app);
+
+        let shown = app.focused_tab_id(&session_id);
+        assert_eq!(shown, app.engine.sessions[0].slot_tab_id().to_string());
+        assert!(app.engine.tab_is_live(TabIdRef::new(&shown)));
     }
 }

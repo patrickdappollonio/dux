@@ -3363,27 +3363,12 @@ impl App {
         else {
             return None;
         };
-        let (standalone, owner_name) = match &terminal.owner {
-            dux_core::model::TerminalOwner::Standalone => (
-                true,
-                self.engine
-                    .closing_spawn_dir(id)
-                    .map_or_default(dux_core::home_path::shorten_home),
-            ),
-            dux_core::model::TerminalOwner::Project(project_id) => (
-                false,
-                self.engine
-                    .projects
-                    .iter()
-                    .find(|project| &project.id == project_id)
-                    .map_or_else(|| project_id.clone(), |project| project.name.clone()),
-            ),
-            dux_core::model::TerminalOwner::Session(session_id) => (
-                false,
-                self.engine
-                    .session_by_id(session_id)
-                    .map_or_else(|| session_id.clone(), AgentSession::display_label),
-            ),
+        // The owner is read the way the list's search reads it.
+        let owner_name = self.closing_owner_label(id, &terminal.owner);
+        let standalone = match &terminal.owner {
+            dux_core::model::TerminalOwner::Standalone => true,
+            dux_core::model::TerminalOwner::Project(_)
+            | dux_core::model::TerminalOwner::Session(_) => false,
         };
         Some(TerminalSidebarRow {
             id: id.to_string(),
@@ -4630,22 +4615,30 @@ impl App {
 
     /// One pill's worth of state per tab; each animation predicate carries the same
     /// Active guard `any_row_animating` uses, or an unpolled animation freezes mid-cycle.
-    fn tab_strip_items(&self, session: &AgentSession, strip: &[String]) -> Vec<TabStripItem> {
-        // A closing tab keeps the label it had when it was closed; the others are
-        // numbered among themselves.
+    pub(super) fn tab_strip_items(
+        &self,
+        session: &AgentSession,
+        strip: &[String],
+    ) -> Vec<TabStripItem> {
+        // Closing tabs are numbered with the others, so a tab that closes does
+        // not hand its label to one that runs on.
         let tab_ids: Vec<&String> = strip.iter().filter(|id| !self.is_closing(id)).collect();
-        let providers: Vec<String> = tab_ids
+        let providers: Vec<String> = strip
             .iter()
-            .map(|id| self.tab_provider_label(session, id))
+            .map(|id| match self.engine.closing_state(id) {
+                Some(dux_core::engine::ClosingShell::Tab(tab)) => tab.provider.as_str().to_string(),
+                _ => self.tab_provider_label(session, id),
+            })
             .collect();
-        let keyed: Vec<(&str, i64)> = tab_ids
+        let keyed: Vec<(&str, i64)> = strip
             .iter()
             .zip(&providers)
             .map(|(id, provider)| {
-                (
-                    provider.as_str(),
-                    self.engine.tab_created_ms(session, TabIdRef::new(id)),
-                )
+                let created = match self.engine.closing_state(id) {
+                    Some(dux_core::engine::ClosingShell::Tab(tab)) => tab.created_ms,
+                    _ => self.engine.tab_created_ms(session, TabIdRef::new(id)),
+                };
+                (provider.as_str(), created)
             })
             .collect();
         let labels: Vec<String> = tab_labels(&keyed);
@@ -4653,17 +4646,14 @@ impl App {
         let attention_on = self.engine.config.ui.attention_indicator && session_active;
         let glyph_tone = self.theme.session_dot(session.status).1;
         let session_ref = SessionIdRef::new(&session.id);
-        let mut labels = tab_ids.iter().zip(labels);
         strip
             .iter()
-            .filter_map(|id| {
-                if let Some(dux_core::engine::ClosingShell::Tab(tab)) =
-                    self.engine.closing_state(id)
-                {
-                    return Some(TabStripItem::closing(id, &tab.label, glyph_tone));
+            .zip(labels)
+            .map(|(id, label)| {
+                if self.is_closing(id) {
+                    return TabStripItem::closing(id, &label, glyph_tone);
                 }
-                let (_, label) = labels.next()?;
-                Some(TabStripItem {
+                TabStripItem {
                     working: session_active && self.engine.is_agent_streaming(id),
                     needs_attention: attention_on && self.engine.tab_needs_attention(id),
                     failed: self.engine.tab_status(id).failed.filter(|_| session_active),
@@ -4673,7 +4663,7 @@ impl App {
                     label,
                     glyph_tone,
                     life: PillLife::Open,
-                })
+                }
             })
             .collect()
     }
@@ -10375,15 +10365,12 @@ impl App {
         else {
             return;
         };
-        // A row's tabs are read as they are now, so a tab that closed while the
-        // dialog is up is not counted.
+        // The counts the dialog opened with: it closes itself once they change.
         let row_tabs = whole_row
             .as_ref()
             .map(|row| self.open_terminal_row_tabs(&row.row_id));
-        let closing = whole_row
-            .as_ref()
-            .map_or(0, |row| self.terminal_row_closing_tabs(&row.row_id));
-        let live = row_tabs.as_ref().map_or(1, Vec::len);
+        let closing = whole_row.as_ref().map_or(0, |row| row.closing);
+        let live = whole_row.as_ref().map_or(1, |row| row.open);
         let label = row_tabs
             .as_ref()
             .and_then(|tabs| tabs.first())
@@ -10405,7 +10392,7 @@ impl App {
             (false, false) => ("Close Terminal", "Close terminal".to_string()),
         };
         let mut lines = self.prose_body(&if force_only {
-            force_stop_terminal_prose(&label, tab_count)
+            dux_core::closing_prose::force_stop_terminal_prose(&label, tab_count)
         } else {
             dux_core::terminal_prose::close_terminal_prose(&label, tab_count)
         });
@@ -10415,17 +10402,9 @@ impl App {
             foreground_cmd.as_deref(),
         );
         if force_only {
-            running.push(Prose::new().text(
-                "It is already closing. dux stops it now instead of waiting for it to exit, \
-                 and anything still running in it is gone.",
-            ));
+            running.push(dux_core::closing_prose::force_stop_terminal_note());
         } else if closing > 0 {
-            running.push(Prose::new().text(match closing {
-                1 => "One of them is already closing; closing the row force-stops it.".to_string(),
-                more => {
-                    format!("{more} of them are already closing; closing the row force-stops them.")
-                }
-            }));
+            running.push(dux_core::closing_prose::row_closing_tabs_note(closing));
         }
         let inner_width = confirm_inner_width(frame.area());
         for warning in &running {
@@ -10575,22 +10554,13 @@ impl App {
             .engine
             .session_by_id(session_id)
             .map_or_else(|| session_id.clone(), AgentSession::display_label);
-        let mut lines = vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::raw(" Force-stop the "),
-                name_chip(provider_label, &self.theme),
-                Span::raw(" tab on "),
-                name_chip(&agent_name, &self.theme),
-                Span::raw("?"),
-            ]),
-            Line::from(""),
-        ];
+        let mut lines = self.prose_body(&dux_core::closing_prose::force_stop_tab_prose(
+            provider_label,
+            &agent_name,
+        ));
+        lines.push(Line::from(""));
         lines.extend(self.hanging_prose_lines(
-            &Prose::new().text(
-                "It is already closing. dux stops its program now instead of waiting for it \
-                 to exit.",
-            ),
+            &dux_core::closing_prose::force_stop_tab_note(),
             Style::default().fg(self.theme.warning_fg),
             " ",
             confirm_inner_width(frame.area()),
@@ -16227,7 +16197,12 @@ impl App {
                 remote_viewers_segment(self.pty_browser_count(&self.focused_tab_id(&session.id)))
                     .map_or_default(|segment| format!(" · {segment}"));
             let base = format!("{base}{remote}");
-            let count = self.visible_dock_terminal_ids(&session.id).len();
+            // Its terminals that run: a closing one is no longer one of them.
+            let count = self
+                .visible_dock_terminal_ids(&session.id)
+                .iter()
+                .filter(|id| !self.is_closing(id))
+                .count();
             if count > 0 {
                 return format!("{base} (+ {})", count_of(count, "terminal"));
             }
@@ -17277,17 +17252,6 @@ fn confirm_close_tab_tail(
     successor: Option<&str>,
 ) -> String {
     confirm_close_tab_tail_prose(effect, on_close, successor).plain()
-}
-
-/// The question of a force-stop of closing terminal `label`, and of the other
-/// tabs of its row when it has `tabs` of them.
-fn force_stop_terminal_prose(label: &str, tabs: usize) -> Prose {
-    let prose = Prose::new().text("Force-stop terminal ").name(label);
-    match tabs.saturating_sub(1) {
-        0 => prose.text("?"),
-        1 => prose.text(" and its other tab?"),
-        more => prose.text(format!(" and its other {more} tabs?")),
-    }
 }
 
 /// What closing the tab costs, with the successor tab marked as a name; `on_close` says

@@ -5032,11 +5032,14 @@ pub(crate) struct DrawnTabStrip {
     pub(crate) focused: String,
 }
 
-/// Closing a whole terminal row: its id in the engine. The dialog reads the row's
-/// tabs as they are each time it is drawn.
+/// Closing a whole terminal row: its id in the engine, and how many of its tabs
+/// were open and closing when the dialog opened, which is what the dialog says
+/// it closes and force-stops; it closes itself once either count changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WholeTerminalRow {
     pub(crate) row_id: String,
+    pub(crate) open: usize,
+    pub(crate) closing: usize,
 }
 
 /// Which of an agent's strips: its provider tabs or its terminal dock. A terminal
@@ -8130,12 +8133,12 @@ impl App {
             .iter()
             .map(|id| {
                 query.as_deref().is_none_or(|query| {
-                    self.terminal_row_tabs(id).iter().any(|tab| {
-                        self.engine
-                            .companion_terminals
-                            .get(tab)
-                            .is_some_and(|terminal| self.terminal_matches_filter(terminal, query))
-                    }) || self.closing_row_matches_filter(id, query)
+                    self.terminal_row_strip_tabs(id).iter().any(|tab| {
+                        match self.engine.companion_terminals.get(tab) {
+                            Some(terminal) => self.terminal_matches_filter(terminal, query),
+                            None => self.closing_terminal_matches_filter(tab, query),
+                        }
+                    })
                 })
             })
             .collect();
@@ -8201,10 +8204,30 @@ impl App {
                 if let Some(dux_core::engine::ClosingShell::Terminal(closing)) =
                     self.engine.closing_state(id)
                 {
+                    // A row whose every tab is closing sorts by what its tabs
+                    // were as they were closed.
+                    let tabs: Vec<&dux_core::engine::ClosingTerminal> = self
+                        .terminal_row_strip_tabs(id)
+                        .iter()
+                        .filter_map(|tab| match self.engine.closing_state(tab) {
+                            Some(dux_core::engine::ClosingShell::Terminal(terminal)) => {
+                                Some(terminal)
+                            }
+                            Some(dux_core::engine::ClosingShell::Tab(_)) | None => None,
+                        })
+                        .collect();
                     return Some(dux_core::flat_list::TerminalRowFacts {
                         name: &closing.label,
-                        created_at: closing.created_at,
-                        updated_at: closing.created_at,
+                        created_at: tabs
+                            .iter()
+                            .map(|tab| tab.created_at)
+                            .min()
+                            .unwrap_or(closing.created_at),
+                        updated_at: tabs
+                            .iter()
+                            .map(|tab| tab.updated_at)
+                            .max()
+                            .unwrap_or(closing.updated_at),
                         busy: false,
                         after_agent: self.engine.terminal_list_after(id),
                     });
@@ -9580,7 +9603,13 @@ impl App {
     /// The owner element on a terminal row's second line, resolved once so the renderer and the
     /// sidebar filter can never disagree about what a row says; exhaustive over the owner kinds.
     pub(crate) fn terminal_owner_label(&self, terminal: &CompanionTerminal) -> String {
-        match &terminal.owner {
+        self.owner_label(&terminal.owner, terminal.client.spawn_dir())
+    }
+
+    /// [`Self::terminal_owner_label`] for a terminal of `owner` started in
+    /// `spawn_dir`, live or closing.
+    pub(crate) fn owner_label(&self, owner: &TerminalOwner, spawn_dir: &std::path::Path) -> String {
+        match owner {
             // A companion terminal shows `agent@project`; a project terminal
             // shows just the project name (it has no agent).
             TerminalOwner::Session(sid) => self.engine.session_by_id(sid).map_or_else(
@@ -9605,16 +9634,19 @@ impl App {
                 .map_or_else(|| pid.clone(), |p| p.name.clone()),
             // No owner to name, so the row names the directory, home collapsed to `~`: truthful,
             // ellipsizes cleanly as the left element must, and gives the sidebar search something to match.
-            TerminalOwner::Standalone => {
-                dux_core::home_path::shorten_home(terminal.client.spawn_dir())
-            }
+            TerminalOwner::Standalone => dux_core::home_path::shorten_home(spawn_dir),
         }
     }
 
     /// The project a terminal belongs to, named, or an empty string when it belongs to none; a
     /// separate search field from the owner label, keeping the TUI's fields identical to the web's.
     fn terminal_owner_project_name(&self, terminal: &CompanionTerminal) -> String {
-        let project_id = match &terminal.owner {
+        self.owner_project_name(&terminal.owner)
+    }
+
+    /// [`Self::terminal_owner_project_name`] for a terminal of `owner`.
+    pub(crate) fn owner_project_name(&self, owner: &TerminalOwner) -> String {
+        let project_id = match owner {
             TerminalOwner::Session(sid) => match self
                 .engine
                 .session_by_id(sid)
@@ -10306,7 +10338,15 @@ fn wind_down_for_quit(
         let report = engine.shutdown_children_waiting(grace, Some(abort), || {});
         say(&dux_core::engine::format_shutdown_result(&report));
     } else {
-        engine.stop_clones();
+        let closing = engine.closing_programs_left();
+        if closing.is_empty() {
+            engine.stop_clones();
+        } else {
+            // Programs a person closed share the quit's wait, said so it is
+            // never silent.
+            say(&dux_core::engine::format_closing_wait_start(closing, grace));
+            engine.shutdown_children_waiting(grace, Some(abort), || {});
+        }
     }
     // The removals of deleted agents are finished with or without children to
     // stop; the wait says so, so a quit that lingers is never silent.
@@ -13538,6 +13578,64 @@ leading_branch = "main"
                 .all(std::thread::JoinHandle::is_finished),
             "a removal was still running after the quit"
         );
+    }
+
+    /// A quit with nothing open but a terminal a person closed waits for it
+    /// inside the quit's wait, says so, and force-stops it at the end.
+    #[test]
+    fn a_quit_with_only_a_closing_terminal_waits_for_it_and_says_so() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.engine.config.terminal.command = "sh".to_string();
+        app.engine.config.terminal.args = vec![
+            "-c".to_string(),
+            "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done".to_string(),
+        ];
+        let (id, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal to close");
+        let ready_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.engine.companion_terminals[&id].client.has_output() {
+            assert!(
+                std::time::Instant::now() < ready_by,
+                "the shell never printed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: id,
+                force: false,
+            })
+            .expect("closed");
+        let grace = std::time::Duration::from_millis(400);
+
+        let mut lines = Vec::new();
+        let started = std::time::Instant::now();
+        wind_down_for_quit(&mut app.engine, grace, &app.shutdown_flag, |line| {
+            lines.push(line.to_string());
+        });
+
+        assert!(started.elapsed() >= grace, "the quit did not wait");
+        assert_eq!(
+            lines,
+            vec![dux_core::engine::format_closing_wait_start(
+                dux_core::engine::ClosingLeft {
+                    terminals: 1,
+                    tabs: 0
+                },
+                grace
+            )],
+            "the wait is said, and nothing counts the closing terminal"
+        );
+        let killed_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.engine.closing_programs_left().is_empty() {
+            assert!(
+                std::time::Instant::now() < killed_by,
+                "the quit did not force-stop it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// With a terminal running the wait for the removals comes after the result

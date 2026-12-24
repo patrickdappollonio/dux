@@ -227,6 +227,9 @@ impl App {
     /// Move the dock's active terminal one place toward the start
     /// (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip.
     pub(crate) fn move_dock_terminal(&mut self, dir: MoveDir) {
+        if self.refused_as_closing_terminal() {
+            return;
+        }
         if self.selected_row_first_tab().is_some() {
             self.move_terminal_row_tab(dir);
             return;
