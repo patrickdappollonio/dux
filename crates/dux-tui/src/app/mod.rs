@@ -10507,7 +10507,7 @@ mod tests {
     #[test]
     fn a_spoken_changed_files_read_is_live_until_it_lands() {
         let mut app = test_support::test_app(test_support::default_bindings());
-        let worktree = tempfile::tempdir().expect("worktree");
+        let worktree = dux_core::test_scratch::ScratchDir::new();
         let path = worktree.path().to_path_buf();
         *app.engine.watched_worktree.lock().unwrap() = Some(path.clone());
         let key = "refresh-changes:test".to_string();
@@ -10565,7 +10565,7 @@ mod tests {
     #[test]
     fn a_changed_files_read_that_never_starts_gives_its_busy_a_final() {
         let mut app = test_support::test_app(test_support::default_bindings());
-        let worktree = tempfile::tempdir().expect("worktree");
+        let worktree = dux_core::test_scratch::ScratchDir::new();
         let path = worktree.path().to_path_buf();
         *app.engine.watched_worktree.lock().unwrap() = Some(path.clone());
         let key = "refresh-changes:test".to_string();
@@ -14771,7 +14771,8 @@ mod pinned_warning_tests {
     /// while they are still working, as a chip.
     #[test]
     fn changed_files_and_diff_read_busy_statuses_draw_names_as_chips() {
-        let worktree = tempfile::tempdir().unwrap().path().to_path_buf();
+        let scratch = dux_core::test_scratch::ScratchDir::new();
+        let worktree = scratch.path().to_path_buf();
 
         // 1. The changed-files read's immediate spinner.
         let mut app = test_support::test_app(test_support::default_bindings());

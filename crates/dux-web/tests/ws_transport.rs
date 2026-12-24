@@ -2216,7 +2216,7 @@ async fn rest_create_session_from_pr_answers_its_record_at_once() {
 #[tokio::test]
 async fn rest_add_project_that_fails_answers_its_record_at_once() {
     let (addr, _tmp) = boot_for_create_agent_with(|_, _| {}).await;
-    let folder = tempfile::tempdir().unwrap();
+    let folder = dux_core::test_scratch::ScratchDir::new();
     if !make_unwritable(folder.path()) {
         // Running as root: CAP_DAC_OVERRIDE ignores the mode bits, `git init`
         // would succeed and the add would resolve. There is nothing to assert.

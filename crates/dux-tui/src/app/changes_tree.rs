@@ -4459,7 +4459,7 @@ mod tests {
         // an error. A directory that is GONE is a different thing with a verdict
         // of its own, and its own refusal. Outside the fixture's own repository,
         // or git walks up and answers about that one.
-        let not_a_repo = tempfile::tempdir().expect("a plain directory");
+        let not_a_repo = dux_core::test_scratch::ScratchDir::new();
         app.engine.sessions[0]
             .workspace
             .as_managed_mut()

@@ -413,6 +413,9 @@ pub struct ChangedFilesRefreshQueue {
     plain_cache: Arc<crate::plain_folder::LineCountCache>,
     /// Configured per-file byte limit for plain-folder line counting.
     plain_max_bytes: Option<u64>,
+    /// Test builds only: what makes the removal of the test's folder wait for the queued read.
+    #[cfg(any(test, feature = "test-support"))]
+    pending_git: Option<crate::test_scratch::BackgroundGit>,
     /// Folder whose plain-folder listing is currently failing, so dux.log gets
     /// one line when the failure starts and one when it ends.
     plain_list_failing: Option<PathBuf>,
@@ -470,6 +473,10 @@ impl ChangedFilesRefreshQueue {
     /// the app is shutting down. Anything queued is dropped with it.
     pub fn abandon(&mut self) {
         self.pending = None;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.pending_git = None;
+        }
         self.running = false;
     }
 
@@ -5173,9 +5180,15 @@ impl Engine {
     pub fn spawn_changed_files_refresh(&self, worktree: PathBuf) {
         let queue = Arc::clone(&self.changed_files_refresh);
         let worktree_if_unspawned = worktree.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_background_git(&worktree, "a changed-files read");
         {
             let mut locked = lock_changed_files_queue(&queue);
             locked.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                locked.pending_git = Some(admitted);
+            }
             if !locked.request(worktree) {
                 // A worker is already reading; it will pick this request up next.
                 return;
@@ -5191,6 +5204,9 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_CHANGED_FILES_REFRESH.into(),
             },
             move |tx| {
+                // Held through this read, the one it was admitted with.
+                #[cfg(any(test, feature = "test-support"))]
+                let mut _admitted = None;
                 let (path, read, plain_target, git_check) = {
                     let mut queue = lock_changed_files_queue(&queue_for_worker);
                     let Some(path) = queue.next_request() else {
@@ -5198,6 +5214,10 @@ impl Engine {
                         // requester takes, so no request slips through the gap.
                         return LoopControl::Break;
                     };
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        _admitted = queue.pending_git.take();
+                    }
                     let read = queue.start_read();
                     let plain_target = queue.plain_target_for(&path);
                     let git_check = queue.git_check_for(&path);
