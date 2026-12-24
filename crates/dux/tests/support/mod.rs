@@ -71,9 +71,10 @@ pub(crate) fn scratch_home(prefix: &str, name: &str) -> dux_core::test_scratch::
 pub(crate) struct Serving {
     pub(crate) port: u16,
     server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
-    /// Whether [`serve`] saw it answer on its port as this process's dux. The serve
-    /// installs its stop-signal handler only once it has bound its port, so a stop signal
-    /// sent before it answered could end this whole test process instead.
+    /// Whether [`serve`] saw it answer on its port as this process's dux. A stop signal sent
+    /// before the serve's handler is installed ends this whole test process instead. An
+    /// answer shows that the serve has started the task that installs the handler, not that
+    /// the task has run yet.
     answered: bool,
 }
 

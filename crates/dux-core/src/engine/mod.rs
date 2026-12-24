@@ -656,9 +656,12 @@ fn poll_changed_files_tick_with(
     let started = Instant::now();
     if path.is_none() {
         let gone = lock_changed_files_queue(reads).gone_watch.clone();
-        // A stat while the folder is still gone; the engine's probe decides once it is back.
+        // Only a stat, gone or back: the engine's probe decides what a folder that is back is.
         let back = gone
-            .filter(|gone| repo_status(&gone.directory) != crate::git::FolderRepoStatus::Missing)
+            .filter(|gone| {
+                crate::git::directory_presence(&gone.directory)
+                    != crate::git::DirectoryPresence::Missing
+            })
             .map(|gone| WorkerEvent::WatchedFolderBack {
                 session_id: gone.session_id,
             });
@@ -10613,22 +10616,30 @@ mod tests {
             std::time::Instant::now(),
         );
         assert!(engine.set_watched_session(Some("made")).is_some());
-        let tick = |engine: &Engine| {
+        let tick = |engine: &Engine, repo_status: &mut dyn FnMut(&Path) -> _| {
             poll_changed_files_tick_with(
                 &engine.watched_worktree,
                 &engine.changed_files_refresh,
-                &mut |p| crate::git::folder_repo_status(p),
+                repo_status,
                 &mut |_, _| {},
             )
             .0
         };
+        let mut no_git = |p: &Path| -> crate::git::FolderRepoStatus {
+            panic!("the look for a gone folder ran git in {}", p.display())
+        };
 
         std::fs::remove_dir_all(&created.path).unwrap();
-        let gone = tick(&engine).expect("the tick finds the folder gone");
+        let gone = tick(&engine, &mut crate::git::folder_repo_status)
+            .expect("the tick finds the folder gone");
         let _ = engine.process_worker_event(gone);
         assert_eq!(engine.watched_worktree_path(), None);
+        assert!(
+            tick(&engine, &mut no_git).is_none(),
+            "the folder is still gone"
+        );
         std::fs::create_dir(&created.path).unwrap();
-        let back = tick(&engine).expect("the tick finds the folder back");
+        let back = tick(&engine, &mut no_git).expect("the tick finds the folder back");
         let _ = engine.process_worker_event(back);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while engine.watched_worktree_path().is_none() {

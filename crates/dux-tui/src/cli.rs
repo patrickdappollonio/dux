@@ -1292,7 +1292,9 @@ fn log_written_into_database(paths: &DuxPaths, report: &mut ResetReport) -> bool
         Ok(true) => true,
         Ok(false) => {
             report.warn(format_args!(
-                "warning: another program was reading the session database, so not every                  change in its write-ahead log could be written into it; the log is removed                  after the database"
+                "warning: another program was reading the session database, so not every \
+                 change in its write-ahead log could be written into it; the log is removed \
+                 after the database"
             ));
             false
         }
@@ -3326,6 +3328,34 @@ mod tests {
         drop(holder);
         assert!(outcome.is_err(), "the refused database stops the reset");
         assert_eq!(kept.ok(), Some(1));
+    }
+
+    /// A reader that keeps the log from being written in is said in one sentence.
+    #[test]
+    fn a_factory_reset_says_in_one_sentence_that_a_reader_kept_the_log_from_the_database() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        drop(SessionStore::open(&paths.sessions_db_path).expect("store"));
+        let (_writer, _) = database_with_write_ahead_files(&paths);
+        let reader = rusqlite::Connection::open(&paths.sessions_db_path).expect("reader");
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM stale;")
+            .expect("a read in progress");
+        let warnings = Heard::default();
+        let mut report = ResetReport {
+            out: Box::new(std::io::sink()),
+            err: Box::new(warnings.clone()),
+        };
+
+        let folded = log_written_into_database(&paths, &mut report);
+
+        let heard = String::from_utf8(warnings.0.borrow().clone()).unwrap();
+        assert!(!folded, "the reader keeps part of the log out");
+        assert!(
+            heard.starts_with("warning: another program was reading the session database"),
+            "{heard}"
+        );
+        assert!(!heard.contains("  "), "{heard:?}");
     }
 
     /// A write-ahead file the reset cannot remove is said, and the reset still removes

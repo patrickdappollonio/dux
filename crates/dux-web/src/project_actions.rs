@@ -2832,9 +2832,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "helper process for add_with_init_repo_succeeds_with_no_git_identity"]
     async fn add_init_repo_identity_free_child() {
-        let Ok(folder) = std::env::var("DUX_TEST_INIT_REPO_FOLDER") else {
+        if std::env::var_os("DUX_TEST_INIT_REPO_CHILD").is_none() {
             return;
-        };
+        }
+        // Made here, so its removal waits for the git the add starts in it.
+        let scratch = dux_core::test_scratch::ScratchDir::new();
+        let folder = scratch.path().to_string_lossy().into_owned();
         let (_tmp, app) = router_no_auth();
         let resp = app
             .clone()
@@ -2851,7 +2854,6 @@ mod tests {
         // The exact condition a clean CI runner boots in: no configured
         // identity and no synthesizable one. Adopting a plain folder must still
         // succeed, because the commit it needs is dux's own.
-        let folder = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
 
         // The env is hand-rolled rather than reusing dux-core's
@@ -2868,9 +2870,7 @@ mod tests {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("DUX_TEST_INIT_REPO_FOLDER", folder.path())
-            // This process outlives the child and removes the folder only after it ends.
-            .env(dux_core::test_scratch::SPAWNED_BY_A_TEST, "1")
+            .env("DUX_TEST_INIT_REPO_CHILD", "1")
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
