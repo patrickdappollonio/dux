@@ -386,6 +386,15 @@ impl Engine {
             .and_then(|entry| entry.closing.as_ref())
     }
 
+    /// The folder closing terminal or tab `id` was started in, which a
+    /// standalone terminal's row names; `None` for anything else.
+    pub fn closing_spawn_dir(&self, id: &str) -> Option<&std::path::Path> {
+        self.terminating_ptys
+            .iter()
+            .find(|entry| entry.id == id && entry.closing.is_some())
+            .map(|entry| entry.client.spawn_dir())
+    }
+
     /// Whether every tab of terminal row `row_id` is closing, which is when the
     /// row reads Closing.
     pub fn terminal_row_is_closing(&self, row_id: &str) -> bool {

@@ -250,6 +250,8 @@ struct TerminalSidebarRow {
     display_title: Option<String>,
     owner_name: String,
     standalone: bool,
+    /// Every tab of it is closing.
+    closing: bool,
 }
 
 struct SidebarListGeometry {
@@ -3583,6 +3585,9 @@ pub(crate) enum PromptState {
         /// Set when confirming closes every tab of a terminal row, not only
         /// `terminal_id`, which is then the row's first tab.
         whole_row: Option<WholeTerminalRow>,
+        /// `ForceStop` when `terminal_id` is already closing and confirming
+        /// force-stops it.
+        on_closing: dux_core::engine::OnClosing,
     },
     /// Close one agent tab, ending its session for good, so it defaults to Cancel;
     /// closing the slot tab hands the slot to the next tab in strip order.
@@ -3599,6 +3604,9 @@ pub(crate) enum PromptState {
         focus: ConfirmFocus, // Cancel (default) or Close
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
+        /// `ForceStop` when the tab is already closing and confirming
+        /// force-stops its program.
+        on_closing: dux_core::engine::OnClosing,
     },
     /// Stop one running agent tab, leaving it dormant in the strip. Whether it is
     /// the last running tab is captured on open, because the dialog promises it.
@@ -5267,6 +5275,7 @@ mod center;
 // `pub(crate)` for its width helpers alone: the diff wrapper must measure a CJK
 // glyph exactly as the pane's own wrapper does.
 mod changes_tree;
+mod closing;
 pub(crate) mod components;
 mod confirm_dialog;
 mod debug_input;
@@ -8126,7 +8135,7 @@ impl App {
                             .companion_terminals
                             .get(tab)
                             .is_some_and(|terminal| self.terminal_matches_filter(terminal, query))
-                    })
+                    }) || self.closing_row_matches_filter(id, query)
                 })
             })
             .collect();
@@ -8171,11 +8180,10 @@ impl App {
                 Some((first.clone(), row.to_string()))
             })
             .collect();
-        // A row that closed, or whose every tab is closing, has no tab left to show.
+        // A row that closed has no tab left to show.
         let engine = &self.engine;
         self.terminal_row_shown.retain(|row, _| {
-            (engine.terminal_rows.get(row).is_some() && !engine.terminal_row_is_closing(row))
-                || engine.companion_terminals.contains_key(row)
+            engine.terminal_rows.get(row).is_some() || engine.companion_terminals.contains_key(row)
         });
         self.left_list.built = true;
         self.ensure_selectable_left_item();
@@ -8190,6 +8198,17 @@ impl App {
         terminal_ids
             .iter()
             .filter_map(|id| {
+                if let Some(dux_core::engine::ClosingShell::Terminal(closing)) =
+                    self.engine.closing_state(id)
+                {
+                    return Some(dux_core::flat_list::TerminalRowFacts {
+                        name: &closing.label,
+                        created_at: closing.created_at,
+                        updated_at: closing.created_at,
+                        busy: false,
+                        after_agent: self.engine.terminal_list_after(id),
+                    });
+                }
                 let (id, first) = self.engine.companion_terminals.get_key_value(id)?;
                 let tabs: Vec<(&String, &CompanionTerminal)> = self
                     .terminal_row_tabs(id)
@@ -8354,7 +8373,10 @@ impl App {
             return Some(row);
         }
         (self.focus == FocusPane::Center && self.focused_surface() == SessionSurface::Terminal)
-            .then(|| self.selected_terminal_surface_id())
+            .then(|| {
+                self.selected_terminal_surface_id()
+                    .or_else(|| self.part_closing_id(CenterPart::Dock))
+            })
             .flatten()
     }
 
@@ -8479,6 +8501,7 @@ impl App {
                     .tabs
                     .iter()
                     .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| moved.tabs.iter().find(|tab| self.is_closing(tab)))
             })
             .map_or(row, |first| LeftRow::Terminal(first.clone()))
     }
@@ -9274,10 +9297,12 @@ impl App {
             .terminal_rows
             .iter()
             .filter_map(|(_, row)| {
+                // A row whose every tab is closing is named by its first closing tab.
                 let first = row
                     .tabs
                     .iter()
-                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))?;
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| row.tabs.iter().find(|tab| self.is_closing(tab)))?;
                 Some((row.sort_order, first.clone()))
             })
             .collect();
@@ -9296,15 +9321,20 @@ impl App {
     }
 
     /// The tab shown for the terminal row the cursor is on, when it is on one:
-    /// the tab it showed last, or its first.
+    /// the tab it showed last, else its first that runs, else its first.
     pub(crate) fn selected_terminal_row(&self) -> Option<String> {
         let first = self.selected_row_first_tab()?;
-        let tabs = self.terminal_row_tabs(&first);
+        let tabs = self.terminal_row_strip_tabs(&first);
         self.terminal_row_shown
             .get(&self.terminal_row_key(&first))
             .filter(|shown| tabs.contains(shown))
             .cloned()
-            .or_else(|| tabs.first().cloned())
+            .or_else(|| {
+                tabs.iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| tabs.first())
+                    .cloned()
+            })
     }
 
     /// The first tab of the terminal row the cursor is on, the id its row of
@@ -9314,7 +9344,7 @@ impl App {
             Some(LeftItem::Terminal(index)) => self
                 .left_terminals
                 .get(*index)
-                .filter(|id| self.engine.companion_terminals.contains_key(id.as_str()))
+                .filter(|id| self.is_drawn_terminal(id))
                 .cloned(),
             _ => None,
         }
@@ -9365,7 +9395,7 @@ impl App {
         let Some(session) = self.selected_session() else {
             return DockLayout::Agent;
         };
-        if self.dock_terminal_ids(&session.id).is_empty() {
+        if self.dock_strip_ids(&session.id).is_empty() {
             return DockLayout::Agent;
         }
         if let Some((id, layout)) = &self.stopped_layout
@@ -9413,6 +9443,11 @@ impl App {
                 .filter(|id| self.terminal_row_tabs(&first).contains(id))
             {
                 self.remember_shown_row_tab(&id);
+            } else {
+                // The closed tab stays in the strip while it closes; the row
+                // does not go back to showing it.
+                let key = self.terminal_row_key(&first);
+                self.terminal_row_shown.remove(&key);
             }
         } else if let Some(session_id) = self.selected_session().map(|s| s.id.clone()) {
             if let Some(id) = self.active_terminal_id.clone() {
@@ -9482,7 +9517,7 @@ impl App {
         {
             self.stopped_layout = Some((session_id.clone(), DockLayout::Term));
         }
-        let dock = self.dock_terminal_ids(&session_id);
+        let dock = self.dock_strip_ids(&session_id);
         let current_is_ours = self
             .active_terminal_id
             .as_ref()
@@ -9493,7 +9528,13 @@ impl App {
                 .get(&session_id)
                 .filter(|id| dock.contains(id))
                 .cloned();
-            self.active_terminal_id = remembered.or_else(|| dock.first().cloned());
+            // With nothing remembered, a terminal that runs before one that is closing.
+            self.active_terminal_id = remembered.or_else(|| {
+                dock.iter()
+                    .find(|id| self.engine.companion_terminals.contains_key(id.as_str()))
+                    .or_else(|| dock.first())
+                    .cloned()
+            });
             // Another agent's terminal was on screen, so focus starts on this
             // agent, unless its agent part is not drawn at all.
             self.session_surface = SessionSurface::Agent;
@@ -9743,6 +9784,14 @@ impl App {
             {
                 id.clone()
             }
+            Some(id)
+                if matches!(
+                    self.engine.closing_state(id),
+                    Some(dux_core::engine::ClosingShell::Tab(tab)) if tab.session_id == session_id
+                ) =>
+            {
+                id.clone()
+            }
             Some(_) => self.engine.slot_tab_id_of(session_ref).to_string(),
             None => match self.engine.session_by_id(session_id) {
                 Some(session) => {
@@ -9798,9 +9847,12 @@ impl App {
             self.focused_tabs
                 .insert(session_id.to_string(), tab_id.to_string());
         }
-        let _ = self
-            .engine
-            .set_last_focused_tab(session_id, (!is_slot).then_some(tab_id));
+        // A closing tab has no stored row to come back to after a restart.
+        if !self.is_closing(tab_id) {
+            let _ = self
+                .engine
+                .set_last_focused_tab(session_id, (!is_slot).then_some(tab_id));
+        }
         self.part_snapshots.main.last_id = None;
         self.forget_sent_pty_sizes();
         self.terminal_selection = None;
@@ -9820,7 +9872,7 @@ impl App {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
         };
-        let ids = self.session_tab_ids(&session_id);
+        let ids = self.strip_tab_ids(&session_id);
         if ids.len() < 2 {
             return;
         }
@@ -9840,7 +9892,7 @@ impl App {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
         };
-        let ids = self.session_tab_ids(&session_id);
+        let ids = self.strip_tab_ids(&session_id);
         if let Some(target) = ids.get(n).cloned() {
             self.set_focused_tab(&session_id, &target);
         }

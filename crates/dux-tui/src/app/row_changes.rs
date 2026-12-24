@@ -253,6 +253,40 @@ impl App {
         }))
     }
 
+    /// Force-stop closing terminal `terminal_id`, asking about its agent's row
+    /// when it had one.
+    pub(crate) fn row_force_stop_terminal(
+        &mut self,
+        terminal_id: &str,
+    ) -> Option<Result<EventReaction>> {
+        let agent = self
+            .engine
+            .closing_state(terminal_id)
+            .and_then(dux_core::engine::ClosingShell::session_id)
+            .map(str::to_string);
+        if let Some(session_id) = agent {
+            self.permitted_row(&session_id)?;
+        }
+        Some(self.engine.apply(Command::DeleteTerminal {
+            terminal_id: terminal_id.to_string(),
+            force: true,
+        }))
+    }
+
+    /// Force-stop closing tab `tab_id` of agent `session_id`.
+    pub(crate) fn row_force_stop_tab(
+        &mut self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Option<Result<WireCommandOutcome>> {
+        let session_id = self.permitted_row(session_id)?;
+        Some(self.engine.apply_wire(WireCommand::CloseAgentTab {
+            session_id: session_id.to_string(),
+            tab_id: tab_id.to_string(),
+            force: true,
+        }))
+    }
+
     /// Open another shell as the last tab of terminal row `row_id`.
     pub(crate) fn row_add_terminal_tab(
         &mut self,
@@ -289,11 +323,16 @@ impl App {
     }
 
     /// Close every tab of terminal row `row_id`; who is attached is asked by the
-    /// engine, not the card.
-    pub(crate) fn row_close_terminal_row(&mut self, row_id: &str) -> Result<EventReaction> {
+    /// engine, not the card. `on_closing` says what happens to its tabs already
+    /// closing.
+    pub(crate) fn row_close_terminal_row(
+        &mut self,
+        row_id: &str,
+        on_closing: dux_core::engine::OnClosing,
+    ) -> Result<EventReaction> {
         self.engine.apply(Command::DeleteTerminalRow {
             row_id: row_id.to_string(),
-            force: false,
+            force: on_closing == dux_core::engine::OnClosing::ForceStop,
         })
     }
 
