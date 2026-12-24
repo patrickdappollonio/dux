@@ -392,7 +392,6 @@ impl Engine {
         };
         if self.terminal_row_is_closing(row_id) {
             return Err(crate::answer::Refused::status(crate::status_text![
-                "Terminal ",
                 q(self.terminal_row_name(row_id)),
                 " is closing, so dux did not open another tab in it. Open a new terminal instead."
             ])

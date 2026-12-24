@@ -1815,39 +1815,25 @@ impl Engine {
     }
 
     /// The tabs of `s` a person closed whose program has not exited yet, in strip
-    /// order, each placed among the open tabs (`extra_tabs` and the slot tab) by
-    /// the strip position it was closed at.
-    fn closing_tab_views(
-        &self,
-        s: &AgentSession,
-        extra_tabs: &[&crate::model::AgentTab],
-    ) -> Vec<ClosingTabView> {
-        let slot_position = self.slot_tab_positions.get(&s.id).copied().unwrap_or(0);
-        let open: Vec<i64> = extra_tabs
-            .iter()
-            .map(|tab| tab.sort_order)
-            .chain(std::iter::once(slot_position))
-            .collect();
-        let labels = self.tab_strip_labels(SessionIdRef::new(&s.id));
-        self.closing_tabs_of(&s.id)
-            .into_iter()
-            .map(|(id, tab)| ClosingTabView {
-                id: id.to_string(),
+    /// order, each placed among the open tabs as [`Engine::strip_tab_ids`] places it.
+    fn closing_tab_views(&self, s: &AgentSession) -> Vec<ClosingTabView> {
+        let mut open_tabs_before = 0;
+        let mut views = Vec::new();
+        for (id, label) in self.tab_strip_labels(SessionIdRef::new(&s.id)) {
+            let Some(crate::engine::ClosingShell::Tab(tab)) = self.closing_state(id.as_str())
+            else {
+                open_tabs_before += 1;
+                continue;
+            };
+            views.push(ClosingTabView {
+                id: id.into_string(),
                 provider: tab.provider.as_str().to_string(),
-                label: labels
-                    .iter()
-                    .find(|(tab_id, _)| tab_id.as_str() == id)
-                    .map_or_else(
-                        || tab.provider.as_str().to_string(),
-                        |(_, label)| label.clone(),
-                    ),
+                label,
                 created_at_ms: tab.created_ms,
-                open_tabs_before: open
-                    .iter()
-                    .filter(|position| **position < tab.position)
-                    .count(),
-            })
-            .collect()
+                open_tabs_before,
+            });
+        }
+        views
     }
 
     /// Project a single session into its [`SessionView`] exactly as
@@ -1944,7 +1930,7 @@ impl Engine {
             slot_tab_id: s.slot_tab_id().to_string(),
             detachable: self.is_detachable(&s.id),
             tabs,
-            closing_tabs: self.closing_tab_views(s, extra_tabs),
+            closing_tabs: self.closing_tab_views(s),
             has_output,
             working: status.working,
             typing,

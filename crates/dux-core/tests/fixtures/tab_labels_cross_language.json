@@ -1,5 +1,5 @@
 {
-  "note": "An agent's tab strip, its closing tabs included, and the label each tab reads. Every tab is numbered per provider over the open and closing tabs together, by `created_ms` and then by strip position; a tab keeps its number while another is closing, and a closing tab is named by the same rule. Read by `the_shared_tab_label_fixture_holds` in crates/dux-core/src/agent_tabs.rs, which numbers `strip` with `tab_labels`; the browser's numbering of an agent's open and closing tabs reads it too.",
+  "note": "An agent's tab strip, its closing tabs included, and the label each tab reads. Every tab is numbered per provider over the open and closing tabs together, by `created_ms` and then by strip position; a tab keeps its number while another is closing, and a closing tab is named by the same rule. Read by `the_shared_tab_label_fixture_holds` in crates/dux-core/src/engine/closing_tests.rs, which builds each `strip` on an agent, closes the tabs marked `closing`, and compares the engine's strip labels with `labels`.",
   "cases": [
     {
       "what": "a closing tab keeps its number, and so does the tab after it",

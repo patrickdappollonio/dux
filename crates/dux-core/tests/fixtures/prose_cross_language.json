@@ -3155,10 +3155,9 @@
         "label": "Terminal 2"
       },
       "segments": [
-        "Terminal ",
         {
           "name": "Terminal 2",
-          "quoted": true
+          "quoted": false
         },
         " is closing: dux is waiting for its shell to exit."
       ]
@@ -3187,10 +3186,9 @@
         "label": "Terminal 2"
       },
       "segments": [
-        "Terminal ",
         {
           "name": "Terminal 2",
-          "quoted": true
+          "quoted": false
         },
         " is already closing: dux is waiting for its shell to exit. Close it again to force-stop it now."
       ]
@@ -3219,7 +3217,7 @@
         "tabs": 1
       },
       "segments": [
-        "Force-stop terminal ",
+        "Force-stop ",
         {
           "name": "Terminal 2",
           "quoted": false
@@ -3235,7 +3233,7 @@
         "tabs": 2
       },
       "segments": [
-        "Force-stop terminal ",
+        "Force-stop ",
         {
           "name": "Terminal 2",
           "quoted": false
@@ -3251,7 +3249,7 @@
         "tabs": 3
       },
       "segments": [
-        "Force-stop terminal ",
+        "Force-stop ",
         {
           "name": "Terminal 2",
           "quoted": false

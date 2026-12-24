@@ -1001,7 +1001,6 @@ impl App {
             Action::PrevTab => self.focus_dock_relative(FocusStep::Backward),
             Action::NewTab if terminal_row => self.add_terminal_row_tab(),
             Action::NewTab => self.show_companion_terminal(),
-            Action::CloseTab => self.confirm_close_focused_terminal(),
             Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
             Action::MakeTabFirst if terminal_row => self.refuse_make_row_tab_first(),
             Action::MakeTabFirst => self.refuse_make_terminal_first(),

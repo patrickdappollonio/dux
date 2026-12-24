@@ -487,7 +487,7 @@ fn a_closed_tab_has_no_stored_row_and_is_closing_until_its_program_exits() {
         finals[0].message,
         format!(
             "Closed the Claude 2 tab. Its program did not exit within {grace} seconds, so dux \
-             force-stopped it.{DETACHED}"
+             force-stopped it. Anything that was running in the tab is gone.{DETACHED}"
         )
     );
     assert_eq!(engine.closing_tabs_of("s1").len(), 0);
@@ -629,7 +629,10 @@ fn a_closing_tab_closed_again_with_force_is_gone_at_the_next_reap() {
     assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(
         finals[0].message,
-        format!("Closed the Claude 2 tab. dux force-stopped its program.{DETACHED}")
+        format!(
+            "Closed the Claude 2 tab. dux force-stopped its program. Anything that was running \
+             in the tab is gone.{DETACHED}"
+        )
     );
 }
 
@@ -724,7 +727,8 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
     engine.config.terminal.command = "sh".to_string();
     set_shell(&mut engine, STUBBORN);
     engine.close_tab("s-agent", "t2").expect("close the tab");
-    let (terminal, _) = ready(engine.create_companion_terminal("s-agent", 24, 80), &engine);
+    let (terminal, terminal_label) =
+        ready(engine.create_companion_terminal("s-agent", 24, 80), &engine);
     close_terminal(&mut engine, &terminal);
     set_shell(&mut engine, "exec cat");
     let (open, _) = engine
@@ -765,17 +769,39 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(removals, 1, "the worktree's removal may run");
-    let mut cleared: Vec<String> = finals
+    // The delete says how it ended on the surfaces; each close still ends a
+    // record that follows it, such as a waited `dux agents tabs rm`, with a
+    // sentence of its own.
+    let mut ended: Vec<(String, String)> = finals
         .into_iter()
         .map(|reaction| match reaction {
-            EventReaction::ClearStatus(key) => key,
-            other => panic!("the delete says how it ended, not each close: {other:?}"),
+            EventReaction::Status(status) => {
+                assert_eq!(status.tone, StatusTone::Info, "{status:?}");
+                assert_eq!(
+                    status.quiet_on,
+                    crate::statusline::QuietSurfaces::BOTH,
+                    "no surface shows it: {status:?}"
+                );
+                (status.key.expect("keyed"), status.message)
+            }
+            other => panic!("each close ends its record with a sentence: {other:?}"),
         })
         .collect();
-    cleared.sort_unstable();
-    let mut expected = vec!["close-pty:t2".to_string(), format!("close-pty:{terminal}")];
+    ended.sort_unstable();
+    let mut expected = vec![
+        (
+            "close-pty:t2".to_string(),
+            "The agent was deleted, and its closing Claude 2 tab went with it.".to_string(),
+        ),
+        (
+            format!("close-pty:{terminal}"),
+            format!(
+                "The agent was deleted, and its closing terminal \"{terminal_label}\" went with it."
+            ),
+        ),
+    ];
     expected.sort_unstable();
-    assert_eq!(cleared, expected);
+    assert_eq!(ended, expected);
 }
 
 #[test]
@@ -844,8 +870,12 @@ fn removing_a_project_takes_its_terminals_along_and_a_closing_ones_close_still_e
     let mut expected = vec![
         (closing_key, Some(closing_said)),
         // Its agent went with the project, which says so; the tab's close
-        // that removal force-stopped says nothing of its own.
-        ("close-pty:t2".to_string(), None),
+        // that removal force-stopped ends its record with a sentence no
+        // surface shows.
+        (
+            "close-pty:t2".to_string(),
+            Some("The agent was deleted, and its closing Claude 2 tab went with it.".to_string()),
+        ),
     ];
     expected.sort();
     assert_eq!(said, expected);
@@ -1099,7 +1129,8 @@ fn closing_one_of_several_running_tabs_says_the_others_still_run() {
         finals[0].message,
         format!(
             "Closed the Claude 2 tab. Its program did not exit within {} seconds, so dux \
-             force-stopped it. The agent's other tabs are still running.",
+             force-stopped it. Anything that was running in the tab is gone. The agent's other \
+             tabs are still running.",
             engine.individual_close_grace().as_secs()
         )
     );
@@ -1159,8 +1190,8 @@ fn a_row_whose_every_tab_is_closing_takes_no_new_tab() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "Terminal \"{a_label}\" is closing, so dux did not open another tab in \
-             it. Open a new terminal instead."
+            "\"{a_label}\" is closing, so dux did not open another tab in it. Open a \
+             new terminal instead."
         )
     );
     assert_eq!(engine.terminal_rows.get(&row).unwrap().tabs, vec![a, b]);
@@ -1377,7 +1408,7 @@ fn a_closes_final_leaves_out_a_detach_the_agent_was_reopened_from() {
         finals[0].message,
         format!(
             "Closed the Claude 2 tab. Its program did not exit within {} seconds, so dux \
-             force-stopped it.",
+             force-stopped it. Anything that was running in the tab is gone.",
             engine.individual_close_grace().as_secs()
         )
     );
@@ -1410,4 +1441,207 @@ fn a_closes_final_says_nothing_of_an_agent_that_is_gone() {
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(finals[0].message, "Closed the Claude 2 tab.");
+}
+
+/// [`agent_with_three_claude_tabs`] and a fourth Claude tab `t4`, running.
+fn agent_with_four_claude_tabs(fixture: &mut Fixture) {
+    agent_with_three_claude_tabs(fixture);
+    let engine = &mut fixture.engine;
+    let mut t4 = sample_tab("t4", "s1", "claude", 3);
+    t4.created_at = engine.sessions[0].created_at + chrono::Duration::seconds(3);
+    engine.session_store.insert_agent_tab(&t4).unwrap();
+    engine.agent_tabs.insert(TabId::new("t4"), t4);
+    engine
+        .providers
+        .insert(TabId::new("t4"), stubborn_provider(fixture.dir.path()));
+}
+
+/// Reap closing program `id` alone, as its wait ending would, and answer the
+/// finals of the reap.
+fn reap_one(engine: &mut Engine, id: &str) -> Vec<StatusUpdate> {
+    for entry in &mut engine.terminating_ptys {
+        if entry.id == id {
+            entry.deadline = Instant::now();
+        }
+    }
+    let finals = engine
+        .reap_terminating_ptys()
+        .finals
+        .into_iter()
+        .map(status_of)
+        .collect();
+    assert!(engine.closing_state(id).is_none(), "{id} is reaped");
+    finals
+}
+
+/// A close's final names its tab as the strip reads when the final is said:
+/// the older closing tab left first, so the younger one took its number, and
+/// the open tab after them still reads the number the younger one was closed
+/// under.
+#[test]
+fn a_closes_final_names_its_tab_by_the_number_it_has_when_it_ends() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.close_tab("s1", "t2").expect("close t2");
+    engine.close_tab("s1", "t3").expect("close t3");
+    reap_one(engine, "t2");
+    assert_eq!(
+        strip_labels(engine),
+        vec![
+            ("s1-slot".to_string(), "claude".to_string()),
+            ("t3".to_string(), "claude 2".to_string()),
+            ("t4".to_string(), "claude 3".to_string()),
+        ]
+    );
+
+    let finals = reap_one(engine, "t3");
+
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert!(
+        finals[0].message.starts_with("Closed the Claude 2 tab."),
+        "{}",
+        finals[0].message
+    );
+    assert!(
+        !finals[0].message.contains("Claude 3"),
+        "{}",
+        finals[0].message
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// The tab that took the first place is named in the final as the strip reads
+/// it then, after an older closing tab left.
+#[test]
+fn a_closes_final_names_the_new_first_tab_by_the_number_it_has_when_it_ends() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_three_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    let slot = stubborn_provider(fixture.dir.path());
+    engine.providers.insert(TabId::new("s1-slot"), slot);
+    engine.close_tab("s1", "t2").expect("close t2");
+    let outcome = engine
+        .close_tab("s1", "s1-slot")
+        .expect("close the first tab");
+    assert_eq!(outcome.promoted, Some(TabId::new("t3")));
+    reap_one(engine, "t2");
+
+    let finals = reap_one(engine, "s1-slot");
+
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert!(
+        finals[0].message.starts_with(
+            "Closed the first tab, Claude. Claude 2 took its place as the agent's first tab."
+        ),
+        "{}",
+        finals[0].message
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// Closing tabs keep the order they had in the strip, wherever the first tab
+/// sits, and every reader of the strip places them the same way.
+#[test]
+fn closing_tabs_left_of_the_first_tab_keep_their_order() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    for (id, position) in [("t2", 0), ("t3", 1), ("t4", 3)] {
+        engine
+            .agent_tabs
+            .get_mut(crate::ids::TabIdRef::new(id))
+            .expect("a tab")
+            .sort_order = position;
+    }
+    engine.slot_tab_positions.insert("s1".to_string(), 2);
+    engine.close_tab("s1", "t2").expect("close t2");
+    engine.close_tab("s1", "t3").expect("close t3");
+
+    let strip: Vec<String> = engine
+        .strip_tab_ids(crate::ids::SessionIdRef::new("s1"))
+        .into_iter()
+        .map(TabId::into_string)
+        .collect();
+
+    assert_eq!(strip, ["t2", "t3", "s1-slot", "t4"]);
+    let spine = engine.spine();
+    let placed: Vec<(&str, usize)> = spine.sessions[0]
+        .closing_tabs
+        .iter()
+        .map(|tab| (tab.id.as_str(), tab.open_tabs_before))
+        .collect();
+    assert_eq!(placed, [("t2", 0), ("t3", 0)]);
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// The numbering both surfaces give an agent's open and closing tabs, from
+/// the shared fixture: each case's strip is built on an agent, the tabs it
+/// marks closing are closed, and the engine's strip labels are compared.
+#[test]
+fn the_shared_tab_label_fixture_holds() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/tab_labels_cross_language.json");
+    let raw = std::fs::read_to_string(&path).expect("fixture must be readable");
+    let cases: serde_json::Value = serde_json::from_str(&raw).expect("fixture must parse");
+    let cases = cases["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 5, "the fixture has lost its cases");
+    for case in cases {
+        let what = case["what"].as_str().expect("what");
+        let mut fixture = fixture(STUBBORN);
+        let ids = shared_fixture_strip(&mut fixture, case["strip"].as_array().expect("strip"));
+        let engine = &mut fixture.engine;
+        let expected: Vec<(String, String)> = ids
+            .into_iter()
+            .zip(case["labels"].as_array().expect("labels"))
+            .map(|(id, label)| (id, label.as_str().expect("a label").to_string()))
+            .collect();
+        assert_eq!(strip_labels(engine), expected, "{what}");
+    }
+}
+
+/// Agent `s1` with `strip`'s tabs in that order, its first open one the
+/// agent's first tab, and the ones marked closing closed; answers their ids.
+fn shared_fixture_strip(fixture: &mut Fixture, strip: &[serde_json::Value]) -> Vec<String> {
+    let engine = &mut fixture.engine;
+    let start = engine.sessions[0].created_at;
+    let at = |ms: i64| start + chrono::Duration::milliseconds(ms);
+    let mut ids = Vec::new();
+    let mut closing = Vec::new();
+    for (position, tab) in strip.iter().enumerate() {
+        let provider = tab["provider"].as_str().expect("provider");
+        let created_ms = tab["created_ms"].as_i64().expect("created_ms");
+        let position = i64::try_from(position).expect("a position");
+        let first_open = tab["closing"] == false && !ids.contains(&"s1-slot".to_string());
+        let id = if first_open {
+            engine.sessions[0].provider = ProviderKind::new(provider);
+            engine.slot_tab_positions.insert("s1".to_string(), position);
+            engine
+                .slot_tab_created_ms
+                .insert("s1".to_string(), at(created_ms).timestamp_millis());
+            "s1-slot".to_string()
+        } else {
+            let id = format!("t{position}");
+            let mut row = sample_tab(&id, "s1", provider, position);
+            row.created_at = at(created_ms);
+            engine.session_store.insert_agent_tab(&row).unwrap();
+            engine.agent_tabs.insert(TabId::new(id.clone()), row);
+            id
+        };
+        if tab["closing"] == true {
+            engine
+                .providers
+                .insert(TabId::new(id.clone()), quick_provider(fixture.dir.path()));
+            closing.push(id.clone());
+        }
+        ids.push(id);
+    }
+    for id in &closing {
+        engine.close_tab("s1", id).expect("close");
+        assert!(engine.closing_state(id).is_some(), "{id} is closing");
+    }
+    ids
 }

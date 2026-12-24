@@ -12,8 +12,8 @@ pub enum ClosingKind {
     Tab,
 }
 
-/// "Terminal <label> is closing: dux is waiting for its shell to exit.", or
-/// "The <label> tab is closing: …" for a tab.
+/// "<label> is closing: dux is waiting for its shell to exit." for a terminal,
+/// or "The <label> tab is closing: …" for a tab.
 pub fn closing_prose(kind: ClosingKind, label: &str) -> Prose {
     state_prose(kind, label, "is closing")
 }
@@ -21,8 +21,7 @@ pub fn closing_prose(kind: ClosingKind, label: &str) -> Prose {
 fn state_prose(kind: ClosingKind, label: &str, state: &str) -> Prose {
     match kind {
         ClosingKind::Terminal => Prose::new()
-            .text("Terminal ")
-            .quoted(label)
+            .name(label)
             .text(format!(" {state}: dux is waiting for its shell to exit.")),
         ClosingKind::Tab => Prose::new().text("The ").name(label).text(format!(
             " tab {state}: dux is waiting for its program to exit."
@@ -37,10 +36,10 @@ pub fn already_closing_prose(kind: ClosingKind, label: &str) -> Prose {
     state_prose(kind, label, "is already closing").text(" Close it again to force-stop it now.")
 }
 
-/// "Force-stop terminal <label>?", naming the other tabs of its row when the
-/// force-stop takes `tabs` of them.
+/// "Force-stop <label>?", naming the other tabs of its row when the force-stop
+/// takes `tabs` of them.
 pub fn force_stop_terminal_prose(label: &str, tabs: usize) -> Prose {
-    let prose = Prose::new().text("Force-stop terminal ").name(label);
+    let prose = Prose::new().text("Force-stop ").name(label);
     match tabs.saturating_sub(1) {
         0 => prose.text("?"),
         1 => prose.text(" and its other tab?"),

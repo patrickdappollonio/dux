@@ -5949,8 +5949,6 @@ fn project_path(engine: &Engine, project_id: &str) -> Option<String> {
         .map(|p| p.path.clone())
 }
 
-/// One session's view with the same input-owner overlay as the spine, plus the
-/// terminals it owns.
 /// One agent as `GET /api/v1/sessions/:id` reads it.
 pub(crate) struct SessionRead {
     pub(crate) session: dux_core::viewmodel::SessionView,
@@ -5959,6 +5957,8 @@ pub(crate) struct SessionRead {
     pub(crate) closing_terminals: Vec<dux_core::viewmodel::ClosingTerminalView>,
 }
 
+/// One session's view with the same input-owner overlay as the spine, plus the
+/// terminals it owns, open and closing; `None` for an unknown id.
 fn session_with_terminals(
     engine: &Engine,
     input_owners: &PtySizeOwners,

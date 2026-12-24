@@ -101,42 +101,6 @@ mod tests {
         assert_eq!(tab_after_close(&strip(&["a", "b"]), "z"), None);
     }
 
-    /// The numbering both surfaces give an agent's open and closing tabs, from
-    /// the fixture the browser's test reads too.
-    #[test]
-    fn the_shared_tab_label_fixture_holds() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tab_labels_cross_language.json");
-        let raw = std::fs::read_to_string(&path).expect("fixture must be readable");
-        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("fixture must parse");
-        let cases = fixture["cases"].as_array().expect("cases");
-        assert!(cases.len() >= 5, "the fixture has lost its cases");
-        for case in cases {
-            let what = case["what"].as_str().expect("what");
-            let strip = case["strip"].as_array().expect("strip");
-            assert!(
-                strip.iter().any(|tab| tab["closing"] == true),
-                "{what}: every case has a closing tab"
-            );
-            let keyed: Vec<(&str, i64)> = strip
-                .iter()
-                .map(|tab| {
-                    (
-                        tab["provider"].as_str().expect("provider"),
-                        tab["created_ms"].as_i64().expect("created_ms"),
-                    )
-                })
-                .collect();
-            let labels: Vec<&str> = case["labels"]
-                .as_array()
-                .expect("labels")
-                .iter()
-                .map(|label| label.as_str().expect("a label"))
-                .collect();
-            assert_eq!(tab_labels(&keyed), labels, "{what}");
-        }
-    }
-
     // ── SHARED VECTORS with agentTabs.test.ts `tabLabels` ──────────────────────
     #[test]
     fn tab_labels_disambiguate_duplicate_providers() {

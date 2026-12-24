@@ -345,6 +345,8 @@ impl Tab {
 struct ClosingTab {
     id: String,
     provider: String,
+    /// Its label on the strip, as the server numbers it.
+    label: String,
     /// When it was created, which numbers it among the tabs of its provider.
     #[serde(default)]
     created_at_ms: i64,
@@ -385,12 +387,6 @@ impl StripTab<'_> {
         match self {
             Self::Open(tab, _) => tab.created_at_ms,
             Self::Closing(tab, _) => tab.created_at_ms,
-        }
-    }
-
-    fn label_mut(&mut self) -> &mut String {
-        match self {
-            Self::Open(_, label) | Self::Closing(_, label) => label,
         }
     }
 
@@ -726,7 +722,8 @@ impl Agent {
 
     /// The strip as it is drawn: the open tabs, and each closing one in the
     /// place it was closed at, under the labels the engine's numbering gives
-    /// them: the provider, numbered over the open and closing tabs together.
+    /// them: the provider, numbered over the open and closing tabs together,
+    /// and for a closing tab the label the server sent.
     fn strip(&self) -> Vec<StripTab<'_>> {
         let mut strip: Vec<StripTab<'_>> = self
             .tabs
@@ -740,7 +737,7 @@ impl Agent {
                 .filter(|(_, tab)| tab.is_open())
                 .nth(closing.open_tabs_before)
                 .map_or(strip.len(), |(at, _)| at);
-            strip.insert(at, StripTab::Closing(closing, String::new()));
+            strip.insert(at, StripTab::Closing(closing, closing.label.clone()));
         }
         let keyed: Vec<(String, i64)> = strip
             .iter()
@@ -751,7 +748,9 @@ impl Agent {
             .map(|(provider, created)| (provider.as_str(), *created))
             .collect();
         for (tab, label) in strip.iter_mut().zip(crate::agent_tabs::tab_labels(&keyed)) {
-            *tab.label_mut() = label;
+            if let StripTab::Open(_, open) = tab {
+                *open = label;
+            }
         }
         strip
     }
@@ -7671,6 +7670,25 @@ mod pull_request_tests {
         );
         let found = tabs_rm(&dux.client, "notes", "claude 3", IfAttached::Refuse).unwrap();
         assert_eq!(found.path, "/api/v1/sessions/a2/tabs/t3");
+    }
+
+    /// A closing tab is listed under the label the server sent for it, not one
+    /// the command line works out.
+    #[test]
+    fn a_closing_tab_is_listed_under_the_label_the_server_sent() {
+        let mut listed: Vec<Value> = serde_json::from_str(&agents()).unwrap();
+        listed[1]["tabs"] = json!([
+            {"id": "t1", "provider": "claude", "has_live_process": true, "created_at_ms": 1}
+        ]);
+        listed[1]["closing_tabs"] = json!([{"id": "t2", "provider": "claude",
+            "label": "claude 7", "created_at_ms": 2, "open_tabs_before": 1}]);
+        let dux = dux_holding(Value::Array(listed).to_string(), |_| Reply::json(404, "{}"));
+
+        let rows: Vec<Value> =
+            serde_json::from_str(&tabs_ls(&dux.client, "notes", Shape::Json).unwrap()).unwrap();
+
+        assert_eq!(rows[1]["id"], "t2");
+        assert_eq!(rows[1]["label"], "claude 7");
     }
 
     /// A tab and a terminal a person closed whose program has not exited yet

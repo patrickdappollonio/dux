@@ -1020,7 +1020,7 @@ fn the_force_stop_dialogs_chip_their_names_and_confirm_as_danger() {
     let buf = open(&mut app, terminal);
     assert_chipped(&app, &buf, "term-fs");
     let text = dialog_text(&buf, "Force-Stop Terminal");
-    assert!(text.contains("Force-stop terminal term-fs"), "{text}");
+    assert!(text.contains("Force-stop term-fs"), "{text}");
     assert!(text.contains("It is already closing."), "{text}");
     assert!(confirm_is_danger(&mut app, |prompt| {
         if let PromptState::ConfirmDeleteTerminal { focus, .. } = prompt {
