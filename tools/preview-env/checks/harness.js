@@ -763,6 +763,7 @@ module.exports = {
   lib,
   near,
   paneMenu,
+  paneState,
   press,
   reasonFor,
   rect,
