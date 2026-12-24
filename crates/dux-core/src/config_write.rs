@@ -332,6 +332,7 @@ fn write_target(path: &Path) -> Result<PathBuf> {
 ///
 /// Fails when the temporary file cannot be written, synced or renamed into place.
 #[deprecated(
+    since = "0.7.0",
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
 )]
 pub fn write_config_secure(path: &Path, contents: &str) -> Result<()> {
@@ -347,6 +348,7 @@ use crate::config::{Config, MacrosConfig, ProjectConfig, ProvidersConfig};
 ///
 /// Fails as [`patch_config_file_with`] does.
 #[deprecated(
+    since = "0.7.0",
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
 )]
 pub fn patch_config_file(config_path: &Path, config: &Config) -> Result<()> {
@@ -1751,6 +1753,7 @@ fn render_auth_section(doc: &mut DocumentMut, auth: &crate::config::ServerAuthCo
 ///
 /// Fails as [`save_config_with`] does.
 #[deprecated(
+    since = "0.7.0",
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
 )]
 pub fn save_config(config_path: &Path, config: &Config) -> Result<()> {
@@ -1798,6 +1801,7 @@ pub fn render_config_documented(config: &Config) -> String {
 ///
 /// Fails as [`write_config_plain_with`] does.
 #[deprecated(
+    since = "0.7.0",
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
 )]
 pub fn write_config_plain(config_path: &Path, config: &Config) -> Result<()> {

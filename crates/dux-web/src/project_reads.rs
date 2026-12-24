@@ -1379,6 +1379,201 @@ async fn inspect_path(
     }
 }
 
+// ── Delete one left-over folder ────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct DeleteLeftoverFolderBody {
+    #[serde(default)]
+    path: String,
+    /// The kept branches to delete with the folder, by name. Empty (the
+    /// default) deletes none; a name the folder did not keep is ignored.
+    #[serde(default)]
+    delete_branches: Vec<String>,
+}
+
+/// What a Delete folder request came to: whether the folder went, whether the
+/// sentence is a warning, and the sentence with its name parts.
+#[derive(Serialize)]
+struct DeleteLeftoverFolderReply {
+    removed: bool,
+    warning: bool,
+    message: String,
+    segments: Option<Vec<dux_core::prose::ProseSegment>>,
+}
+
+#[derive(Serialize)]
+struct LeftoverBranchOutcomeView {
+    name: String,
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+fn leftover_branch_views(
+    branches: &[dux_core::leftover_folders::LeftoverBranchOutcome],
+) -> Vec<LeftoverBranchOutcomeView> {
+    use dux_core::leftover_folders::BranchFate;
+    branches
+        .iter()
+        .map(|branch| {
+            let (outcome, reason) = match &branch.fate {
+                BranchFate::Deleted => ("deleted", None),
+                BranchFate::Kept => ("kept", None),
+                BranchFate::AlreadyGone => ("already_gone", None),
+                BranchFate::Moved => ("moved", None),
+                BranchFate::Refused { reason } => ("refused", Some(reason.clone())),
+                BranchFate::CheckFailed { reason } => ("check_failed", Some(reason.clone())),
+                BranchFate::Unverifiable => ("unverifiable", None),
+            };
+            LeftoverBranchOutcomeView {
+                name: branch.name.clone(),
+                outcome,
+                reason,
+            }
+        })
+        .collect()
+}
+
+fn classify_leftover_branches(
+    branches: &[dux_core::leftover_folders::LeftoverBranchOutcome],
+) -> Option<Reason> {
+    use dux_core::leftover_folders::BranchFate;
+    if branches
+        .iter()
+        .any(|b| matches!(b.fate, BranchFate::CheckFailed { .. }))
+    {
+        return Some(Reason::Failed);
+    }
+    if branches.iter().any(|b| {
+        matches!(
+            b.fate,
+            BranchFate::Refused { .. } | BranchFate::Moved | BranchFate::Unverifiable
+        )
+    }) {
+        return Some(Reason::Refused);
+    }
+    None
+}
+
+fn leftover_outcome_response(
+    path: &str,
+    outcome: dux_core::leftover_folders::LeftoverRemovalOutcome,
+) -> Response {
+    use dux_core::leftover_folders::LeftoverRemovalOutcome;
+    let report = dux_core::leftover_folders::leftover_removal_report(path, &outcome);
+    match outcome {
+        LeftoverRemovalOutcome::NotManaged | LeftoverRemovalOutcome::NotLeftover => {
+            Answer::status_text(Reason::Unknown, report.message)
+                .subject(Subject::Folder)
+                .into_response()
+        }
+        LeftoverRemovalOutcome::HoldsProjectCheckout
+        | LeftoverRemovalOutcome::Symlink
+        | LeftoverRemovalOutcome::Registered
+        | LeftoverRemovalOutcome::Mounted { .. }
+        | LeftoverRemovalOutcome::NoAnswer { .. }
+        | LeftoverRemovalOutcome::HoldsCheckout { .. } => {
+            Answer::status_text(Reason::Refused, report.message).into_response()
+        }
+        LeftoverRemovalOutcome::BeingRemoved | LeftoverRemovalOutcome::Busy { .. } => {
+            Answer::status_text(Reason::InTheWay, report.message).into_response()
+        }
+        LeftoverRemovalOutcome::Unreadable { .. }
+        | LeftoverRemovalOutcome::GitUnknown { .. }
+        | LeftoverRemovalOutcome::Unlookable { .. } => {
+            Answer::status_text(Reason::Failed, report.message).into_response()
+        }
+        LeftoverRemovalOutcome::StillThere {
+            leftovers, more, ..
+        } => Answer::status_text(Reason::Failed, report.message)
+            .done([dux_core::answer::DonePart::FolderPartly])
+            .data("leftovers", leftovers)
+            .data("more", more)
+            .into_response(),
+        LeftoverRemovalOutcome::Removed { ref branches }
+        | LeftoverRemovalOutcome::FolderAlreadyGone { ref branches } => {
+            if let Some(reason) = classify_leftover_branches(branches) {
+                return Answer::status_text(reason, report.message)
+                    .done([dux_core::answer::DonePart::Folder])
+                    .field("delete_branches")
+                    .data("branch", leftover_branch_views(branches))
+                    .into_response();
+            }
+            let (message, segments) = report.message.into_parts();
+            Json(DeleteLeftoverFolderReply {
+                removed: matches!(outcome, LeftoverRemovalOutcome::Removed { .. }),
+                warning: report.warning,
+                message,
+                segments,
+            })
+            .into_response()
+        }
+    }
+}
+
+async fn delete_leftover_folder(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    DuxJson(body): DuxJson<DeleteLeftoverFolderBody>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if body.path.is_empty() {
+        return Answer::new(
+            Reason::Invalid,
+            "Specify the left-over folder path to delete.",
+        )
+        .field("path")
+        .into_response();
+    }
+    if body.path.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("path")
+        .into_response();
+    }
+    let requested = PathBuf::from(&body.path);
+    // Admitted against the engine's live state, then checked and deleted off-thread;
+    // both halves are core's, shared with the terminal UI's worktree manager.
+    let result = match state
+        .engine
+        .admit_leftover_removal(id, requested, body.delete_branches)
+        .await
+    {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome))) => {
+            Ok(Ok(outcome))
+        }
+        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Admitted(ticket))) => {
+            tokio::task::spawn_blocking(move || ticket.run()).await
+        }
+    };
+    match result {
+        Ok(Ok(outcome)) => leftover_outcome_response(&body.path, outcome),
+        Ok(Err(error)) => {
+            dux_core::logger::warn(&format!(
+                "could not delete left-over folder {}: {error}",
+                body.path
+            ));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new()
+                    .text("Could not delete the left-over folder at ")
+                    .name(&body.path)
+                    .text(". Try again; dux's log has the details."),
+            )
+            .into_response()
+        }
+        Err(error) => answer::task_failed("delete the left-over folder", &error).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2348,200 +2543,5 @@ mod tests {
             }),
         ];
         assert_leftover_cases(cases).await;
-    }
-}
-
-// ── Delete one left-over folder ────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct DeleteLeftoverFolderBody {
-    #[serde(default)]
-    path: String,
-    /// The kept branches to delete with the folder, by name. Empty (the
-    /// default) deletes none; a name the folder did not keep is ignored.
-    #[serde(default)]
-    delete_branches: Vec<String>,
-}
-
-/// What a Delete folder request came to: whether the folder went, whether the
-/// sentence is a warning, and the sentence with its name parts.
-#[derive(Serialize)]
-struct DeleteLeftoverFolderReply {
-    removed: bool,
-    warning: bool,
-    message: String,
-    segments: Option<Vec<dux_core::prose::ProseSegment>>,
-}
-
-#[derive(Serialize)]
-struct LeftoverBranchOutcomeView {
-    name: String,
-    outcome: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
-fn leftover_branch_views(
-    branches: &[dux_core::leftover_folders::LeftoverBranchOutcome],
-) -> Vec<LeftoverBranchOutcomeView> {
-    use dux_core::leftover_folders::BranchFate;
-    branches
-        .iter()
-        .map(|branch| {
-            let (outcome, reason) = match &branch.fate {
-                BranchFate::Deleted => ("deleted", None),
-                BranchFate::Kept => ("kept", None),
-                BranchFate::AlreadyGone => ("already_gone", None),
-                BranchFate::Moved => ("moved", None),
-                BranchFate::Refused { reason } => ("refused", Some(reason.clone())),
-                BranchFate::CheckFailed { reason } => ("check_failed", Some(reason.clone())),
-                BranchFate::Unverifiable => ("unverifiable", None),
-            };
-            LeftoverBranchOutcomeView {
-                name: branch.name.clone(),
-                outcome,
-                reason,
-            }
-        })
-        .collect()
-}
-
-fn classify_leftover_branches(
-    branches: &[dux_core::leftover_folders::LeftoverBranchOutcome],
-) -> Option<Reason> {
-    use dux_core::leftover_folders::BranchFate;
-    if branches
-        .iter()
-        .any(|b| matches!(b.fate, BranchFate::CheckFailed { .. }))
-    {
-        return Some(Reason::Failed);
-    }
-    if branches.iter().any(|b| {
-        matches!(
-            b.fate,
-            BranchFate::Refused { .. } | BranchFate::Moved | BranchFate::Unverifiable
-        )
-    }) {
-        return Some(Reason::Refused);
-    }
-    None
-}
-
-fn leftover_outcome_response(
-    path: &str,
-    outcome: dux_core::leftover_folders::LeftoverRemovalOutcome,
-) -> Response {
-    use dux_core::leftover_folders::LeftoverRemovalOutcome;
-    let report = dux_core::leftover_folders::leftover_removal_report(path, &outcome);
-    match outcome {
-        LeftoverRemovalOutcome::NotManaged | LeftoverRemovalOutcome::NotLeftover => {
-            Answer::status_text(Reason::Unknown, report.message)
-                .subject(Subject::Folder)
-                .into_response()
-        }
-        LeftoverRemovalOutcome::HoldsProjectCheckout
-        | LeftoverRemovalOutcome::Symlink
-        | LeftoverRemovalOutcome::Registered
-        | LeftoverRemovalOutcome::Mounted { .. }
-        | LeftoverRemovalOutcome::NoAnswer { .. }
-        | LeftoverRemovalOutcome::HoldsCheckout { .. } => {
-            Answer::status_text(Reason::Refused, report.message).into_response()
-        }
-        LeftoverRemovalOutcome::BeingRemoved | LeftoverRemovalOutcome::Busy { .. } => {
-            Answer::status_text(Reason::InTheWay, report.message).into_response()
-        }
-        LeftoverRemovalOutcome::Unreadable { .. }
-        | LeftoverRemovalOutcome::GitUnknown { .. }
-        | LeftoverRemovalOutcome::Unlookable { .. } => {
-            Answer::status_text(Reason::Failed, report.message).into_response()
-        }
-        LeftoverRemovalOutcome::StillThere {
-            leftovers, more, ..
-        } => Answer::status_text(Reason::Failed, report.message)
-            .done([dux_core::answer::DonePart::FolderPartly])
-            .data("leftovers", leftovers)
-            .data("more", more)
-            .into_response(),
-        LeftoverRemovalOutcome::Removed { ref branches }
-        | LeftoverRemovalOutcome::FolderAlreadyGone { ref branches } => {
-            if let Some(reason) = classify_leftover_branches(branches) {
-                return Answer::status_text(reason, report.message)
-                    .done([dux_core::answer::DonePart::Folder])
-                    .field("delete_branches")
-                    .data("branch", leftover_branch_views(branches))
-                    .into_response();
-            }
-            let (message, segments) = report.message.into_parts();
-            Json(DeleteLeftoverFolderReply {
-                removed: matches!(outcome, LeftoverRemovalOutcome::Removed { .. }),
-                warning: report.warning,
-                message,
-                segments,
-            })
-            .into_response()
-        }
-    }
-}
-
-async fn delete_leftover_folder(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    DuxJson(body): DuxJson<DeleteLeftoverFolderBody>,
-) -> Response {
-    if !id_within_bound(&id) {
-        return unknown_project();
-    }
-    if body.path.is_empty() {
-        return Answer::new(
-            Reason::Invalid,
-            "Specify the left-over folder path to delete.",
-        )
-        .field("path")
-        .into_response();
-    }
-    if body.path.chars().count() > MAX_PATH_LEN {
-        return Answer::new(
-            Reason::Invalid,
-            format!(
-                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
-            ),
-        )
-        .field("path")
-        .into_response();
-    }
-    let requested = PathBuf::from(&body.path);
-    // Admitted against the engine's live state, then checked and deleted off-thread;
-    // both halves are core's, shared with the terminal UI's worktree manager.
-    let result = match state
-        .engine
-        .admit_leftover_removal(id, requested, body.delete_branches)
-        .await
-    {
-        Err(unanswered) => return unanswered.into_response(),
-        Ok(None) => return unknown_project(),
-        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome))) => {
-            Ok(Ok(outcome))
-        }
-        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Admitted(ticket))) => {
-            tokio::task::spawn_blocking(move || ticket.run()).await
-        }
-    };
-    match result {
-        Ok(Ok(outcome)) => leftover_outcome_response(&body.path, outcome),
-        Ok(Err(error)) => {
-            dux_core::logger::warn(&format!(
-                "could not delete left-over folder {}: {error}",
-                body.path
-            ));
-            Answer::prose(
-                Reason::Failed,
-                Prose::new()
-                    .text("Could not delete the left-over folder at ")
-                    .name(&body.path)
-                    .text(". Try again; dux's log has the details."),
-            )
-            .into_response()
-        }
-        Err(error) => answer::task_failed("delete the left-over folder", &error).into_response(),
     }
 }

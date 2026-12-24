@@ -27,22 +27,6 @@ pub fn create_provider(name: &str, config: ProviderCommandConfig) -> GenericProv
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn create_provider_exposes_command() {
-        let config = ProviderCommandConfig {
-            command: "echo".to_string(),
-            ..Default::default()
-        };
-        let prov = create_provider("custom", config);
-        assert_eq!(prov.name, "custom");
-        assert_eq!(prov.command(), "echo");
-    }
-}
-
 /// The one refusal every surface gives for a provider name that has no
 /// `[providers]` block, so a palette command, a web route and a toast agree.
 pub fn provider_not_configured(provider: &str) -> crate::prose::Prose {
@@ -256,4 +240,20 @@ pub fn missing_providers_summary_notice(
     }
     out.push(". Change those providers or add them back to your config.");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_provider_exposes_command() {
+        let config = ProviderCommandConfig {
+            command: "echo".to_string(),
+            ..Default::default()
+        };
+        let prov = create_provider("custom", config);
+        assert_eq!(prov.name, "custom");
+        assert_eq!(prov.command(), "echo");
+    }
 }

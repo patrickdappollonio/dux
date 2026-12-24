@@ -396,11 +396,7 @@ impl App {
             Some(target) => ButtonPressedTarget::from_prompt_target(target) == Some(pressed.target),
             None => false,
         };
-        if still_inside {
-            self.activate_button(pressed.target)
-        } else {
-            false
-        }
+        still_inside && self.activate_button(pressed.target)
     }
 
     pub(super) fn handle_prompt_mouse(&mut self, mouse: MouseEvent) -> bool {

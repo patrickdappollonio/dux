@@ -2500,6 +2500,7 @@ pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
 /// unknown keys; a missing file gets the canonical template.
 #[cfg(test)]
 #[deprecated(
+    since = "0.7.0",
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
 )]
 #[expect(

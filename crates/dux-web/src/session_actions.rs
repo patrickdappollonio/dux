@@ -2109,6 +2109,319 @@ async fn apply_sidebar_order(
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+// ── Pull-request reference resolution ────────────────────────────────────────
+
+/// What the client typed into the pull-request field.
+#[derive(Deserialize)]
+struct ResolvePullRequestBody {
+    reference: String,
+}
+
+/// One project that is a checkout of the repository the reference names.
+#[derive(Serialize)]
+struct PullRequestProjectMatch {
+    id: String,
+    name: String,
+}
+
+/// The answer: what the reference named, which projects have it, and whether the
+/// answer is complete. `uninspected` stops the "none" branch from claiming more
+/// than dux knows: a project it never compared is an unknown, not a non-match.
+#[derive(Serialize)]
+struct ResolvePullRequestReply {
+    /// `host/owner/repo`, or `owner/repo` when the reference named no host.
+    /// Absent for a bare number, which names no repository at all.
+    repository: Option<String>,
+    /// The pull request number, when the reference carried one.
+    number: Option<u64>,
+    projects: Vec<PullRequestProjectMatch>,
+    /// How many projects dux could not inspect at all.
+    uninspected_count: usize,
+    /// A clause naming what could not be checked, grouped by reason so both
+    /// surfaces word it identically; `null` when every project was inspected.
+    uninspected_summary: Option<String>,
+    /// Present on a zero-match answer for a reference dux could offer to clone:
+    /// the address, the pull request's own facts, as `gh` just reported them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clone: Option<dux_core::pr_reference::PullRequestCloneFacts>,
+    /// Present when an offer was possible but `gh` could not look the pull request
+    /// up: the lookup's sentence. The answer is still a 200 with its projects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clone_unavailable: Option<String>,
+}
+
+fn gh_gate_answer(
+    github_integration: dux_core::engine::GithubIntegration,
+    gh_status: dux_core::model::GhStatus,
+) -> Option<Response> {
+    if github_integration == dux_core::engine::GithubIntegration::Disabled {
+        return Some(
+            Answer::new(
+                Reason::Refused,
+                "GitHub integration is turned off. Enable GitHub integration in settings, then \
+                 try again.",
+            )
+            .into_response(),
+        );
+    }
+    match gh_status {
+        dux_core::model::GhStatus::Available => None,
+        dux_core::model::GhStatus::NotInstalled => Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("GitHub pull request lookups require the ")
+                    .name("gh")
+                    .text(" CLI. Install ")
+                    .name("gh")
+                    .text(" and sign in with ")
+                    .name("gh auth login")
+                    .text(", then try again."),
+            )
+            .into_response(),
+        ),
+        dux_core::model::GhStatus::NotAuthenticated => Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("GitHub pull request lookups require an authenticated ")
+                    .name("gh")
+                    .text(" CLI. Sign in with ")
+                    .name("gh auth login")
+                    .text(", then try again."),
+            )
+            .into_response(),
+        ),
+        dux_core::model::GhStatus::Unreachable | dux_core::model::GhStatus::Unknown => Some(
+            Answer::prose(
+                Reason::Unavailable,
+                Prose::new()
+                    .text("Could not reach GitHub through ")
+                    .name("gh")
+                    .text(
+                        " right now. Wait a moment or recheck GitHub integration, then try again.",
+                    ),
+            )
+            .into_response(),
+        ),
+    }
+}
+
+/// Read a typed pull-request reference and match it against every project's
+/// configured address. The parse is pure and answers inline; the match shells out
+/// to git, so it runs in `spawn_blocking`.
+async fn resolve_pull_request_reference(
+    State(state): State<AppState>,
+    DuxJson(body): DuxJson<ResolvePullRequestBody>,
+) -> Response {
+    let reference = match dux_core::pr_reference::parse_typed_reference(&body.reference) {
+        Ok(reference) => reference,
+        Err(message) => {
+            return Answer::status_text(Reason::Invalid, message)
+                .field("reference")
+                .into_response();
+        }
+    };
+    // A bare number names no repository, so there is nothing a git call could
+    // find; refused with the reason rather than an empty match set.
+    if reference.owner_repo.is_none() {
+        return Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text(
+                    "A pull request number on its own does not say which repository it is in. \
+                     Paste a link, type ",
+                )
+                .name("owner/repo#123")
+                .text(", or choose an existing project first."),
+        )
+        .field("reference")
+        .into_response();
+    }
+
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let crate::engine_actor::PullRequestResolutionInputs {
+        projects,
+        policy,
+        protocols,
+        gh_program,
+        github_integration,
+        gh_status,
+        ..
+    } = inputs;
+    // The same gate the create carries: a raw or stale client must not reach a
+    // resolution the create would then refuse.
+    if let Some(refusal) = gh_gate_answer(github_integration, gh_status) {
+        return refusal;
+    }
+    if let Some(host) = reference.host.as_deref()
+        && !policy.allows(host)
+    {
+        return Answer::status_text(Reason::Refused, dux_core::gh::host_not_signed_in(host))
+            .into_response();
+    }
+
+    let repository = reference.repository_label();
+    let number = reference.number;
+    let offer = dux_core::pr_reference::pull_request_clone_offer(&reference, &policy, &protocols);
+    match tokio::task::spawn_blocking(move || {
+        let resolution =
+            dux_core::pr_reference::resolve_reference_projects(&reference, &projects, &policy);
+        // The lookup shells out to `gh`, so it runs here and only when it can
+        // matter: no project has the repository and an offer is possible.
+        let lookup = match offer {
+            Some(offer) if resolution.matches.is_empty() => Some(
+                dux_core::pr_reference::look_up_clone_offer(&gh_program, offer),
+            ),
+            _ => None,
+        };
+        (resolution, lookup)
+    })
+    .await
+    {
+        Ok((resolution, lookup)) => {
+            let (clone, clone_unavailable) = match lookup {
+                Some(Ok(clone)) => (Some(clone), None),
+                // Relayed `gh` text, so its bidirectional-text controls go.
+                Some(Err(sentence)) => (None, Some(dux_core::bidi::strip_bidi_controls(&sentence))),
+                None => (None, None),
+            };
+            Json(ResolvePullRequestReply {
+                repository,
+                number,
+                uninspected_count: resolution.uninspected.len(),
+                uninspected_summary: resolution.uninspected_summary(),
+                clone,
+                clone_unavailable,
+                projects: resolution
+                    .matches
+                    .into_iter()
+                    .map(|project| PullRequestProjectMatch {
+                        id: project.id,
+                        name: project.name,
+                    })
+                    .collect(),
+            })
+            .into_response()
+        }
+        Err(error) => {
+            answer::task_failed("resolve the pull request reference", &error).into_response()
+        }
+    }
+}
+
+/// The folder a pull request's repository would be cloned into or added from,
+/// and the repository it should hold.
+#[derive(Deserialize)]
+struct PullRequestCloneDestinationBody {
+    path: String,
+    host: String,
+    owner_repo: String,
+    /// The pull request's number, head branch and head commit, which let a
+    /// checkout's answer say whether the agent will need a review copy.
+    #[serde(default)]
+    number: Option<u64>,
+    #[serde(default)]
+    head_branch: Option<String>,
+    #[serde(default)]
+    head_oid: Option<String>,
+    /// The name the agent would get. Only a name spelled like a review copy of the
+    /// branch needs one; absent, the answer is the branch's.
+    #[serde(default)]
+    agent_name: Option<String>,
+}
+
+/// What the folder holds: `free` for a clone, `checkout` for an add. `path` is
+/// the folder as dux will use it.
+#[derive(Serialize)]
+struct PullRequestCloneDestinationReply {
+    state: &'static str,
+    path: String,
+    /// For a checkout, and only when the request named the pull request's branch:
+    /// whether the agent will need a review copy. Nothing is fetched to find out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_copy: Option<dux_core::status_text::ReviewCopyOutlook>,
+}
+
+/// Say what a folder holds for a pull request's repository, so the client can
+/// offer the clone or add that will run. A read; git runs off the async reactor.
+async fn check_pull_request_clone_destination(
+    State(state): State<AppState>,
+    DuxJson(body): DuxJson<PullRequestCloneDestinationBody>,
+) -> Response {
+    if body.path.trim().is_empty() {
+        return Answer::new(
+            Reason::Invalid,
+            "Choose a destination folder path before continuing.",
+        )
+        .field("path")
+        .into_response();
+    }
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    if let Some(refusal) = gh_gate_answer(inputs.github_integration, inputs.gh_status) {
+        return refusal;
+    }
+    let target = dux_core::pr_reference::PullRequestCloneTarget {
+        host: body.host,
+        owner_repo: body.owner_repo,
+        number: 0,
+    };
+    let (number, head_branch, head_oid) = (body.number, body.head_branch, body.head_oid);
+    let typed_name = body
+        .agent_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && Some(*name) != head_branch.as_deref())
+        .map(str::to_string);
+    let worktrees_root = inputs.worktrees_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let projects: Vec<&str> = inputs.projects.iter().map(|p| p.path.as_str()).collect();
+        // The review copy question is asked only when the request names the
+        // pull request's number and branch.
+        let review = match (number, head_branch.as_deref()) {
+            (Some(number), Some(head_branch)) => {
+                Some(dux_core::clone_project::FolderReviewCopyQuery {
+                    worktrees_root: &worktrees_root,
+                    number,
+                    head_branch,
+                    head_commit: head_oid.as_deref(),
+                    agent_name: typed_name.as_deref(),
+                })
+            }
+            _ => None,
+        };
+        dux_core::clone_project::check_pr_destination(
+            &body.path,
+            &target,
+            &inputs.policy,
+            &projects,
+            review,
+        )
+    })
+    .await
+    {
+        Ok(Ok(check)) => Json(PullRequestCloneDestinationReply {
+            state: match check.state {
+                dux_core::clone_project::PrDestination::Free => "free",
+                dux_core::clone_project::PrDestination::Checkout => "checkout",
+            },
+            path: check.path.to_string_lossy().into_owned(),
+            review_copy: check.review_copy,
+        })
+        .into_response(),
+        Ok(Err(refused)) => Answer::status_text(Reason::Refused, refused).into_response(),
+        Err(error) => {
+            answer::task_failed("check the clone destination folder", &error).into_response()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;
@@ -5656,318 +5969,5 @@ mod tests {
             serde_json::from_slice(&to_bytes(oversize.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         assert_eq!(body["error"], "too-large");
-    }
-}
-
-// ── Pull-request reference resolution ────────────────────────────────────────
-
-/// What the client typed into the pull-request field.
-#[derive(Deserialize)]
-struct ResolvePullRequestBody {
-    reference: String,
-}
-
-/// One project that is a checkout of the repository the reference names.
-#[derive(Serialize)]
-struct PullRequestProjectMatch {
-    id: String,
-    name: String,
-}
-
-/// The answer: what the reference named, which projects have it, and whether the
-/// answer is complete. `uninspected` stops the "none" branch from claiming more
-/// than dux knows: a project it never compared is an unknown, not a non-match.
-#[derive(Serialize)]
-struct ResolvePullRequestReply {
-    /// `host/owner/repo`, or `owner/repo` when the reference named no host.
-    /// Absent for a bare number, which names no repository at all.
-    repository: Option<String>,
-    /// The pull request number, when the reference carried one.
-    number: Option<u64>,
-    projects: Vec<PullRequestProjectMatch>,
-    /// How many projects dux could not inspect at all.
-    uninspected_count: usize,
-    /// A clause naming what could not be checked, grouped by reason so both
-    /// surfaces word it identically; `null` when every project was inspected.
-    uninspected_summary: Option<String>,
-    /// Present on a zero-match answer for a reference dux could offer to clone:
-    /// the address, the pull request's own facts, as `gh` just reported them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    clone: Option<dux_core::pr_reference::PullRequestCloneFacts>,
-    /// Present when an offer was possible but `gh` could not look the pull request
-    /// up: the lookup's sentence. The answer is still a 200 with its projects.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    clone_unavailable: Option<String>,
-}
-
-fn gh_gate_answer(
-    github_integration: dux_core::engine::GithubIntegration,
-    gh_status: dux_core::model::GhStatus,
-) -> Option<Response> {
-    if github_integration == dux_core::engine::GithubIntegration::Disabled {
-        return Some(
-            Answer::new(
-                Reason::Refused,
-                "GitHub integration is turned off. Enable GitHub integration in settings, then \
-                 try again.",
-            )
-            .into_response(),
-        );
-    }
-    match gh_status {
-        dux_core::model::GhStatus::Available => None,
-        dux_core::model::GhStatus::NotInstalled => Some(
-            Answer::prose(
-                Reason::Refused,
-                Prose::new()
-                    .text("GitHub pull request lookups require the ")
-                    .name("gh")
-                    .text(" CLI. Install ")
-                    .name("gh")
-                    .text(" and sign in with ")
-                    .name("gh auth login")
-                    .text(", then try again."),
-            )
-            .into_response(),
-        ),
-        dux_core::model::GhStatus::NotAuthenticated => Some(
-            Answer::prose(
-                Reason::Refused,
-                Prose::new()
-                    .text("GitHub pull request lookups require an authenticated ")
-                    .name("gh")
-                    .text(" CLI. Sign in with ")
-                    .name("gh auth login")
-                    .text(", then try again."),
-            )
-            .into_response(),
-        ),
-        dux_core::model::GhStatus::Unreachable | dux_core::model::GhStatus::Unknown => Some(
-            Answer::prose(
-                Reason::Unavailable,
-                Prose::new()
-                    .text("Could not reach GitHub through ")
-                    .name("gh")
-                    .text(
-                        " right now. Wait a moment or recheck GitHub integration, then try again.",
-                    ),
-            )
-            .into_response(),
-        ),
-    }
-}
-
-/// Read a typed pull-request reference and match it against every project's
-/// configured address. The parse is pure and answers inline; the match shells out
-/// to git, so it runs in `spawn_blocking`.
-async fn resolve_pull_request_reference(
-    State(state): State<AppState>,
-    DuxJson(body): DuxJson<ResolvePullRequestBody>,
-) -> Response {
-    let reference = match dux_core::pr_reference::parse_typed_reference(&body.reference) {
-        Ok(reference) => reference,
-        Err(message) => {
-            return Answer::status_text(Reason::Invalid, message)
-                .field("reference")
-                .into_response();
-        }
-    };
-    // A bare number names no repository, so there is nothing a git call could
-    // find; refused with the reason rather than an empty match set.
-    if reference.owner_repo.is_none() {
-        return Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .text(
-                    "A pull request number on its own does not say which repository it is in. \
-                     Paste a link, type ",
-                )
-                .name("owner/repo#123")
-                .text(", or choose an existing project first."),
-        )
-        .field("reference")
-        .into_response();
-    }
-
-    let inputs = match state.engine.pull_request_resolution_inputs().await {
-        Ok(inputs) => inputs,
-        Err(unanswered) => return unanswered.into_response(),
-    };
-    let crate::engine_actor::PullRequestResolutionInputs {
-        projects,
-        policy,
-        protocols,
-        gh_program,
-        github_integration,
-        gh_status,
-        ..
-    } = inputs;
-    // The same gate the create carries: a raw or stale client must not reach a
-    // resolution the create would then refuse.
-    if let Some(refusal) = gh_gate_answer(github_integration, gh_status) {
-        return refusal;
-    }
-    if let Some(host) = reference.host.as_deref()
-        && !policy.allows(host)
-    {
-        return Answer::status_text(Reason::Refused, dux_core::gh::host_not_signed_in(host))
-            .into_response();
-    }
-
-    let repository = reference.repository_label();
-    let number = reference.number;
-    let offer = dux_core::pr_reference::pull_request_clone_offer(&reference, &policy, &protocols);
-    match tokio::task::spawn_blocking(move || {
-        let resolution =
-            dux_core::pr_reference::resolve_reference_projects(&reference, &projects, &policy);
-        // The lookup shells out to `gh`, so it runs here and only when it can
-        // matter: no project has the repository and an offer is possible.
-        let lookup = match offer {
-            Some(offer) if resolution.matches.is_empty() => Some(
-                dux_core::pr_reference::look_up_clone_offer(&gh_program, offer),
-            ),
-            _ => None,
-        };
-        (resolution, lookup)
-    })
-    .await
-    {
-        Ok((resolution, lookup)) => {
-            let (clone, clone_unavailable) = match lookup {
-                Some(Ok(clone)) => (Some(clone), None),
-                // Relayed `gh` text, so its bidirectional-text controls go.
-                Some(Err(sentence)) => (None, Some(dux_core::bidi::strip_bidi_controls(&sentence))),
-                None => (None, None),
-            };
-            Json(ResolvePullRequestReply {
-                repository,
-                number,
-                uninspected_count: resolution.uninspected.len(),
-                uninspected_summary: resolution.uninspected_summary(),
-                clone,
-                clone_unavailable,
-                projects: resolution
-                    .matches
-                    .into_iter()
-                    .map(|project| PullRequestProjectMatch {
-                        id: project.id,
-                        name: project.name,
-                    })
-                    .collect(),
-            })
-            .into_response()
-        }
-        Err(error) => {
-            answer::task_failed("resolve the pull request reference", &error).into_response()
-        }
-    }
-}
-
-/// The folder a pull request's repository would be cloned into or added from,
-/// and the repository it should hold.
-#[derive(Deserialize)]
-struct PullRequestCloneDestinationBody {
-    path: String,
-    host: String,
-    owner_repo: String,
-    /// The pull request's number, head branch and head commit, which let a
-    /// checkout's answer say whether the agent will need a review copy.
-    #[serde(default)]
-    number: Option<u64>,
-    #[serde(default)]
-    head_branch: Option<String>,
-    #[serde(default)]
-    head_oid: Option<String>,
-    /// The name the agent would get. Only a name spelled like a review copy of the
-    /// branch needs one; absent, the answer is the branch's.
-    #[serde(default)]
-    agent_name: Option<String>,
-}
-
-/// What the folder holds: `free` for a clone, `checkout` for an add. `path` is
-/// the folder as dux will use it.
-#[derive(Serialize)]
-struct PullRequestCloneDestinationReply {
-    state: &'static str,
-    path: String,
-    /// For a checkout, and only when the request named the pull request's branch:
-    /// whether the agent will need a review copy. Nothing is fetched to find out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    review_copy: Option<dux_core::status_text::ReviewCopyOutlook>,
-}
-
-/// Say what a folder holds for a pull request's repository, so the client can
-/// offer the clone or add that will run. A read; git runs off the async reactor.
-async fn check_pull_request_clone_destination(
-    State(state): State<AppState>,
-    DuxJson(body): DuxJson<PullRequestCloneDestinationBody>,
-) -> Response {
-    if body.path.trim().is_empty() {
-        return Answer::new(
-            Reason::Invalid,
-            "Choose a destination folder path before continuing.",
-        )
-        .field("path")
-        .into_response();
-    }
-    let inputs = match state.engine.pull_request_resolution_inputs().await {
-        Ok(inputs) => inputs,
-        Err(unanswered) => return unanswered.into_response(),
-    };
-    if let Some(refusal) = gh_gate_answer(inputs.github_integration, inputs.gh_status) {
-        return refusal;
-    }
-    let target = dux_core::pr_reference::PullRequestCloneTarget {
-        host: body.host,
-        owner_repo: body.owner_repo,
-        number: 0,
-    };
-    let (number, head_branch, head_oid) = (body.number, body.head_branch, body.head_oid);
-    let typed_name = body
-        .agent_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && Some(*name) != head_branch.as_deref())
-        .map(str::to_string);
-    let worktrees_root = inputs.worktrees_root.clone();
-    match tokio::task::spawn_blocking(move || {
-        let projects: Vec<&str> = inputs.projects.iter().map(|p| p.path.as_str()).collect();
-        // The review copy question is asked only when the request names the
-        // pull request's number and branch.
-        let review = match (number, head_branch.as_deref()) {
-            (Some(number), Some(head_branch)) => {
-                Some(dux_core::clone_project::FolderReviewCopyQuery {
-                    worktrees_root: &worktrees_root,
-                    number,
-                    head_branch,
-                    head_commit: head_oid.as_deref(),
-                    agent_name: typed_name.as_deref(),
-                })
-            }
-            _ => None,
-        };
-        dux_core::clone_project::check_pr_destination(
-            &body.path,
-            &target,
-            &inputs.policy,
-            &projects,
-            review,
-        )
-    })
-    .await
-    {
-        Ok(Ok(check)) => Json(PullRequestCloneDestinationReply {
-            state: match check.state {
-                dux_core::clone_project::PrDestination::Free => "free",
-                dux_core::clone_project::PrDestination::Checkout => "checkout",
-            },
-            path: check.path.to_string_lossy().into_owned(),
-            review_copy: check.review_copy,
-        })
-        .into_response(),
-        Ok(Err(refused)) => Answer::status_text(Reason::Refused, refused).into_response(),
-        Err(error) => {
-            answer::task_failed("check the clone destination folder", &error).into_response()
-        }
     }
 }
