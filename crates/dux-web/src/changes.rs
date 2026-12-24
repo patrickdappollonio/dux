@@ -152,7 +152,7 @@ enum Read {
     /// nothing and counts as nothing.
     Poll,
     /// A read somebody waits on (a GET, an explicit refresh): it waits
-    /// a bounded time for its turn and then reads without the lock.
+    /// a bounded time for its turn and then reads without one.
     Request,
     /// A background refresh after a mutation: skips unwatched plain folders so
     /// edits from another surface (such as the standalone editor) do not read a
@@ -2215,7 +2215,7 @@ mod tests {
     }
 
     /// After a change, a GET behind a lane held past the request wait answers
-    /// with the tree as it is now, read without the lock, never the list from
+    /// with the tree as it is now, read without a turn, never the list from
     /// before the change.
     #[tokio::test]
     async fn after_a_change_a_get_behind_a_held_lane_reads_the_tree_as_it_is() {

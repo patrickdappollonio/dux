@@ -5915,9 +5915,8 @@ fn list_changed_files(
 /// untracked counting is an independent source that still has something to say.
 ///
 /// `git diff` takes the index lock whatever `--no-optional-locks` says, so this
-/// asks the plumbing `git diff-files`, which takes none; the two config settings
-/// that change what `git diff` counts, `diff.algorithm` and `diff.renames`, are
-/// passed to it as flags.
+/// asks the plumbing `git diff-files`, which takes none; the config settings
+/// that change what `git diff` counts are passed to it as flags.
 fn unstaged_numstat(worktree: &str) -> HashMap<String, DiffStat> {
     let mut command = git_program();
     command.args(["-C", worktree, "diff-files", "--numstat", "-z"]);
@@ -5929,7 +5928,8 @@ fn unstaged_numstat(worktree: &str) -> HashMap<String, DiffStat> {
 }
 
 /// The flags that make a plumbing diff in `worktree` count what `git diff` counts:
-/// the configured `diff.algorithm`, and rename detection as `diff.renames` sets it.
+/// the configured `diff.algorithm` and `diff.ignoreSubmodules`, and rename
+/// detection as `diff.renames` sets it.
 fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
     let mut command = git_program();
     command.args([
@@ -5938,7 +5938,7 @@ fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
         "config",
         "-z",
         "--get-regexp",
-        r"^diff\.(algorithm|renames)$",
+        r"^diff\.(algorithm|renames|ignoresubmodules)$",
     ]);
     let configured = listing_child::output(&mut command, "git config")
         .ok()
@@ -5946,6 +5946,7 @@ fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
         .map_or_default(|out| out.stdout);
     let mut algorithm = None;
     let mut renames = "-M".to_string();
+    let mut submodules = None;
     for record in configured.split(|byte| *byte == 0) {
         let record = String::from_utf8_lossy(record);
         let Some((key, value)) = record.split_once('\n') else {
@@ -5956,11 +5957,15 @@ fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
             ("diff.renames", "false" | "no" | "off" | "0") => renames = "--no-renames".into(),
             ("diff.renames", "copy" | "copies") => renames = "-C".into(),
             ("diff.renames", _) => renames = "-M".into(),
+            ("diff.ignoresubmodules", value) => {
+                submodules = Some(format!("--ignore-submodules={value}"));
+            }
             _ => {}
         }
     }
     algorithm
         .into_iter()
+        .chain(submodules)
         .chain(std::iter::once(renames))
         .collect()
 }
@@ -7914,8 +7919,8 @@ impl IndexLockWait {
         })
     }
 
-    /// The leftover-lock sentence, only for a lock over a minute old: after a listing
-    /// was stopped, a fresh lock may be the one its own git left.
+    /// The leftover-lock sentence, only for a lock over a minute old: a listing's git
+    /// takes no lock, so a fresh one is another program's at work.
     fn leftover_note(&self) -> Option<String> {
         let path = self.lock.as_ref()?;
         let age = fs::symlink_metadata(path)
@@ -9399,13 +9404,34 @@ pub(crate) mod test_support {
         std::fs::write(repo.join("sub").join("scratch.txt"), "untracked\n").unwrap();
     }
 
+    /// Takes `repo`'s index lock the way git does, over and over, and says whether
+    /// another process held it at any of the attempts.
+    fn index_lock_is_met(repo: &std::path::Path) -> bool {
+        let lock = repo.join(".git").join("index.lock");
+        (0..2000).any(|_| {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(_) => {
+                    std::fs::remove_file(&lock).unwrap();
+                    false
+                }
+                Err(error) => error.kind() == std::io::ErrorKind::AlreadyExists,
+            }
+        })
+    }
+
     /// How many of `commits` empty commits a person makes in `repo`, the
     /// repository's top level, git refuses because another process holds its
-    /// index lock, while `read` runs over and over on another thread. Before each
+    /// index lock (each commit is preceded by many bare attempts at the lock), while
+    /// `read` runs over and over on another thread. Before each
     /// read the time of the tracked file `touched` moves and its content does
     /// not, the case where a git command that refreshes the index writes it
-    /// back. Panics when a commit fails for any other reason, or when no read
-    /// ran while the commits did.
+    /// back. Panics when a commit fails for any other reason, when the first read
+    /// does not complete within a minute, or when no read ran while the commits
+    /// did.
     pub(crate) fn commits_refused_while_reading(
         repo: &std::path::Path,
         touched: &str,
@@ -9429,6 +9455,18 @@ pub(crate) mod test_support {
         };
         assert!(git(&["add", "pad"]).status.success());
         assert!(git(&["commit", "-q", "-m", "pad"]).status.success());
+        // Every git command that refreshes the index runs this slow hook, which
+        // exits non-zero so git falls back to scanning: a read that takes the lock
+        // holds it for the hook's time, a wide window for a commit to land in.
+        let hook = repo.join(".git").join("fsmonitor-slow");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 0.02\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        assert!(
+            git(&["config", "core.fsmonitor", hook.to_str().unwrap()])
+                .status
+                .success()
+        );
         let touched = repo.join(touched);
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let reads = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9449,7 +9487,19 @@ pub(crate) mod test_support {
                 }
             })
         };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while reads.load(Ordering::SeqCst) == 0 {
+            let stuck = if reader.is_finished() {
+                Some("the reader thread ended before its first read completed")
+            } else if std::time::Instant::now() >= deadline {
+                Some("no read completed within 60 s")
+            } else {
+                None
+            };
+            if let Some(stuck) = stuck {
+                stop.store(true, Ordering::SeqCst);
+                panic!("{stuck}");
+            }
             std::thread::yield_now();
         }
         let before = reads.load(Ordering::SeqCst);
@@ -9459,6 +9509,14 @@ pub(crate) mod test_support {
             std::thread::sleep(std::time::Duration::from_micros(
                 u64::try_from(i * 7919 % 2000).unwrap(),
             ));
+            // A commit's own attempt at the lock is a moment wide, and a read holds
+            // it for far less than a commit takes: take the lock the way git does,
+            // over and over, so a read holding it is met many times per commit.
+            let met = index_lock_is_met(repo);
+            if met {
+                refused += 1;
+                continue;
+            }
             let message = format!("commit {i}");
             let out = git(&[
                 "commit",
@@ -10365,6 +10423,28 @@ mod tests {
     fn a_submodule_the_repository_says_to_ignore_still_makes_a_worktree_dirty() {
         let repo = repo_with_an_ignored_submodule_change();
         assert!(worktree_is_dirty(repo.path()).unwrap());
+    }
+
+    /// `diff.ignoreSubmodules` alone, with no `ignore` in `.gitmodules`, hides a
+    /// submodule's change from the line counts as it does from `git diff`.
+    #[test]
+    fn the_line_counts_honour_diff_ignore_submodules_alone() {
+        let repo = repo_with_an_ignored_submodule_change();
+        std::fs::write(
+            repo.path().join(".gitmodules"),
+            "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+        )
+        .unwrap();
+        let worktree = repo.path().to_string_lossy();
+        assert!(
+            !unstaged_numstat(worktree.as_ref()).contains_key("sub"),
+            "no line counts for a submodule diff.ignoreSubmodules ignores"
+        );
+        run_git(repo.path(), &["config", "diff.ignoreSubmodules", "none"]);
+        assert!(
+            unstaged_numstat(worktree.as_ref()).contains_key("sub"),
+            "and its counts back once the setting is none"
+        );
     }
 
     /// The views that only show (line counts, the file-info panel's status)
@@ -11350,40 +11430,82 @@ mod tests {
         let index = root.join(".git/index");
         let index_before = fs::read(&index).unwrap();
 
-        let (_, unstaged) = changed_files_for_display(root).unwrap();
+        let (staged, unstaged) = changed_files_for_display(root).unwrap();
         assert_eq!(
             fs::read(&index).unwrap(),
             index_before,
             "the read wrote the index"
         );
-        let porcelain = test_support::git_command()
-            .args(["diff", "--numstat", "-z"])
-            .current_dir(root)
-            .output()
-            .unwrap()
-            .stdout;
 
-        let counted: Vec<(String, usize, usize)> = unstaged
-            .iter()
-            .filter(|f| f.status != "?")
-            .map(|f| (f.path.clone(), f.additions, f.deletions))
-            .collect();
-        let mut expected: Vec<(String, usize, usize)> = parse_numstat(&porcelain)
-            .into_iter()
-            .filter_map(|(path, stat)| match stat {
-                DiffStat::Text(additions, deletions) => Some((path, additions, deletions)),
-                DiffStat::Binary => None,
-            })
-            .filter(|(path, ..)| counted.iter().any(|(row, ..)| row == path))
-            .collect();
-        expected.sort();
-        let mut sorted = counted.clone();
-        sorted.sort();
-        assert_eq!(sorted, expected);
-        assert!(
-            counted.contains(&("algo.txt".to_string(), 3, 3)),
-            "the configured algorithm counted: {counted:?}"
+        // What git counts for one side, summed under the folder row that folds
+        // its files; a path with no row of its own keeps its own key, so a row
+        // the listing dropped is missing from its side.
+        let counted_by_git = |args: &[&str], rows: &[ChangedFile]| {
+            let raw = test_support::git_command()
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .stdout;
+            let mut sums: std::collections::BTreeMap<String, (usize, usize)> =
+                std::collections::BTreeMap::default();
+            for (path, stat) in parse_numstat(&raw) {
+                let key = rows
+                    .iter()
+                    .find(|row| {
+                        row.path == path
+                            || (matches!(row.kind, crate::model::ChangedFileKind::Directory(_))
+                                && path.starts_with(&format!("{}/", row.path)))
+                    })
+                    .map_or(path, |row| row.path.clone());
+                let (additions, deletions) = match stat {
+                    DiffStat::Text(additions, deletions) => (additions, deletions),
+                    DiffStat::Binary => (0, 0),
+                };
+                let sum = sums.entry(key).or_default();
+                *sum = (sum.0 + additions, sum.1 + deletions);
+            }
+            sums
+        };
+        let listed = |rows: &[ChangedFile]| {
+            rows.iter()
+                .filter(|row| row.status != "?")
+                .map(|row| (row.path.clone(), (row.additions, row.deletions)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            listed(&unstaged),
+            counted_by_git(&["diff", "--numstat", "-z"], &unstaged),
+            "the unstaged rows"
         );
+        assert_eq!(
+            listed(&staged),
+            counted_by_git(&["diff", "--cached", "--numstat", "-z"], &staged),
+            "the staged rows"
+        );
+        assert!(
+            staged
+                .iter()
+                .any(|row| row.path == "renamed.txt"
+                    && row.renamed_from.as_deref() == Some("moved.txt")),
+            "the staged rename: {staged:?}"
+        );
+        assert_eq!(
+            listed(&unstaged).get("algo.txt"),
+            Some(&(3, 3)),
+            "the configured algorithm counted"
+        );
+    }
+
+    /// The commit helper fails the test when its reader dies on the first read,
+    /// where it once waited for the first read forever.
+    #[test]
+    #[should_panic(expected = "ended before its first read completed")]
+    fn the_commit_helper_stops_waiting_for_a_reader_that_died() {
+        let repo = repo_with_a_touched_file();
+        test_support::commits_refused_while_reading(repo.path(), "touched.txt", 1, || {
+            panic!("the first read fails");
+        });
     }
 
     /// On a branch with no commit yet, too.

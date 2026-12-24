@@ -2208,11 +2208,11 @@ mod tests {
     }
 
     /// A commit asked for while the changes listing is reading waits for that
-    /// read, rather than meet the index lock its `git status` takes and fail.
+    /// read's turn, rather than meet an index lock held beside it and fail.
     /// This was the commit-after-a-stage flake: the stage's refresh read the
     /// listing beside the commit.
     /// The read's first `git status` runs an fsmonitor hook that takes the lock
-    /// the way that status does, and holds it until the test lets go.
+    /// itself, as another git program would, and holds it until the test lets go.
     #[tokio::test]
     async fn a_commit_waits_for_a_changes_listing_that_is_reading() {
         let (tmp, app, state) = router_with_session_and_state().await;
