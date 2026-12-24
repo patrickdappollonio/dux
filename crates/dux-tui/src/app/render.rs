@@ -3370,10 +3370,17 @@ impl App {
             dux_core::model::TerminalOwner::Project(_)
             | dux_core::model::TerminalOwner::Session(_) => false,
         };
+        // Named as its card and its pane name it, where an idle live row reads
+        // a plain "Terminal".
+        let name = self
+            .engine
+            .terminal_row_id(id)
+            .and_then(|row| self.engine.closing_row_keys(row))
+            .map_or(terminal.label.as_str(), |keys| keys.name);
         Some(TerminalSidebarRow {
             id: id.to_string(),
             tabs: self.terminal_row_strip_tabs(id),
-            display_title: None,
+            display_title: Some(name.to_string()),
             owner_name,
             standalone,
             closing: true,
@@ -6527,8 +6534,17 @@ impl App {
         let card_key = covered && matches!(ctx, HintContext::Center);
         let plain_folder = self.selected_session_is_plain_folder();
         let standalone = self.selected_session_is_standalone();
+        // A closing terminal or tab shows its card: nothing types into it, shows
+        // it fullscreen or starts it. Beside a stopped agent the reconnect key
+        // still starts the agent.
+        let closing_shown = matches!(ctx, HintContext::Center)
+            && self.part_closing_id(self.focused_part()).is_some();
+        let starts_the_agent = self.selected_agent_stopped_beside_dock();
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
+                || closing_shown
+                    && (matches!(action, Action::FocusAgent | Action::ToggleFullscreen)
+                        || action == Action::ReconnectAgent && !starts_the_agent)
                 || card_key && action == Action::FocusAgent
                 || plain_folder && Self::is_git_only_action(action)
                 || standalone && Self::is_standalone_absent_action(action))

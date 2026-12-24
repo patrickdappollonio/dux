@@ -643,6 +643,64 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_row_reads_the_name_its_card_shows() {
+        let (mut app, _row) = row_app(1);
+        let closed = close_shown_terminal(&mut app);
+        let label = app.closing_label(&closed).expect("a closing label");
+
+        let screen = draw(&mut app);
+        let rows = list_rows(&app, &screen);
+        assert!(
+            screen
+                .iter()
+                .any(|line| line.contains(&label) && line.contains("is closing")),
+            "test premise: the card names {label}: {screen:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains(&label)),
+            "the row reads {label}, as its card does: {rows:#?}"
+        );
+    }
+
+    /// The center pane's footer hints with focus where it is, by description.
+    fn center_hints(app: &App) -> Vec<&'static str> {
+        app.footer_hints_for(crate::keybindings::HintContext::Center)
+            .into_iter()
+            .map(|(_, description)| description)
+            .collect()
+    }
+
+    #[test]
+    fn the_footer_on_a_closing_terminal_or_tab_offers_neither_type_nor_reconnect() {
+        let (mut row, _) = row_app(1);
+        assert!(
+            center_hints(&row).contains(&"Type"),
+            "test premise: a live terminal offers Type: {:?}",
+            center_hints(&row)
+        );
+        close_shown_terminal(&mut row);
+        let mut dock = dock_app(2);
+        dock.session_surface = dux_core::model::SessionSurface::Terminal;
+        let closed = close_shown_terminal(&mut dock);
+        dock.show_dock_terminal(&closed);
+        let (mut tab, session_id) = tab_app();
+        close_shown_tab(&mut tab);
+        tab.set_focused_tab(&session_id, "tab-1");
+
+        for (what, app) in [
+            ("terminal row", &mut row),
+            ("dock", &mut dock),
+            ("tab", &mut tab),
+        ] {
+            draw(app);
+            let hints = center_hints(app);
+            for idle in ["Type", "Reconnect", "Fullscreen"] {
+                assert!(!hints.contains(&idle), "{what} offers {idle}: {hints:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_closing_row_wears_the_detached_colour() {
         let (mut app, _row) = row_app(1);
         close_shown_terminal(&mut app);
