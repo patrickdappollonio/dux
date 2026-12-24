@@ -277,6 +277,67 @@ impl Glyphs {
     }
 }
 
+/// The rounded ends of a filled element (a name chip, a keycap, a badge, a
+/// banner), drawn in the cells that hold its pads, brackets or half blocks in
+/// the plain look, so the element keeps its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoundEnds {
+    pub left: &'static str,
+    pub right: &'static str,
+}
+
+impl RoundEnds {
+    /// Powerline Extra's thick half circles, in every Nerd Font since v2 and
+    /// drawn one cell wide in every variant, the non-Mono ones included.
+    const NERD: RoundEnds = RoundEnds {
+        // nf-ple-left_half_circle_thick
+        left: "\u{E0B6}",
+        // nf-ple-right_half_circle_thick
+        right: "\u{E0B4}",
+    };
+
+    /// The style of an end around a body filled in `fill`: the fill as the
+    /// glyph's color and no background, so the curve meets whatever surface
+    /// is under it. It adds no modifier the fill adds: a terminal dims a
+    /// glyph's color and never a background, so a dimmed end would come out
+    /// darker than the body it closes. It keeps the ones the fill removes,
+    /// which paint nothing and can mark what the end belongs to.
+    fn end_style(fill: Style) -> Style {
+        Style {
+            fg: fill.bg,
+            sub_modifier: fill.sub_modifier,
+            ..Style::default()
+        }
+    }
+}
+
+/// `text` filled in `fill` and as wide as `" {text} "`: between `ends` when
+/// the icon set has them, else between one-space pads in the fill.
+pub(crate) fn filled_label(ends: Option<RoundEnds>, text: &str, fill: Style) -> Vec<Span<'static>> {
+    match ends {
+        None => vec![Span::styled(format!(" {text} "), fill)],
+        Some(ends) => {
+            let end = RoundEnds::end_style(fill);
+            vec![
+                Span::styled(ends.left, end),
+                Span::styled(text.to_string(), fill),
+                Span::styled(ends.right, end),
+            ]
+        }
+    }
+}
+
+impl IconSet {
+    /// The ends this set gives a filled element: rounded in the Nerd set, none
+    /// in the plain set, where each element keeps its own.
+    pub(crate) fn round_ends(self) -> Option<RoundEnds> {
+        match self {
+            IconSet::Nerd => Some(RoundEnds::NERD),
+            IconSet::Plain => None,
+        }
+    }
+}
+
 /// The bundled `dux_dark` theme TOML, embedded at compile time so the default
 /// path never depends on a file on disk.
 const DUX_DARK_TOML: &str = include_str!("../../../assets/themes/dux_dark.toml");
@@ -292,10 +353,15 @@ const GITHUB_PR_MERGED_LABEL: OpalineColor = OpalineColor::new(170, 100, 220);
 const GITHUB_PR_CLOSED_LABEL: OpalineColor = OpalineColor::new(140, 80, 80);
 const GITHUB_PR_DRAFT_LABEL: OpalineColor = OpalineColor::new(139, 148, 158);
 
-/// Every field is a `Color`, so the palette is trivially copyable and a
-/// background worker can be handed the theme it renders with.
+/// Every field is a `Color` or a plain value, so the palette is trivially
+/// copyable and a background worker can be handed the theme it renders with.
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
+    /// The icon set the frame draws with, so a helper that sees only the theme
+    /// (a name chip, a key badge) draws the ends that set gives a filled
+    /// element. A loaded theme starts in the plain set; the app sets this from
+    /// `[ui] nerd_font_icons` before it draws each frame.
+    pub icons: IconSet,
     /// Base surface color, pre-filled frame-wide so every cell no widget paints
     /// inherits the theme's background instead of the terminal default.
     pub app_bg: Color,
@@ -707,6 +773,7 @@ impl Theme {
     pub(crate) fn from_opaline(theme: &OpalineTheme) -> Self {
         let pick = |token: &str| into_ratatui(theme.color(token));
         Self {
+            icons: IconSet::Plain,
             app_bg: pick("dux.app_bg"),
             text_fg: pick("dux.text_fg"),
             header_fg: pick("dux.header_fg"),
@@ -931,16 +998,43 @@ impl Theme {
         }
     }
 
+    /// The ends a filled element takes in the frame's icon set (see
+    /// [`IconSet::round_ends`]).
+    pub(crate) fn round_ends(&self) -> Option<RoundEnds> {
+        self.icons.round_ends()
+    }
+
     /// A key badge with no background of its own, so it takes the background of
-    /// whatever it is painted over.
+    /// whatever it is painted over; with rounded ends it is a keycap instead
+    /// (see [`Self::keycap_spans`]).
     pub(crate) fn key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
-        badge_spans(key, self.hint_bracket_fg, self.hint_key_fg)
+        match self.round_ends() {
+            None => badge_spans(key, self.hint_bracket_fg, self.hint_key_fg),
+            Some(ends) => self.keycap_spans(key, ends, self.hint_desc_fg),
+        }
     }
 
     /// [`Self::key_badge_default`] in the dimmed hint colors a pane's hint row
     /// uses.
     pub(crate) fn dim_key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
-        badge_spans(key, self.hint_dim_bracket_fg, self.hint_dim_key_fg)
+        match self.round_ends() {
+            None => badge_spans(key, self.hint_dim_bracket_fg, self.hint_dim_key_fg),
+            Some(ends) => self.keycap_spans(key, ends, self.hint_dim_desc_fg),
+        }
+    }
+
+    /// A keycap as wide as the badge: the key bold, filled as a name chip in
+    /// hint words of `words` is, between rounded ends in the cells of the
+    /// brackets. It is not a name chip, so it carries no chip marker.
+    fn keycap_spans(&self, key: &str, ends: RoundEnds, words: Color) -> Vec<Span<'static>> {
+        let chip = self.name_style_in(Style::default().fg(words));
+        let fill = Style {
+            fg: chip.fg,
+            bg: chip.bg,
+            ..Style::default()
+        }
+        .add_modifier(Modifier::BOLD);
+        filled_label(Some(ends), key, fill)
     }
 }
 
@@ -1249,6 +1343,7 @@ mod tests {
     /// pre-Opaline one.
     fn default_dark_archived() -> Theme {
         Theme {
+            icons: IconSet::Plain,
             // app_bg matches the historical overlay_bg shade so dark-terminal
             // dux-dark users see no perceptible change after the frame
             // pre-fill landed.

@@ -7,7 +7,7 @@ use ratatui::text::Text;
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, StatefulWidget, Widget};
 
 use super::scroll_view::render_scroll_indicator;
-use crate::theme::Theme;
+use crate::theme::{RoundEnds, Theme};
 
 /// A picker's list, ready to render.
 pub(crate) struct PickerList<'a> {
@@ -117,6 +117,11 @@ impl<'a> PickerList<'a> {
         }
         StatefulWidget::render(widget, area, frame.buffer_mut(), &mut state);
         let offset = state.offset();
+        if self.look != SelectionLook::Resting
+            && let (Some(ends), Some(selected)) = (theme.round_ends(), state.selected())
+        {
+            blank_stranded_ends(frame, list, &heights, offset, selected, ends);
+        }
 
         render_scroll_indicator(
             frame,
@@ -151,6 +156,37 @@ impl PickerListLayout {
             .offset
             .saturating_add(relative_row / usize::from(rows_per_item.max(1)));
         (index < self.items).then_some(index)
+    }
+}
+
+/// Blank the rounded ends on the selected item's rows. The highlight repaints
+/// every cell of the row in its own colors, so a chip's fill is gone and its
+/// ends would be left as bare half circles in the band's text color.
+fn blank_stranded_ends(
+    frame: &mut Frame<'_>,
+    list: Rect,
+    heights: &[usize],
+    offset: usize,
+    selected: usize,
+    ends: RoundEnds,
+) {
+    let Some(above) = selected
+        .checked_sub(offset)
+        .map(|rows| heights[offset..offset + rows].iter().sum::<usize>())
+    else {
+        return;
+    };
+    let buf = frame.buffer_mut();
+    let top = usize::from(list.y) + above;
+    let bottom = (top + heights[selected]).min(usize::from(list.bottom()));
+    for y in top..bottom {
+        let y = u16::try_from(y).unwrap_or(u16::MAX);
+        for x in list.left()..list.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol() == ends.left || cell.symbol() == ends.right {
+                cell.set_symbol(" ");
+            }
+        }
     }
 }
 
@@ -213,6 +249,58 @@ mod tests {
         let text: String = (1..8).map(|x| buf[(x, y)].symbol().to_string()).collect();
         assert_eq!(text, "row 20 ");
         assert_eq!(layout.item_at(1, 3, y), Some(20), "a click there is row 20");
+    }
+
+    /// The selection band repaints its row in one color pair, which hides a
+    /// chip's fill; the chip's rounded ends go with it, so the selected row
+    /// reads as it does in the plain look instead of showing bare half circles.
+    #[test]
+    fn a_selected_row_drops_the_rounded_ends_the_band_would_strand() {
+        use crate::app::components::name_chip;
+        use crate::theme::IconSet;
+        use ratatui::text::{Line, Span};
+
+        for icons in [IconSet::Plain, IconSet::Nerd] {
+            let mut theme = Theme::default_dark();
+            theme.icons = icons;
+            let chip = |name: &str| -> String {
+                name_chip(name, &theme)
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            };
+            for look in [
+                SelectionLook::Pickable,
+                SelectionLook::Unavailable,
+                SelectionLook::Resting,
+            ] {
+                let rows = ["a0", "a1"]
+                    .map(|name| {
+                        let mut spans = vec![Span::raw("by ")];
+                        spans.extend(name_chip(name, &theme));
+                        ListItem::new(Line::from(spans))
+                    })
+                    .to_vec();
+                let list = PickerList::new(rows, Some(0), "nothing").selection_look(look);
+                let (buf, _) = draw(list, &theme);
+                let text = |y: u16| -> String { (0..20).map(|x| buf[(x, y)].symbol()).collect() };
+                let selected = if look == SelectionLook::Resting {
+                    chip("a0")
+                } else {
+                    " a0 ".to_string()
+                };
+                assert!(
+                    text(0).starts_with(&format!("by {selected}")),
+                    "{icons:?} {look:?}: {:?}",
+                    text(0)
+                );
+                assert!(
+                    text(1).starts_with(&format!("by {}", chip("a1"))),
+                    "{icons:?} {look:?}: {:?}",
+                    text(1)
+                );
+            }
+        }
     }
 
     #[test]

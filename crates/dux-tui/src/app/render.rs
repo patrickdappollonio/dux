@@ -2402,6 +2402,9 @@ impl App {
     }
 
     fn render_pass(&mut self, frame: &mut Frame<'_>) {
+        // Every frame, so a toggle, a config reload or a theme change shows at
+        // once in what the theme alone draws (name chips, key badges).
+        self.theme.icons = self.icon_set();
         // The panes this frame draws are the terminals this surface is
         // attached to (see `attachment_presence`).
         self.drawn_ptys.clear();
@@ -2647,11 +2650,16 @@ impl App {
     /// The icon set the live `[ui] nerd_font_icons` value selects, read on every call
     /// so a palette toggle or config reload takes effect on the next frame.
     pub(crate) fn glyphs(&self) -> &'static crate::theme::Glyphs {
-        crate::theme::Glyphs::for_config(if self.engine.config.ui.nerd_font_icons {
+        crate::theme::Glyphs::for_config(self.icon_set())
+    }
+
+    /// The icon set the live `[ui] nerd_font_icons` value selects.
+    fn icon_set(&self) -> crate::theme::IconSet {
+        if self.engine.config.ui.nerd_font_icons {
             crate::theme::IconSet::Nerd
         } else {
             crate::theme::IconSet::Plain
-        })
+        }
     }
 
     fn agent_row_cues(&self, session: &AgentSession) -> AgentRowCues {
@@ -4273,20 +4281,19 @@ impl App {
                 dux_core::welcome::TuiTipContext::new(&resolve, self.glyphs().standalone);
             let tip_text = tui_tips[self.welcome_tip_index % tui_tips.len()](&tip_context);
 
-            let pill_span = Span::styled(
-                " Tip ",
-                Style::default()
-                    .fg(self.theme.tip_pill_fg)
-                    .bg(self.theme.tip_pill_bg)
-                    .add_modifier(Modifier::BOLD),
-            );
+            let pill_style = Style::default()
+                .fg(self.theme.tip_pill_fg)
+                .bg(self.theme.tip_pill_bg)
+                .add_modifier(Modifier::BOLD);
+            let pill = crate::theme::filled_label(self.theme.round_ends(), "Tip", pill_style);
 
             let normal = Style::default().fg(self.theme.tip_text_fg);
             let highlight = Style::default()
                 .fg(self.theme.tip_highlight_fg)
                 .add_modifier(Modifier::BOLD);
 
-            let mut spans: Vec<Span<'_>> = vec![pill_span, Span::raw(" ")];
+            let mut spans: Vec<Span<'_>> = pill;
+            spans.push(Span::raw(" "));
             for part in tip_text.segments() {
                 match part {
                     dux_core::prose::ProseSegment::Text(text) => {
@@ -4302,7 +4309,7 @@ impl App {
                         }
                     }
                     dux_core::prose::ProseSegment::Name { name, .. } => {
-                        spans.push(name_chip_in(name, normal, &self.theme));
+                        spans.extend(name_chip_in(name, normal, &self.theme));
                     }
                 }
             }
@@ -5301,25 +5308,27 @@ impl App {
         else {
             return;
         };
-        let badge_width = usize_to_u16_wrapping(label.len());
+        let fill = Style::default()
+            .fg(self.theme.scroll_indicator_fg)
+            .bg(self.theme.scroll_indicator_bg);
+        let badge = Line::from(crate::theme::filled_label(
+            self.theme.round_ends(),
+            label.trim(),
+            fill,
+        ));
+        let badge_width = usize_to_u16_wrapping(badge.width());
         if term_area.height == 0 || badge_width > term_area.width {
             return;
         }
-        Paragraph::new(label)
-            .style(
-                Style::default()
-                    .fg(self.theme.scroll_indicator_fg)
-                    .bg(self.theme.scroll_indicator_bg),
-            )
-            .render(
-                Rect::new(
-                    term_area.x + term_area.width - badge_width,
-                    term_area.y,
-                    badge_width,
-                    1,
-                ),
-                frame.buffer_mut(),
-            );
+        Paragraph::new(badge).render(
+            Rect::new(
+                term_area.x + term_area.width - badge_width,
+                term_area.y,
+                badge_width,
+                1,
+            ),
+            frame.buffer_mut(),
+        );
     }
 
     fn render_terminal_empty_state(
@@ -8082,17 +8091,20 @@ impl App {
                 Style::default().fg(self.theme.hint_desc_fg),
                 &self.theme,
             ),
-            Line::from(vec![
-                Span::styled(
-                    " Current provider: ",
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ),
-                name_chip(prompt.current.as_str(), &self.theme),
-                Span::styled(
-                    format!(" ({project_mode})"),
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ),
-            ]),
+            Line::from(
+                [
+                    vec![Span::styled(
+                        " Current provider: ",
+                        Style::default().fg(self.theme.hint_desc_fg),
+                    )],
+                    name_chip(prompt.current.as_str(), &self.theme),
+                    vec![Span::styled(
+                        format!(" ({project_mode})"),
+                        Style::default().fg(self.theme.hint_desc_fg),
+                    )],
+                ]
+                .concat(),
+            ),
             labelled_name(
                 " Global default: ",
                 prompt.global_default.as_str(),
@@ -8894,14 +8906,17 @@ impl App {
             ));
             return body_lines;
         }
-        body_lines.push(Line::from(vec![
-            Span::raw(" "),
-            name_chip(&prompt.path.display().to_string(), &self.theme),
-            Span::styled(
-                format!(" will be removed from disk. {DELETE_WORKTREE_FORCED}"),
-                Style::default().fg(self.theme.button_danger_border),
-            ),
-        ]));
+        body_lines.push(Line::from(
+            [
+                vec![Span::raw(" ")],
+                name_chip(&prompt.path.display().to_string(), &self.theme),
+                vec![Span::styled(
+                    format!(" will be removed from disk. {DELETE_WORKTREE_FORCED}"),
+                    Style::default().fg(self.theme.button_danger_border),
+                )],
+            ]
+            .concat(),
+        ));
         if let Some(reason) = prompt.dirty.unchecked_reason() {
             body_lines.push(Line::from(Span::styled(
                 format!(
@@ -9086,7 +9101,7 @@ impl App {
             self.push_worktree_captions(&mut spans, entry);
         } else if let Some(holder) = &entry.holder {
             spans.push(Span::styled("  agent ", dim));
-            spans.push(name_chip_in(&holder.name, dim, &self.theme));
+            spans.extend(name_chip_in(&holder.name, dim, &self.theme));
         } else if !entry.is_project_checkout()
             && let Some(reason) = entry.unavailable()
         {
@@ -9590,13 +9605,14 @@ impl App {
             ProjectActionsTarget::Project { id } => {
                 match self.engine.projects.iter().find(|p| &p.id == id) {
                     Some(project) => {
-                        let mut folder = vec![
-                            Span::styled(" Folder: ", label_style),
+                        let mut folder = [
+                            vec![Span::styled(" Folder: ", label_style)],
                             name_chip(
                                 &git::display_path_relative_to(&project.path, start_dir),
                                 &self.theme,
                             ),
-                        ];
+                        ]
+                        .concat();
                         if project.path_missing {
                             folder.push(Span::styled(
                                 format!("  {} missing", self.glyphs().warning),
@@ -9605,7 +9621,7 @@ impl App {
                         }
                         let mut branches = vec![Span::styled(" Base branch: ", label_style)];
                         match &project.leading_branch {
-                            Some(base) => branches.push(name_chip(base, &self.theme)),
+                            Some(base) => branches.extend(name_chip(base, &self.theme)),
                             None => branches.push(Span::styled("no base recorded yet", text_style)),
                         }
                         let on = project.current_branch.trim();
@@ -9763,10 +9779,10 @@ impl App {
         let label_style = Style::default().fg(self.theme.hint_desc_fg);
         let text_style = Style::default().fg(self.theme.text_fg);
         let mut first = vec![Span::styled(" Project: ", label_style)];
-        first.push(name_chip(&prompt.project_name, &self.theme));
+        first.extend(name_chip(&prompt.project_name, &self.theme));
         first.push(Span::styled("  Base: ", label_style));
         match &prompt.current_base {
-            Some(base) => first.push(name_chip(base, &self.theme)),
+            Some(base) => first.extend(name_chip(base, &self.theme)),
             None => first.push(Span::styled("no base recorded yet", text_style)),
         }
         let mut lines = vec![Line::from(first)];
@@ -9813,20 +9829,23 @@ impl App {
                 Some(BranchHolder {
                     agent: Some(agent),
                     path,
-                }) => vec![
-                    Span::styled("unavailable: checked out by agent ", dim),
+                }) => [
+                    vec![Span::styled("unavailable: checked out by agent ", dim)],
                     name_chip_in(agent, dim, &self.theme),
-                    Span::styled(" at ", dim),
+                    vec![Span::styled(" at ", dim)],
                     name_chip_in(path, dim, &self.theme),
-                ],
-                Some(BranchHolder { agent: None, path }) => vec![
-                    Span::styled("unavailable: checked out at ", dim),
+                ]
+                .concat(),
+                Some(BranchHolder { agent: None, path }) => [
+                    vec![Span::styled("unavailable: checked out at ", dim)],
                     name_chip_in(path, dim, &self.theme),
-                ],
-                None => vec![
-                    Span::styled("unavailable: checked out at ", dim),
+                ]
+                .concat(),
+                None => [
+                    vec![Span::styled("unavailable: checked out at ", dim)],
                     name_chip_in(&holder.display().to_string(), dim, &self.theme),
-                ],
+                ]
+                .concat(),
             },
             (None, dux_core::git::BranchLocation::Remote) => vec![Span::styled(
                 "on origin only; a local branch is created from it",
@@ -9938,9 +9957,9 @@ impl App {
             let value = if row.is_name {
                 name_chip(&row.value, &self.theme)
             } else {
-                Span::styled(row.value.clone(), text_style)
+                vec![Span::styled(row.value.clone(), text_style)]
             };
-            body_lines.push(Line::from(vec![label, value]));
+            body_lines.push(Line::from([vec![label], value].concat()));
         }
         let body_lines = wrap_indented_lines(&body_lines, usize::from(inner_width));
         let body_height = usize_to_u16_wrapping(body_lines.len());
@@ -10512,13 +10531,16 @@ impl App {
         let tail = confirm_close_tab_tail_prose(will_detach, *on_close, promoted_label.as_deref());
         let mut lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Close the "),
-                name_chip(provider_label, &self.theme),
-                Span::raw(" tab on "),
-                name_chip(&agent_name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Close the ")],
+                    name_chip(provider_label, &self.theme),
+                    vec![Span::raw(" tab on ")],
+                    name_chip(&agent_name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         lines.extend(prose_lines(
@@ -10642,13 +10664,16 @@ impl App {
             });
         let mut lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Stop the "),
-                name_chip(provider_label, &self.theme),
-                Span::raw(" tab on "),
-                name_chip(&agent_name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Stop the ")],
+                    name_chip(provider_label, &self.theme),
+                    vec![Span::raw(" tab on ")],
+                    name_chip(&agent_name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         lines.extend(prose_lines(
@@ -11208,38 +11233,43 @@ impl App {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {
-            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
-                vec![
-                    Span::raw(" Discard all changes to "),
-                    name_chip(file_path, &self.theme),
-                    Span::raw("?"),
-                ]
-            }
-            dux_core::model::ChangedFileKind::Directory(contents) => vec![
-                Span::raw(" Delete the untracked folder "),
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => [
+                vec![Span::raw(" Discard all changes to ")],
+                name_chip(file_path, &self.theme),
+                vec![Span::raw("?")],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::Directory(contents) => [
+                vec![Span::raw(" Delete the untracked folder ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(format!(
+                vec![Span::raw(format!(
                     " and the {} inside it?",
                     dux_core::model::count_words(contents.deletable_files(), "file", "files")
-                )),
-            ],
-            dux_core::model::ChangedFileKind::LazyDirectory { .. } => vec![
-                Span::raw(" Discard "),
+                ))],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => [
+                vec![Span::raw(" Discard ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw("?"),
-            ],
-            dux_core::model::ChangedFileKind::NestedRepository => vec![
-                Span::raw(" Delete "),
+                vec![Span::raw("?")],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::NestedRepository => [
+                vec![Span::raw(" Delete ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(", a repository of its own, and everything inside it?"),
-            ],
+                vec![Span::raw(
+                    ", a repository of its own, and everything inside it?",
+                )],
+            ]
+            .concat(),
             // Unreachable: the discard key refuses a linked worktree first, but
             // the arm names the case truthfully.
-            dux_core::model::ChangedFileKind::LinkedWorktree => vec![
-                Span::raw(" "),
+            dux_core::model::ChangedFileKind::LinkedWorktree => [
+                vec![Span::raw(" ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(" is a worktree of this repository."),
-            ],
+                vec![Span::raw(" is a worktree of this repository.")],
+            ]
+            .concat(),
         };
         // The notes say what the delete keeps beside what it takes: ignored files
         // and nested repositories inside a folder survive.
@@ -11315,11 +11345,14 @@ impl App {
         };
         let lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" "),
-                name_chip(path, &self.theme),
-                Span::raw(" has no commits yet,"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" ")],
+                    name_chip(path, &self.theme),
+                    vec![Span::raw(" has no commits yet,")],
+                ]
+                .concat(),
+            ),
             Line::from(" so agents can't branch worktrees from it."),
             Line::from(""),
             Line::from(Span::styled(
@@ -12056,10 +12089,13 @@ impl App {
 
         Paragraph::new(body).render(areas[0], frame.buffer_mut());
         Paragraph::new(facts_lines).render(areas[2], frame.buffer_mut());
-        Paragraph::new(Line::from(vec![
-            Span::styled(" Clone address: ", label_style),
-            name_chip(&address.text, &self.theme),
-        ]))
+        Paragraph::new(Line::from(
+            [
+                vec![Span::styled(" Clone address: ", label_style)],
+                name_chip(&address.text, &self.theme),
+            ]
+            .concat(),
+        ))
         .render(areas[3], frame.buffer_mut());
 
         let folder_label = match form.folder {
@@ -12592,11 +12628,14 @@ impl App {
         let hint = Style::default().fg(self.theme.hint_desc_fg);
         let prompt_label = format!(" {}", self.attach_pull_request_instruction(session_id));
         let labels = vec![
-            Line::from(vec![
-                Span::styled(format!(" {lead}"), hint),
-                name_chip_in(&agent, hint, &self.theme),
-                Span::styled(".", hint),
-            ]),
+            Line::from(
+                [
+                    vec![Span::styled(format!(" {lead}"), hint)],
+                    name_chip_in(&agent, hint, &self.theme),
+                    vec![Span::styled(".", hint)],
+                ]
+                .concat(),
+            ),
             Line::from(Span::styled(
                 prompt_label,
                 Style::default().fg(self.theme.input_label_fg),
@@ -13948,11 +13987,14 @@ impl App {
     ) -> Vec<Line<'static>> {
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         body_lines.extend(self.delete_agent_worktree_note(target, on_delete));
@@ -14696,11 +14738,14 @@ impl App {
                 .saturating_sub(display_width(lead))
                 .saturating_sub(3);
             let hint = Style::default().fg(self.theme.hint_desc_fg);
-            Paragraph::new(Line::from(vec![
-                Span::styled(lead, hint),
-                name_chip_in(&ellipsize_middle(&path, room), hint, &self.theme),
-                Span::styled(".", hint),
-            ]))
+            Paragraph::new(Line::from(
+                [
+                    vec![Span::styled(lead, hint)],
+                    name_chip_in(&ellipsize_middle(&path, room), hint, &self.theme),
+                    vec![Span::styled(".", hint)],
+                ]
+                .concat(),
+            ))
             .render(context_area, frame.buffer_mut());
         }
     }
@@ -14715,11 +14760,12 @@ impl App {
     ) {
         let provider = request.launch_provider(&self.engine.config);
         let hint = Style::default().fg(self.theme.hint_desc_fg);
-        let mut spans = vec![
-            Span::styled(" Starts ", hint),
+        let mut spans = [
+            vec![Span::styled(" Starts ", hint)],
             name_chip_in(provider.as_str(), hint, &self.theme),
-            Span::styled(".", hint),
-        ];
+            vec![Span::styled(".", hint)],
+        ]
+        .concat();
         let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
         let room = usize::from(area.width).saturating_sub(used);
         spans.extend(self.provider_warning_spans(provider.as_str(), room));
@@ -14782,11 +14828,14 @@ impl App {
                 " ",
                 inner_width,
             )),
-            None => lines.push(Line::from(vec![
-                Span::styled(" Its folder ", muted),
-                name_chip_in(folder_label, muted, &self.theme),
-                Span::styled(" is left untouched.", muted),
-            ])),
+            None => lines.push(Line::from(
+                [
+                    vec![Span::styled(" Its folder ", muted)],
+                    name_chip_in(folder_label, muted, &self.theme),
+                    vec![Span::styled(" is left untouched.", muted)],
+                ]
+                .concat(),
+            )),
         }
         lines
     }
@@ -14814,11 +14863,14 @@ impl App {
         let muted = Style::default().fg(self.theme.hint_desc_fg);
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
             Line::from(Span::styled(
                 " This removes dux's record of the agent only.",
@@ -14865,11 +14917,14 @@ impl App {
         let attached_lines = self.attached_section(attached, inner_width);
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(&agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(&agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         // A folder dux created is said by its box; one the user chose or another agent uses
@@ -15499,11 +15554,14 @@ impl App {
     ) {
         let lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
         ];
         let (cancel, act) = confirm_focus_buttons(
             focus,
@@ -17019,7 +17077,7 @@ fn path_completion_display_label(completion: &str) -> String {
 }
 
 impl App {
-    /// Render the GitHub PR pill: half-block caps, the title ellipsized, and with several pull
+    /// Render the GitHub PR pill: half-block or rounded caps, the title ellipsized, and with several pull
     /// requests where this one sits and the stepping key. The painted band publishes its click rect.
     pub(super) fn render_pr_banner(
         &mut self,
@@ -17049,8 +17107,10 @@ impl App {
             .add_modifier(Modifier::ITALIC);
         let fill_style = Style::default().fg(fg).bg(bg);
 
-        let left_cap = "\u{2590}"; // ▐ is the right half block
-        let right_cap = "\u{258c}"; // ▌ is the left half block
+        let (left_cap, right_cap) = match self.theme.round_ends() {
+            Some(ends) => (ends.left, ends.right),
+            None => ("\u{2590}", "\u{258c}"), // ▐ is the right half block, ▌ the left
+        };
 
         let prefix = format!(
             " {} {}#{}",
@@ -17321,7 +17381,7 @@ fn bare_repositories_kept_line(
             let last = index + 1 == named && bare.len() <= NAMED;
             spans.push(Span::raw(if last { " and " } else { ", " }));
         }
-        spans.push(name_chip(&format!("{path}/"), theme));
+        spans.extend(name_chip(&format!("{path}/"), theme));
     }
     if bare.len() > NAMED {
         spans.push(Span::raw(format!(" and {} more", bare.len() - NAMED)));
@@ -32728,11 +32788,14 @@ mod tests {
                 "{id}: the caret no longer shares the chip colors; pick a theme that does"
             );
 
-            let line = Line::from(vec![
-                Span::styled("aa bb cc dd ee ff gg", caret),
-                Span::raw(" "),
-                name_chip("My Cool Project", &theme),
-            ]);
+            let line = Line::from(
+                [
+                    vec![Span::styled("aa bb cc dd ee ff gg", caret)],
+                    vec![Span::raw(" ")],
+                    name_chip("My Cool Project", &theme),
+                ]
+                .concat(),
+            );
             let rows: Vec<String> = wrap_styled_lines(&[line], 18)
                 .iter()
                 .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
@@ -34841,6 +34904,195 @@ mod tests {
                 "the band carries the PR; got {row:?}"
             );
         }
+    }
+
+    /// With Nerd Font icons on, the banner's ends are half circles in the cells
+    /// and colors of the plain half blocks.
+    #[test]
+    fn with_nerd_icons_the_pr_banner_has_rounded_ends() {
+        for (nerd, left, right) in [
+            (false, "\u{2590}", "\u{258c}"),
+            (true, "\u{E0B6}", "\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            install_pr(&mut app);
+            app.engine.config.ui.nerd_font_icons = nerd;
+            let buf = draw(&mut app);
+            let band = app.mouse_layout.pr_banner.expect("the banner is drawn");
+            let band_color = app.pr_state_band_color(&PrState::Open);
+            let ends = [(band.x, left), (band.x + band.width - 1, right)];
+            for (x, end) in ends {
+                let cell = &buf[(x, band.y)];
+                assert_eq!(cell.symbol(), end, "nerd {nerd}");
+                assert_eq!(
+                    cell.fg, band_color,
+                    "nerd {nerd}: the end is the band's color"
+                );
+                assert_eq!(
+                    cell.bg, app.theme.app_bg,
+                    "nerd {nerd}: on the app background"
+                );
+            }
+        }
+    }
+
+    /// With Nerd Font icons on, the scrolled terminal's badge has half-circle
+    /// ends in place of its pads, at the same width, at the pane's right edge.
+    #[test]
+    fn with_nerd_icons_the_lines_below_badge_has_rounded_ends() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let term = Rect::new(2, 1, 40, 6);
+        for (icons, left, right) in [
+            (crate::theme::IconSet::Plain, " ", " "),
+            (crate::theme::IconSet::Nerd, "\u{E0B6}", "\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.theme.icons = icons;
+            app.part_snapshots.main.buf.scrollback_offset = 41;
+            let mut terminal = Terminal::new(TestBackend::new(44, 8)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    app.render_terminal_scrollback_indicator(
+                        frame,
+                        (CenterPart::Main, term),
+                        dux_core::pty::ScreenBuffer::Primary,
+                    );
+                })
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            let row: String = (term.x..term.right())
+                .map(|x| buf[(x, term.y)].symbol())
+                .collect();
+            let badge = format!("{left}41 lines below{right}");
+            assert!(row.ends_with(&badge), "{icons:?}: {row:?}");
+            let start = term.right() - 16;
+            assert_eq!(
+                buf[(start - 1, term.y)].bg,
+                Color::Reset,
+                "{icons:?}: nothing left of it"
+            );
+            let (first, last) = (&buf[(start, term.y)], &buf[(term.right() - 1, term.y)]);
+            if icons == crate::theme::IconSet::Nerd {
+                for end in [first, last] {
+                    assert_eq!(
+                        end.fg, app.theme.scroll_indicator_bg,
+                        "the end is the badge's fill"
+                    );
+                    assert_eq!(end.bg, Color::Reset, "over the terminal cell under it");
+                }
+            } else {
+                assert_eq!(first.bg, app.theme.scroll_indicator_bg);
+                assert_eq!(last.bg, app.theme.scroll_indicator_bg);
+            }
+        }
+    }
+
+    /// With Nerd Font icons on, the welcome tip's pill has rounded ends in place
+    /// of its pads.
+    #[test]
+    fn with_nerd_icons_the_welcome_tip_pill_has_rounded_ends() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let area = Rect::new(0, 0, 80, 30);
+        for (icons, pill) in [
+            (crate::theme::IconSet::Plain, " Tip "),
+            (crate::theme::IconSet::Nerd, "\u{E0B6}Tip\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.theme.icons = icons;
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render_ascii_logo(frame, area))
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            let (x, y) = (0..area.height)
+                .flat_map(|y| (1..area.width - 3).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (0..3).map(|i| buf[(x + i, y)].symbol()).collect::<String>() == "Tip"
+                })
+                .expect("the tip pill is drawn");
+            let drawn: String = (x - 1..x + 4).map(|cx| buf[(cx, y)].symbol()).collect();
+            assert_eq!(drawn, pill, "{icons:?}");
+            assert_eq!(buf[(x, y)].bg, app.theme.tip_pill_bg, "{icons:?}");
+            let ends = [&buf[(x - 1, y)], &buf[(x + 3, y)]];
+            for end in ends {
+                if icons == crate::theme::IconSet::Nerd {
+                    assert_eq!(end.fg, app.theme.tip_pill_bg, "the end is the pill's fill");
+                    assert_ne!(
+                        end.bg, app.theme.tip_pill_bg,
+                        "with the surface around the curve"
+                    );
+                } else {
+                    assert_eq!(end.bg, app.theme.tip_pill_bg, "the pad is filled");
+                }
+            }
+        }
+    }
+
+    /// A name chip drawn by code that sees only the theme (the status line's
+    /// sentence here) follows a toggle of the option, a config reload and a
+    /// theme change on the next frame.
+    #[test]
+    fn a_chip_follows_the_option_through_a_toggle_a_reload_and_a_theme_change() {
+        const NAME: &str = "chip-under-test";
+        let ends_around = |app: &mut App| -> String {
+            let buf = draw(app);
+            let width = NAME.chars().count();
+            let area = buf.area;
+            (area.y..area.bottom())
+                .find_map(|y| {
+                    let row: Vec<&str> = (area.x..area.right())
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect();
+                    (1..row.len().saturating_sub(width)).find_map(|x| {
+                        (row[x..x + width].concat() == NAME)
+                            .then(|| format!("{}{}", row[x - 1], row[x + width]))
+                    })
+                })
+                .unwrap_or_else(|| panic!("{NAME} is not on screen"))
+        };
+        let say = |app: &mut App| {
+            app.set_info(
+                dux_core::prose::Prose::new()
+                    .text("Pushed ")
+                    .name(NAME)
+                    .text("."),
+            );
+        };
+        let rounded = "\u{E0B6}\u{E0B4}";
+
+        let mut app = test_app(default_bindings());
+        say(&mut app);
+        assert_eq!(
+            ends_around(&mut app),
+            "  ",
+            "plain pads with the option off"
+        );
+
+        app.toggle_nerd_font_icons();
+        say(&mut app);
+        assert_eq!(ends_around(&mut app), rounded, "after the toggle");
+
+        let config = app.engine.config.clone();
+        app.apply_reloaded_config(config);
+        say(&mut app);
+        assert_eq!(ends_around(&mut app), rounded, "after a reload");
+
+        app.theme = crate::theme::load("github_light", &app.engine.paths).expect("github_light");
+        assert_eq!(ends_around(&mut app), rounded, "after a theme change");
+
+        let mut config = app.engine.config.clone();
+        config.ui.nerd_font_icons = false;
+        app.apply_reloaded_config(config);
+        say(&mut app);
+        assert_eq!(
+            ends_around(&mut app),
+            "  ",
+            "after a reload that turns it off"
+        );
     }
 
     /// No pull request, no band, no rect: a press at that row must fall through

@@ -6,7 +6,7 @@ use super::{App, PromptState};
 use crate::keybindings::{Action, BindingScope};
 use crate::logger;
 use crate::numeric::u32_to_u16_wrapping;
-use crate::theme::Theme;
+use crate::theme::{RoundEnds, Theme, filled_label};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use dux_core::worker::WorkerEvent;
@@ -272,6 +272,9 @@ pub(crate) struct FirstLoadColors {
     detail: Color,
     dim: Color,
     rule: Color,
+    /// The rounded ends a filled button or step number takes in the cells of
+    /// its pads, or `None` for the pads.
+    ends: Option<RoundEnds>,
 }
 
 impl FirstLoadColors {
@@ -285,6 +288,7 @@ impl FirstLoadColors {
             detail: theme.hint_desc_fg,
             dim: theme.hint_dim_desc_fg,
             rule: theme.overlay_border,
+            ends: theme.round_ends(),
         }
     }
 
@@ -293,6 +297,12 @@ impl FirstLoadColors {
             .fg(self.on_accent)
             .bg(self.accent_fill)
             .add_modifier(Modifier::BOLD)
+    }
+
+    /// `text` filled in the accent, padded or between rounded ends, as wide as
+    /// `" {text} "` either way.
+    fn filled_pill(&self, text: &str) -> Vec<Span<'static>> {
+        filled_label(self.ends, text, self.filled())
     }
 }
 
@@ -331,18 +341,17 @@ pub(crate) fn welcome_lines(
     for (i, step) in screen.steps.iter().enumerate() {
         // Carried by the core step rather than derived from the index, so
         // both surfaces number the steps the same.
-        let prefix = format!(" {} ", step.number);
-        let indent = prefix.chars().count() + 1;
+        let number = step.number.to_string();
+        let indent = number.chars().count() + 3;
         let mut title_lines = wrap(step.title, w.saturating_sub(indent));
         if title_lines.is_empty() {
             title_lines.push(String::new());
         }
         for (row, title) in title_lines.into_iter().enumerate() {
             let start = if row == 0 {
-                vec![
-                    Span::styled(prefix.clone(), colors.filled()),
-                    Span::raw(" "),
-                ]
+                let mut start = colors.filled_pill(&number);
+                start.push(Span::raw(" "));
+                start
             } else {
                 vec![Span::raw(" ".repeat(indent))]
             };
@@ -495,12 +504,14 @@ pub(crate) fn button_row(
         if i > 0 {
             spans.push(Span::raw("  "));
         }
-        let style = if i == focus.index() {
-            colors.filled()
+        if i == focus.index() {
+            spans.extend(colors.filled_pill(label));
         } else {
-            Style::default().fg(colors.detail)
-        };
-        spans.push(Span::styled(format!(" {label} "), style));
+            spans.push(Span::styled(
+                format!(" {label} "),
+                Style::default().fg(colors.detail),
+            ));
+        }
     }
     let link_rect = link.and_then(|link| {
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
@@ -1407,6 +1418,67 @@ mod tests {
             secondary.x > primary.x + primary.width,
             "the two click targets must not touch"
         );
+    }
+
+    /// With Nerd Font icons on, the focused button and the step numbers close on
+    /// rounded ends in the cells of their pads, so each button's click rect still
+    /// runs from end to end; the unfilled button gets none.
+    #[test]
+    fn with_nerd_icons_filled_buttons_and_step_numbers_have_rounded_ends() {
+        let prompt = FirstLoadPrompt::welcome(sample_welcome(), SeenNote::Skip);
+        for (icons, left, right) in [
+            (crate::theme::IconSet::Plain, " ", " "),
+            (crate::theme::IconSet::Nerd, "\u{E0B6}", "\u{E0B4}"),
+        ] {
+            let mut theme = Theme::default_dark();
+            theme.icons = icons;
+            let fill = FirstLoadColors::from_theme(&theme).filled();
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+            let mut drawn = None;
+            terminal
+                .draw(|frame| {
+                    let area = modal_area(frame.area());
+                    drawn = Some(render_modal(frame, area, &prompt, &theme, "Esc"));
+                })
+                .expect("render frame");
+            let drawn = drawn.expect("the modal is drawn");
+            let buf = terminal.backend().buffer();
+
+            let focused = drawn.primary_button;
+            let last = focused.x + focused.width - 1;
+            assert_eq!(buf[(focused.x, focused.y)].symbol(), left, "{icons:?}");
+            assert_eq!(buf[(last, focused.y)].symbol(), right, "{icons:?}");
+            for x in [focused.x, last] {
+                let cell = &buf[(x, focused.y)];
+                if icons == crate::theme::IconSet::Nerd {
+                    assert_eq!(Some(cell.fg), fill.bg, "the end is drawn in the fill");
+                    assert_eq!(cell.bg, theme.overlay_bg, "on the dialog around it");
+                } else {
+                    assert_eq!(Some(cell.bg), fill.bg, "the pad is filled");
+                }
+            }
+            let other = drawn.secondary_button;
+            assert_eq!(buf[(other.x, other.y)].symbol(), " ", "{icons:?}");
+            assert_eq!(
+                buf[(other.x + other.width - 1, other.y)].symbol(),
+                " ",
+                "{icons:?}: a button with no fill has no ends"
+            );
+
+            let area = buf.area;
+            let numbers: Vec<(u16, u16)> = (area.y..area.y + area.height)
+                .flat_map(|y| (area.x + 1..area.x + area.width - 1).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let cell = &buf[(x, y)];
+                    Some(cell.bg) == fill.bg && cell.symbol().parse::<u8>().is_ok()
+                })
+                .collect();
+            assert!(!numbers.is_empty(), "{icons:?}: a step number is drawn");
+            for (x, y) in numbers {
+                assert_eq!(buf[(x - 1, y)].symbol(), left, "{icons:?}");
+                assert_eq!(buf[(x + 1, y)].symbol(), right, "{icons:?}");
+            }
+        }
     }
 
     #[test]

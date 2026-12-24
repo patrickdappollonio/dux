@@ -82,11 +82,14 @@ fn notice_lines<'a>(branch: &str, theme: &Theme) -> [Line<'a>; 2] {
                 .fg(theme.warning_fg)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(vec![
-            Span::styled("dux keeps showing ", text),
-            name_chip(branch, theme),
-            Span::styled(" until one is checked out again.", text),
-        ]),
+        Line::from(
+            [
+                vec![Span::styled("dux keeps showing ", text)],
+                name_chip(branch, theme),
+                vec![Span::styled(" until one is checked out again.", text)],
+            ]
+            .concat(),
+        ),
     ]
 }
 

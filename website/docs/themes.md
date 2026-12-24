@@ -55,6 +55,11 @@ any font and is the one every screenshot in these docs shows:
 
 ![The terminal UI sidebar: three active agents, one of them running three tabs, and a collapsed Inactive tail.](/screens/tui-agent-list-two-line.png)
 
+With the setting on, the terminal UI also rounds the ends of its filled labels: the
+highlighted names in messages, the key hints, which become keycaps, the pull-request
+banner, the badge counting the lines below a scrolled terminal, the welcome screen's
+buttons and step numbers, and the label of the idle screen's tip.
+
 Turn it on or off with the `toggle-nerd-font-icons` command in the terminal UI's
 command palette. The change shows at once and is saved for next time. You can also find it as **Nerd
 Font icons** in the web UI's Preferences dialog, or set it by hand:
