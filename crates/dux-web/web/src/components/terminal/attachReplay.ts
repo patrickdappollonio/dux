@@ -17,7 +17,29 @@ export type AttachReplayDeps = {
    * first-frame resize callback. */
   needsFirstFrameResize: () => boolean
   firstFrameLanded: () => void
+  /** Holds the pane's fits and resizes while output is held; let go once the
+   * released bytes have parsed, so they land at the size they were drawn for. */
+  holdResize?: (held: boolean) => void
+  /** Bytes an output hold may queue before it ends itself. */
+  holdCapBytes?: number
 }
+
+/** Why an output hold ended without a release. */
+export type OutputHoldEnd = "cap" | "reconnect"
+
+/** Pauses what one terminal shows: while held, incoming bytes queue in order
+ * and resizes wait; a release writes the queue and lets the resizes go. */
+export type OutputHold = {
+  hold: () => void
+  release: () => void
+  held: () => boolean
+  /** Registers the callback (last wins) told when the hold ended by itself,
+   * after the queued bytes were written. */
+  onEnded: (cb: (reason: OutputHoldEnd) => void) => void
+}
+
+/** The output a hold queues before it ends itself and writes it all. */
+export const OUTPUT_HOLD_CAP_BYTES = 4 * 1024 * 1024
 
 export type AttachReplay = {
   onBytes: (bytes: Uint8Array) => void
@@ -33,11 +55,16 @@ export type AttachReplay = {
   /** Registers a callback (last wins) fired once per open after the replay
    * parses, including generation-deduped replays so the cover clears. */
   onReplayApplied: (cb: (epoch: number) => void) => void
+  outputHold: OutputHold
+  /** Ends an output hold at teardown, writing what it queued; resizes are not let go. */
+  dispose: () => void
 }
 
 export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   const { term, replayGeneration, needsFirstFrameResize, firstFrameLanded } =
     deps
+  const holdResize = deps.holdResize ?? (() => {})
+  const holdCapBytes = deps.holdCapBytes ?? OUTPUT_HOLD_CAP_BYTES
 
   // Monotonic per-open epoch; async xterm write callbacks capture it and bail
   // if superseded, preventing stale drains from resetting a newer open.
@@ -53,6 +80,15 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   let lastAppliedGen: number | null = null
   let replayWritesInFlight = 0
   let appliedCb: (epoch: number) => void = () => {}
+
+  // Chunks queued by an output hold, already through the SGR normaliser.
+  let outputHeld = false
+  let outputQueue: Uint8Array[] = []
+  let outputQueueBytes = 0
+  // Counts holds, so a release's late callback cannot let go of a later hold's resizes.
+  let holdCount = 0
+  let disposed = false
+  let holdEndedCb: (reason: OutputHoldEnd) => void = () => {}
 
   // Workaround for xterm.js misparsing colon true-colour SGR (`lib/sgrColonForm.ts`);
   // drop once xterm.js accepts `48:2:R:G:B`. All writes pass through this single seam.
@@ -98,6 +134,82 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     }
   }
 
+  // Feeds one normalised chunk to the replay machine, which holds it behind a
+  // reconnect's drain or applies it as the replay, else writes it.
+  const deliver = (bytes: Uint8Array) => {
+    const forEpoch = epoch
+    if (draining) {
+      heldChunks.push(bytes)
+      return
+    }
+    if (awaitingRepaint) {
+      awaitingRepaint = false
+      const gen = replayGeneration()
+      if (!shouldApplyReplay(gen, lastAppliedGen)) {
+        // Duplicate replay still signals applied so the attaching cover clears.
+        signalApplied(forEpoch)
+        return
+      }
+      lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
+      if (repaintNeedsReset) {
+        draining = true
+        heldChunks = [bytes]
+        term.write("", () => {
+          if (forEpoch !== epoch) return
+          term.reset()
+          const chunks = heldChunks
+          heldChunks = []
+          draining = false
+          // Only the initial replay chunk (index 0) needs focus-report suppression; later chunks are live output.
+          chunks.forEach((c, i) => {
+            if (i === 0) writeReplayChunk(c, forEpoch)
+            else writeChunk(c, forEpoch)
+          })
+        })
+      } else {
+        writeReplayChunk(bytes, forEpoch)
+      }
+      return
+    }
+    writeChunk(bytes, forEpoch)
+  }
+
+  const flushOutputQueue = () => {
+    const queued = outputQueue
+    outputQueue = []
+    outputQueueBytes = 0
+    outputHeld = false
+    queued.forEach(deliver)
+  }
+
+  const releaseHold = () => {
+    if (!outputHeld) return
+    flushOutputQueue()
+    const released = holdCount
+    term.write("", () => {
+      if (released === holdCount && !disposed) holdResize(false)
+    })
+  }
+
+  const endHold = (reason: OutputHoldEnd) => {
+    releaseHold()
+    holdEndedCb(reason)
+  }
+
+  const outputHold: OutputHold = {
+    hold() {
+      if (outputHeld) return
+      outputHeld = true
+      holdCount++
+      holdResize(true)
+    },
+    release: releaseHold,
+    held: () => outputHeld,
+    onEnded(cb) {
+      holdEndedCb = cb
+    },
+  }
+
   return {
     replayInFlight: () => replayWritesInFlight > 0,
     forgetAppliedGeneration() {
@@ -106,7 +218,14 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     onReplayApplied(cb) {
       appliedCb = cb
     },
+    outputHold,
+    dispose() {
+      disposed = true
+      if (outputHeld) flushOutputQueue()
+    },
     noteOpen() {
+      // The held bytes belong to the closing stream, so they land before its drain.
+      if (outputHeld) endHold("reconnect")
       const wasFirst = firstOpen
       epoch++
       // Reset per-open state; superseded write callbacks will bail on the old epoch.
@@ -126,45 +245,17 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
       return { firstOpen: wasFirst, epoch }
     },
     onBytes(raw) {
-      const forEpoch = epoch
       const bytes = sgr.push(raw)
       // Partial SGR frames buffered by the normaliser emit nothing so they do not
       // clear the cover or displace the replay; raw empty frames still pass for quiet PTYs.
       if (raw.length > 0 && bytes.length === 0) return
-      if (draining) {
-        heldChunks.push(bytes)
+      if (outputHeld) {
+        outputQueue.push(bytes)
+        outputQueueBytes += bytes.length
+        if (outputQueueBytes > holdCapBytes) endHold("cap")
         return
       }
-      if (awaitingRepaint) {
-        awaitingRepaint = false
-        const gen = replayGeneration()
-        if (!shouldApplyReplay(gen, lastAppliedGen)) {
-          // Duplicate replay still signals applied so the attaching cover clears.
-          signalApplied(forEpoch)
-          return
-        }
-        lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
-        if (repaintNeedsReset) {
-          draining = true
-          heldChunks = [bytes]
-          term.write("", () => {
-            if (forEpoch !== epoch) return
-            term.reset()
-            const chunks = heldChunks
-            heldChunks = []
-            draining = false
-            // Only the initial replay chunk (index 0) needs focus-report suppression; later chunks are live output.
-            chunks.forEach((c, i) => {
-              if (i === 0) writeReplayChunk(c, forEpoch)
-              else writeChunk(c, forEpoch)
-            })
-          })
-        } else {
-          writeReplayChunk(bytes, forEpoch)
-        }
-        return
-      }
-      writeChunk(bytes, forEpoch)
+      deliver(bytes)
     },
   }
 }
