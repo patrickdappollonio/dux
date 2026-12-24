@@ -945,7 +945,7 @@ mod tests {
     }
 
     fn git(path: &Path, args: &[&str]) {
-        let ran = std::process::Command::new("git")
+        let ran = crate::test_git::fixture_git()
             .args(args)
             .current_dir(path)
             .status()

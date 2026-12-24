@@ -6750,6 +6750,7 @@ impl Engine {
         session_id: &str,
         identity: Option<crate::leftover_folders::FolderIdentity>,
         outcome: Result<crate::working_copy::RecreatedBranch, String>,
+        finished: Instant,
     ) -> EventReaction {
         // Recorded before the recreate lets go of the folder, so a removal waiting for it
         // finds the folder it made.
@@ -6757,9 +6758,18 @@ impl Engine {
             self.record_recreated_worktree(session_id, identity);
         }
         self.clear_in_flight(&InFlightKey::RecreateWorkingCopy(session_id.to_string()));
+        // A checkout that succeeded is a look that found the folder there when it ended, so
+        // the verdict that gated the recreate does not refuse what follows its success.
+        if outcome.is_ok() {
+            self.record_managed_worktree_status(
+                session_id,
+                crate::git::FolderRepoStatus::WorkingRepo,
+                finished,
+            );
+        }
         // The copy may be back, so re-ask the folder verdict that gated the
-        // recreate, the pollers and the changes panel. Asked after a failure too:
-        // it re-confirms what the refusal was about.
+        // recreate, the pollers and the changes panel; its answer can overrule the
+        // checkout's. Asked after a failure too: it re-confirms what the refusal was about.
         self.spawn_folder_repo_probe(session_id);
         self.spawn_checkout_repository_read(session_id);
         // Only the source-branch arm mints a branch: one rebuilt from the remote
@@ -6932,7 +6942,8 @@ impl Engine {
                 session_id,
                 identity,
                 outcome,
-            } => self.process_working_copy_recreated(&session_id, identity, outcome),
+                finished,
+            } => self.process_working_copy_recreated(&session_id, identity, outcome, finished),
             WorkerEvent::CreateAgentProgress {
                 status_op_id,
                 message,
@@ -7037,6 +7048,12 @@ impl Engine {
             }
             WorkerEvent::WaitingStartsDue => {
                 self.with_parked_launches_dispatched(EventReaction::Nothing)
+            }
+            WorkerEvent::WatchedFolderBack { session_id } => {
+                if self.folder_repo_status(&session_id) == crate::git::FolderRepoStatus::Missing {
+                    self.spawn_folder_repo_probe(&session_id);
+                }
+                EventReaction::Nothing
             }
             WorkerEvent::StartFolderAnswered(answer) => self.start_folder_answered(answer),
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {

@@ -6013,8 +6013,8 @@ mod tests {
     /// A temp git repo with one STAGED change (`staged.txt` added to the index)
     /// and one UNSTAGED change (`unstaged.txt` is a new, untracked file) so a
     /// `changed_files` read returns a non-empty entry in each list.
-    fn watch_test_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn watch_test_repo() -> crate::test_scratch::ScratchDir {
+        let dir = crate::test_scratch::ScratchDir::new();
         let run = |args: &[&str]| {
             let ok = crate::git::test_support::git_command()
                 .args(args)

@@ -396,6 +396,21 @@ impl SessionStore {
         Ok(store)
     }
 
+    /// Writes every change in the write-ahead log into the database file and empties the log,
+    /// answering whether all of them got there; a reader in the middle of a transaction can
+    /// hold some back.
+    ///
+    /// # Errors
+    ///
+    /// Fails when SQLite cannot run the checkpoint.
+    pub fn checkpoint_write_ahead_log(&self) -> Result<bool> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .context("failed to write the session database's write-ahead log into it")?;
+        Ok(busy == 0)
+    }
+
     /// The store over `conn`, counting the changes it makes to `tab_conversations`.
     fn with_connection(conn: Connection) -> Self {
         let tab_conversation_changes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));

@@ -4433,8 +4433,15 @@ impl Engine {
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
         self.pending_web_add_project_ops.insert(op_id.clone(), op);
         let worker_tx = self.worker_tx.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_background_git(
+            std::path::Path::new(&path_str),
+            "an initial-commit job",
+        );
         std::thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
+            #[cfg(any(test, feature = "test-support"))]
+            let _admitted = admitted;
             // Guarantee the in-flight gate clears and the op resolves even if the
             // job panics; otherwise the gate would strand the repo path forever.
             let tx_panic = worker_tx.clone();
@@ -4525,8 +4532,15 @@ impl Engine {
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
         self.pending_web_add_project_ops.insert(op_id.clone(), op);
         let worker_tx = self.worker_tx.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_background_git(
+            std::path::Path::new(&path_str),
+            "a repository-initialization job",
+        );
         std::thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
+            #[cfg(any(test, feature = "test-support"))]
+            let _admitted = admitted;
             // Guarantee the in-flight gate clears and the op resolves even if
             // the job panics.
             let tx_panic = worker_tx.clone();
@@ -11660,8 +11674,8 @@ mod tests {
     }
 
     /// A tempdir repo initialized with `git init` but no commit (unborn HEAD).
-    fn init_unborn_repo_dir() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn init_unborn_repo_dir() -> crate::test_scratch::ScratchDir {
+        let dir = crate::test_scratch::ScratchDir::new();
         let run = |args: &[&str]| {
             assert!(
                 crate::git::test_support::git_command()
@@ -11782,7 +11796,7 @@ mod tests {
         // Catches double-bootstrap races: a second concurrent AddProjectInitRepo
         // for the same path is rejected, and an AddProjectCreateInitialCommit
         // for a path an init flow holds is likewise excluded (shared key).
-        let plain = tempfile::tempdir().expect("tempdir");
+        let plain = crate::test_scratch::ScratchDir::new();
         let path = plain.path().to_string_lossy().into_owned();
         let (mut engine, _tmp) = test_engine();
 
@@ -12398,7 +12412,7 @@ mod tests {
 
     #[test]
     fn the_add_project_busy_texts_chip_the_path() {
-        let plain = tempfile::tempdir().expect("tempdir");
+        let plain = crate::test_scratch::ScratchDir::new();
         let path = plain.path().to_string_lossy().into_owned();
         let (mut engine, _tmp) = test_engine();
         let busy = engine

@@ -1402,7 +1402,7 @@ mod tests {
 
     #[tokio::test]
     async fn add_with_create_initial_commit_flag_births_head_then_registers() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_no_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         assert!(!dux_core::git::repo_has_commits(repo.path()));
@@ -2752,7 +2752,7 @@ mod tests {
     async fn clone_url_then_init_repo_outrank_the_other_add_flags() {
         // The precedence ladder: a plain folder sent with every flag set must be
         // initialized as a repository, which only `init_repo` can do.
-        let folder = tempfile::tempdir().unwrap();
+        let folder = dux_core::test_scratch::ScratchDir::new();
         let path = folder.path().to_string_lossy().to_string();
 
         let (_tmp, app) = router_no_auth();
@@ -2869,6 +2869,8 @@ mod tests {
                 "--nocapture",
             ])
             .env("DUX_TEST_INIT_REPO_FOLDER", folder.path())
+            // This process outlives the child and removes the folder only after it ends.
+            .env(dux_core::test_scratch::SPAWNED_BY_A_TEST, "1")
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -2898,7 +2900,7 @@ mod tests {
     async fn create_initial_commit_outranks_checkout_default() {
         // An unborn repo has no default branch to check out, so the birth flag
         // must win over `checkout_default` when both arrive.
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_no_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
 
@@ -3964,7 +3966,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_initial_commit_works_on_a_bare_repo_over_rest() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         let run = |args: &[&str]| {
             assert!(
                 dux_core::test_git::fixture_git()

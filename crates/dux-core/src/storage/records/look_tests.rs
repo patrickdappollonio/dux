@@ -926,6 +926,23 @@ fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
     recreated_on_its_record(&mut engine, "s-otter", worktree, before);
 }
 
+/// A terminal opens in a recreated working copy at once, before the probe the recreate asks
+/// for has answered: the recreate's own success says the folder is there.
+#[test]
+fn a_terminal_opens_right_after_a_recreate_before_its_probe_answers() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+
+    // Nothing pumps the worker events after the recreate's own, so the probe's answer waits.
+    recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+
+    assert_eq!(a_terminal_opens_for(&mut engine, "s-otter"), Ok(()));
+}
+
 /// A working copy deleted by hand and pruned, which a start then found gone, is recreated on
 /// its one record.
 #[test]
@@ -1438,8 +1455,8 @@ fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktr
 
     moved_aside(&repo, &worktree);
     recreated_on_its_record(&mut engine, "s-fresh", &worktree, before);
-    // The engine holds the folder missing until the probe the recreate asks for answers; a
-    // pass let go before that answer could land first and the terminal would be refused.
+    // Let go once the probe the recreate asks for has answered, so the pass's look at the
+    // folder is the newest.
     pump_until(&mut engine, |event| {
         matches!(
             event,
@@ -1492,10 +1509,12 @@ fn a_pass_whose_write_matched_no_record_says_nothing_of_programs_left_running() 
         .expect("a pass took its plan");
     moved_aside(&repo, &worktree);
     recreated_on_its_record(&mut engine, "s-fresh", &worktree, before);
+    // Let go once the probe the recreate asks for has answered, so the pass's look at the
+    // folder is the newest.
     pump_until(&mut engine, |event| {
         matches!(
             event,
-            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+            crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
         )
     });
     engine.config.terminal.command = "cat".to_string();

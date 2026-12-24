@@ -1880,8 +1880,13 @@ impl App {
             "Creating an initial commit in {path} before adding the project..."
         ));
         let worker_tx = self.engine.worker_tx.clone();
+        #[cfg(test)]
+        let admitted =
+            dux_core::test_scratch::admit_background_git(Path::new(path), "an initial-commit job");
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
+            #[cfg(test)]
+            let _admitted = admitted;
             let tx_panic = worker_tx.clone();
             let add_panic = add.clone();
             let op_id_panic = status_op_id.clone();
@@ -1936,8 +1941,15 @@ impl App {
             "Initializing a git repository in {path} before adding the project..."
         ));
         let worker_tx = self.engine.worker_tx.clone();
+        #[cfg(test)]
+        let admitted = dux_core::test_scratch::admit_background_git(
+            Path::new(path),
+            "a repository-initialization job",
+        );
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
+            #[cfg(test)]
+            let _admitted = admitted;
             let tx_panic = worker_tx.clone();
             let add_panic = add.clone();
             let op_id_panic = status_op_id.clone();
@@ -8621,7 +8633,7 @@ mod tests {
 
     /// Create an unborn git repo (init + identity, NO commit) and return its
     /// path string.
-    fn init_unborn_repo() -> (tempfile::TempDir, String) {
+    fn init_unborn_repo() -> (dux_core::test_scratch::ScratchDir, String) {
         fn run_git(cwd: &Path, args: &[&str]) {
             let out = dux_core::test_git::fixture_git()
                 .args(args)
@@ -8630,7 +8642,7 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?} failed");
         }
-        let repo = tempdir().expect("repo tempdir");
+        let repo = dux_core::test_scratch::ScratchDir::new();
         run_git(repo.path(), &["init", "-b", "main"]);
         run_git(repo.path(), &["config", "user.name", "test"]);
         run_git(repo.path(), &["config", "user.email", "t@t"]);
@@ -12802,6 +12814,7 @@ mod tests {
         app.engine
             .process_worker_event(dux_core::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                finished: std::time::Instant::now(),
                 identity: None,
                 outcome: Ok(dux_core::working_copy::RecreatedBranch::CheckedOut),
             });

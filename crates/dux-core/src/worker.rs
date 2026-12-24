@@ -1122,6 +1122,8 @@ pub enum WorkerEvent {
         /// The branch arm the checkout took, or the sentence explaining what
         /// stopped it. The in-flight guard is released either way.
         outcome: Result<crate::working_copy::RecreatedBranch, String>,
+        /// When the checkout ended: a success is a look that found the folder there.
+        finished: std::time::Instant,
     },
     /// A status a background poller produced, delivered through the worker lane so
     /// it reaches whichever surface is draining rather than only its producer.
@@ -1211,6 +1213,12 @@ pub enum WorkerEvent {
     /// A start whose decision waits may go ahead now: dux stopped waiting for
     /// a folder that did not answer.
     WaitingStartsDue,
+    /// The changed-files poller found something again at the watched agent's folder, which
+    /// the engine holds missing.
+    WatchedFolderBack {
+        /// The agent whose folder it is.
+        session_id: String,
+    },
     /// A folder dux went on without has answered.
     StartFolderAnswered(crate::engine::StartFolderAnswer),
     /// The repository an agent's checkout names as its `origin`, read without

@@ -8259,6 +8259,7 @@ mod tests {
             .expect("the recreate starts");
         engine.process_worker_event(dux_core::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Ok(dux_core::working_copy::RecreatedBranch::CheckedOut),
         });

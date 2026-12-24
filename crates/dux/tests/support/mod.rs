@@ -71,6 +71,10 @@ pub(crate) fn scratch_home(prefix: &str, name: &str) -> dux_core::test_scratch::
 pub(crate) struct Serving {
     pub(crate) port: u16,
     server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    /// Whether [`serve`] saw it answer on its port as this process's dux. The serve
+    /// installs its stop-signal handler only once it has bound its port, so a stop signal
+    /// sent before it answered could end this whole test process instead.
+    answered: bool,
 }
 
 /// How long a stopped serve may take to end before the test fails naming it.
@@ -96,6 +100,15 @@ impl Serving {
         let Some(server) = self.server.take() else {
             return Ok(None);
         };
+        if !self.answered {
+            // Dropping the handle leaves the serve's thread to end with the process.
+            drop(server);
+            return Err(format!(
+                "the dux served on port {} never answered, so it was sent no stop signal, which \
+                 would have ended this test process; it stops when the process ends",
+                self.port
+            ));
+        }
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
             .map_err(|error| {
                 format!(
@@ -168,6 +181,7 @@ pub(crate) fn serve(root: &Path) -> Serving {
         server: Some(std::thread::spawn(move || {
             dux_web::run_server(&paths, plan, "test".to_string(), &[])
         })),
+        answered: false,
     };
     let lock_path = root.join("dux.lock");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -188,6 +202,7 @@ pub(crate) fn serve(root: &Path) -> Serving {
         if socket.is_some_and(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
             && answers_as_this_dux(port)
         {
+            serving.answered = true;
             return serving;
         }
         std::thread::sleep(Duration::from_millis(50));

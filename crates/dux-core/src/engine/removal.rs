@@ -2036,6 +2036,7 @@ mod tests {
             ));
         engine.process_worker_event(WorkerEvent::WorkingCopyRecreated {
             session_id: "s-agent".into(),
+            finished: std::time::Instant::now(),
             identity: crate::leftover_folders::folder_identity(&worktree).unwrap(),
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });

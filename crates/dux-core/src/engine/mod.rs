@@ -382,6 +382,14 @@ struct PlainFolderWatch {
     directory: PathBuf,
 }
 
+/// The watched agent's folder while the engine holds it missing: the poller looks whether it
+/// is back, and reads nothing in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GoneFolderWatch {
+    session_id: String,
+    directory: PathBuf,
+}
+
 /// The coalescing queue behind [`Engine::spawn_changed_files_refresh`]: at most one
 /// worker and one queued request, the newest replacing the older, so a held movement key does not spawn a sweep per keypress.
 #[derive(Debug, Default)]
@@ -399,10 +407,15 @@ pub struct ChangedFilesRefreshQueue {
     /// What git must find at the watched folder before its changes are read, when
     /// it is read with git.
     git_watch: Option<FolderCheck>,
+    /// Set when the watched agent's folder is held missing.
+    gone_watch: Option<GoneFolderWatch>,
     /// Shared per-directory line-count cache for plain-folder reads.
     plain_cache: Arc<crate::plain_folder::LineCountCache>,
     /// Configured per-file byte limit for plain-folder line counting.
     plain_max_bytes: Option<u64>,
+    /// Test builds only: what makes the removal of the test's folder wait for the queued read.
+    #[cfg(any(test, feature = "test-support"))]
+    pending_git: Option<crate::test_scratch::BackgroundGit>,
     /// Folder whose plain-folder listing is currently failing, so dux.log gets
     /// one line when the failure starts and one when it ends.
     plain_list_failing: Option<PathBuf>,
@@ -460,6 +473,10 @@ impl ChangedFilesRefreshQueue {
     /// the app is shutting down. Anything queued is dropped with it.
     pub fn abandon(&mut self) {
         self.pending = None;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.pending_git = None;
+        }
         self.running = false;
     }
 
@@ -637,6 +654,16 @@ fn poll_changed_files_tick_with(
 ) -> (Option<WorkerEvent>, Duration) {
     let path = watched_worktree_of(watched);
     let started = Instant::now();
+    if path.is_none() {
+        let gone = lock_changed_files_queue(reads).gone_watch.clone();
+        // A stat while the folder is still gone; the engine's probe decides once it is back.
+        let back = gone
+            .filter(|gone| repo_status(&gone.directory) != crate::git::FolderRepoStatus::Missing)
+            .map(|gone| WorkerEvent::WatchedFolderBack {
+                session_id: gone.session_id,
+            });
+        return (back, started.elapsed());
+    }
     let (read, plain_target, git_check) = {
         let mut queue = lock_changed_files_queue(reads);
         let read = queue.start_read();
@@ -4644,6 +4671,18 @@ impl Engine {
         }
     }
 
+    /// What the poller watches for at `session_id`'s folder while the engine holds it missing.
+    fn gone_watch_for(&self, session_id: &str) -> Option<GoneFolderWatch> {
+        if self.folder_repo_status(session_id) != crate::git::FolderRepoStatus::Missing {
+            return None;
+        }
+        let session = self.session_by_id(session_id)?;
+        Some(GoneFolderWatch {
+            session_id: session_id.to_string(),
+            directory: PathBuf::from(session.directory()),
+        })
+    }
+
     /// Point the changed-files watch at a session's worktree, or clear it, running no git:
     /// it records the watch and empties both lists so the pane never shows the previous watch's files.
     #[must_use]
@@ -4658,10 +4697,12 @@ impl Engine {
         let (worktree, plain_watch, git_watch) = session_id.map_or((None, None, None), |id| {
             self.resolve_watch_target(id, visibility)
         });
+        let gone_watch = session_id.and_then(|id| self.gone_watch_for(id));
         {
             let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
             queue.plain_watch = plain_watch;
             queue.git_watch = git_watch;
+            queue.gone_watch = gone_watch;
             queue.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
         }
         // Keep the background poller in sync with the watched worktree.
@@ -4965,10 +5006,12 @@ impl Engine {
                 lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
             let (watched, plain_watch, git_watch) =
                 self.resolve_watch_target(session_id, visibility);
+            let gone_watch = self.gone_watch_for(session_id);
             {
                 let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
                 queue.plain_watch = plain_watch;
                 queue.git_watch = git_watch;
+                queue.gone_watch = gone_watch;
                 queue.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
             }
             self.watched_worktree
@@ -5137,9 +5180,15 @@ impl Engine {
     pub fn spawn_changed_files_refresh(&self, worktree: PathBuf) {
         let queue = Arc::clone(&self.changed_files_refresh);
         let worktree_if_unspawned = worktree.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_background_git(&worktree, "a changed-files read");
         {
             let mut locked = lock_changed_files_queue(&queue);
             locked.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                locked.pending_git = Some(admitted);
+            }
             if !locked.request(worktree) {
                 // A worker is already reading; it will pick this request up next.
                 return;
@@ -5155,6 +5204,9 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_CHANGED_FILES_REFRESH.into(),
             },
             move |tx| {
+                // Held through this read, the one it was admitted with.
+                #[cfg(any(test, feature = "test-support"))]
+                let mut _admitted = None;
                 let (path, read, plain_target, git_check) = {
                     let mut queue = lock_changed_files_queue(&queue_for_worker);
                     let Some(path) = queue.next_request() else {
@@ -5162,6 +5214,10 @@ impl Engine {
                         // requester takes, so no request slips through the gap.
                         return LoopControl::Break;
                     };
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        _admitted = queue.pending_git.take();
+                    }
                     let read = queue.start_read();
                     let plain_target = queue.plain_target_for(&path);
                     let git_check = queue.git_check_for(&path);
@@ -10534,6 +10590,63 @@ mod tests {
         assert!(
             !logs[1].1.contains("recovered"),
             "a vanished folder is not a recovery, got: {logs:?}"
+        );
+    }
+
+    /// A watched plain folder found gone is watched again once it is back, by the poller's own
+    /// ticks, with no change of selection or pane.
+    #[test]
+    fn a_watched_plain_folder_found_gone_is_watched_again_once_it_is_back() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status(
+            "made",
+            crate::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
+        assert!(engine.set_watched_session(Some("made")).is_some());
+        let tick = |engine: &Engine| {
+            poll_changed_files_tick_with(
+                &engine.watched_worktree,
+                &engine.changed_files_refresh,
+                &mut |p| crate::git::folder_repo_status(p),
+                &mut |_, _| {},
+            )
+            .0
+        };
+
+        std::fs::remove_dir_all(&created.path).unwrap();
+        let gone = tick(&engine).expect("the tick finds the folder gone");
+        let _ = engine.process_worker_event(gone);
+        assert_eq!(engine.watched_worktree_path(), None);
+        std::fs::create_dir(&created.path).unwrap();
+        let back = tick(&engine).expect("the tick finds the folder back");
+        let _ = engine.process_worker_event(back);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while engine.watched_worktree_path().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the folder is not watched again"
+            );
+            if let Ok(event) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(200))
+            {
+                let _ = engine.process_worker_event(event);
+            }
+        }
+
+        assert_eq!(
+            engine.watched_worktree_path().as_deref(),
+            Some(created.path.as_path())
         );
     }
 
