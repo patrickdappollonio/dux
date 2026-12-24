@@ -220,7 +220,7 @@ describe("TerminalRowStrip with a tab closing", () => {
     )
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "Terminal 1",
-      "◌Terminal 7 · Closing",
+      "◌Terminal 7Closing",
       "Terminal 2",
     ])
     fireEvent(

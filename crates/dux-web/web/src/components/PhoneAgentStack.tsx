@@ -1,6 +1,6 @@
-import { ClosingTabCard } from "@/components/ClosingCard"
 import { Suspense, type ReactNode } from "react"
 
+import { ClosingTabCard, ClosingTerminalCard } from "@/components/ClosingCard"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
 import { DormantTabSurface } from "@/components/DormantTabSurface"
 import { LazyTerminalStack } from "@/components/LazyTerminalPane"
@@ -63,6 +63,10 @@ export function PhoneAgentStack({
         startNote={model.tab.start_note ?? null}
       />
     ) : null
+  const dockCard =
+    model.closingTerminal !== undefined && on.dock ? (
+      <ClosingTerminalCard terminal={model.closingTerminal} row={{ sessionId }} />
+    ) : null
 
   return (
     <ChunkBoundary area="pane" resetKey={`${sessionId}:${model.typingPtyId}`}>
@@ -80,7 +84,7 @@ export function PhoneAgentStack({
                 {rendered.agent ?? card}
               </PhonePartBox>
               <PhonePartBox onScreen={on.dock} inert={underCard} testId="stack-dock-box">
-                {rendered.dock ?? null}
+                {rendered.dock ?? dockCard}
               </PhonePartBox>
             </div>
           )}

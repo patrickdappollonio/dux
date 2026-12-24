@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 
 import { agentRowVisual, ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 
+import { ClosingGlyph } from "@/components/ClosingGlyph"
 import { LauncherCorner } from "@/components/LauncherCorner"
 import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
 import { ConnDot } from "@/components/ConnDot"
@@ -28,7 +29,13 @@ import { changesCountFor } from "@/lib/agentVitals"
 import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import { partitionProjects } from "@/lib/projects"
 import { orderFlatRows, overlaidListInputs } from "@/lib/flatList"
-import { assembleFlatTerminals, foldTerminalRows, type FlatTerminal } from "@/lib/flatTerminals"
+import { closingListRows, closingTerminalsOf, withClosingRows } from "@/lib/closing"
+import {
+  assembleFlatTerminals,
+  CLOSING_WORD,
+  foldTerminalRows,
+  type FlatTerminal,
+} from "@/lib/flatTerminals"
 import { terminalForeground, terminalTitle } from "@/lib/terminals"
 import { workspaceProjectId } from "@/lib/agentWorkspace"
 import {
@@ -65,7 +72,7 @@ import { WorkingGlyph } from "@/components/WorkingGlyph"
 import type { PendingSlotTab } from "@/lib/agentTabs"
 import type { ConfiguredDropPaste } from "@/lib/fileDrop"
 import { providerMarkForSession } from "@/lib/providerMark"
-import type { SessionView, TerminalView } from "@/lib/types"
+import type { SessionView } from "@/lib/types"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import {
   agentRowKey,
@@ -168,6 +175,9 @@ function CollapsedTerminalIcon({
   hover: RailIconHover
 }) {
   const { terminal, owner, ownerLabel, siblings } = entry
+  if (entry.closing) {
+    return <CollapsedClosingIcon entry={entry} selected={selected} hover={hover} />
+  }
   const title =
     terminalForeground(terminal) === null
       ? "Terminal"
@@ -211,6 +221,43 @@ function CollapsedTerminalIcon({
   )
 }
 
+// A terminal row whose every tab is closing: a click shows its closing card.
+function CollapsedClosingIcon({
+  entry: { terminal, owner, ownerLabel },
+  selected,
+  hover,
+}: {
+  entry: FlatTerminal
+  selected: boolean
+  hover: RailIconHover
+}) {
+  return (
+    <SidebarMenuItem data-sidebar-row={terminalRowKey(terminal)}>
+      <SimpleTooltip
+        content={
+          <div className="flex flex-col gap-0.5">
+            <span className="font-medium">{terminal.label}</span>
+            <span>{ownerLabel}</span>
+            <span className={CLOSING_WORD.className}>{CLOSING_WORD.label}</span>
+          </div>
+        }
+        side="right"
+        openOnHover={false}
+      >
+        <SidebarMenuButton
+          {...hover}
+          isActive={selected}
+          aria-label={`${terminal.label} (${ownerLabel}), ${CLOSING_WORD.label}`}
+          onClick={() => selectTerminal(terminal.id, owner)}
+          className="touch-manipulation"
+        >
+          <ClosingGlyph size="rail" />
+        </SidebarMenuButton>
+      </SimpleTooltip>
+    </SidebarMenuItem>
+  )
+}
+
 type RailEntry =
   | { kind: "agent"; session: SessionView; projectLabel: string }
   | { kind: "terminal"; entry: FlatTerminal }
@@ -227,8 +274,8 @@ function CollapsedAgentRail({
   entries: RailEntry[]
   changes: ChangesSlice
   selectedTarget: SelectedTarget | null
-  /** Full terminal list so a selected terminal tab maps back to its row. */
-  terminals: readonly TerminalView[]
+  /** Full terminal list, closing ones too, so a selected terminal tab maps back to its row. */
+  terminals: readonly { id: string; row?: { id: string } }[]
   iconHover: RailIconHover
   configured: ConfiguredDropPaste
   pendingSlotTab: Record<string, PendingSlotTab>
@@ -530,13 +577,19 @@ export function AppSidebar() {
     pendingTerminalOrder: dux.pendingTerminalOrder,
     pendingTerminalPlacement: dux.pendingTerminalPlacement,
   })
-  const listTerminals = foldTerminalRows(listInputs.terminals)
+  // A row whose every tab is closing sits where the list puts it.
+  const closing = closingTerminalsOf(spine)
+  const listTerminals = withClosingRows(
+    foldTerminalRows(listInputs.terminals),
+    closingListRows(closing, listInputs.terminals),
+  )
   const decorated = new Map(
     assembleFlatTerminals(
       listTerminals,
       listInputs.sessions,
       projects,
       projectName,
+      closing,
     ).map((entry) => [entry.terminal.id, entry]),
   )
   const railEntries: RailEntry[] = orderFlatRows(
@@ -655,7 +708,7 @@ export function AppSidebar() {
           entries={railEntries}
           changes={changes}
           selectedTarget={selectedTarget}
-          terminals={spine?.terminals ?? []}
+          terminals={[...(spine?.terminals ?? []), ...closing]}
           iconHover={iconHover}
           configured={bootstrap?.provider_drop_paste}
           pendingSlotTab={dux.pendingSlotTab}

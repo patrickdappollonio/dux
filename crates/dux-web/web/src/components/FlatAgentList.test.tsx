@@ -416,13 +416,13 @@ describe("FlatAgentList with a terminal row closing", () => {
     expect(row.textContent).not.toContain("Closing")
   })
 
-  it("is never picked, dragged or opened: it has no button but its menu", () => {
+  it("is never dragged; picking it shows its card", () => {
     mockState = withClosing()
     const { container } = render(<FlatAgentList handlers={handlers} />)
     const row = closingRow(container)
-    const buttons = [...row.querySelectorAll("button")]
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Terminal actions"])
     expect(row.querySelector('[aria-roledescription="sortable"]')).toBeNull()
+    fireEvent.click(row.querySelector("button")!)
+    expect(handlers.onSelectTerminal).toHaveBeenCalledWith("x", { kind: "standalone" })
     drop(listDragEnd(), "terminal-row:trow-1", "terminal-row:trow-2")
     expect(placeTerminalsInListMock).not.toHaveBeenCalled()
     expect(reorderTerminalsMock).not.toHaveBeenCalled()

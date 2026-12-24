@@ -25,6 +25,7 @@ import {
 import {
   closeForceStopClosing,
   forceStopClosing,
+  terminalRowTabIds,
   useDux,
   type DuxState,
   type ForceStopClosingTarget,
@@ -52,6 +53,12 @@ function asked(state: DuxState, target: ForceStopClosingTarget): Asked | null {
       }
     }
     case "row": {
+      // A row whose tabs changed since the dialog opened is no longer what it
+      // asked about: a tab opened since would be closed with the rest.
+      const now = terminalRowTabIds(spine, target.rowId)
+      if (target.rowTabs !== undefined && now.join("\n") !== [...target.rowTabs].sort().join("\n")) {
+        return null
+      }
       const tabs = rowClosingTerminals(closingTerminalsOf(spine), target.rowId)
       const named = tabs[0]
       if (named === undefined) return null
@@ -65,7 +72,7 @@ function asked(state: DuxState, target: ForceStopClosingTarget): Asked | null {
       const session = spine?.sessions.find((s) => s.id === target.sessionId)
       const tab = closingTabOf(session, target.tabId)
       if (session === undefined || tab === undefined) return null
-      const label = tabProseLabel(session.tabs, tab.id, closingTabsOf(session)) ?? tab.label
+      const label = tabProseLabel(session.tabs, tab.id, closingTabsOf(session)) ?? tab.provider
       return {
         question: forceStopTabProse(label, sessionLabel(session)),
         warning: forceStopTabWarningProse(),

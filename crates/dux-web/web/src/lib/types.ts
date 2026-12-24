@@ -264,7 +264,7 @@ export interface ClosingTabView {
   provider: string
   /** Its strip label, numbered with the agent's open tabs and its other closing
    * ones, as `Engine::tab_strip_labels` in `dux-core` numbers them. */
-  label: string
+  label?: string
   /** When the tab was created (ms since the epoch). */
   created_at_ms: number
   /** How many of the agent's open tabs come before it: it is drawn just before

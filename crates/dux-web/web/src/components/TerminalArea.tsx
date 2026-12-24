@@ -4,6 +4,7 @@ import { RouteNotFoundScreen } from "@/components/RouteNotFoundScreen"
 import { AgentStack } from "@/components/AgentStack"
 import { AgentTabsStrip } from "@/components/AgentTabsStrip"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
+import { ClosingTerminalCard } from "@/components/ClosingCard"
 import { DormantTabSurface } from "@/components/DormantTabSurface"
 import { LazyTerminalPane } from "@/components/LazyTerminalPane"
 import { PrBanner } from "@/components/PrBanner"
@@ -13,6 +14,7 @@ import { TerminalRowStrip } from "@/components/TerminalRowStrip"
 import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { Welcome } from "@/components/Welcome"
 import { shouldShowTabStrip } from "@/lib/agentTabs"
+import { closingTerminalOf } from "@/lib/closing"
 import { prHasKey, sessionPrs } from "@/lib/pr"
 import {
   openPullRequests,
@@ -261,6 +263,11 @@ export function TerminalArea() {
       : ownerSessionId(selectedTarget.owner)
   const stackSession =
     stackSessionId === null ? undefined : spine?.sessions.find((s) => s.id === stackSessionId)
+  // A row's tab a person closed shows its card in the row's pane, never a screen.
+  const closingTerminal =
+    selectedTarget.kind === "terminal"
+      ? closingTerminalOf(spine, selectedTarget.terminalId)
+      : undefined
   const stack =
     stackSession === undefined
       ? null
@@ -316,6 +323,11 @@ export function TerminalArea() {
             theater={theater}
             maxTabs={bootstrap?.agent_tabs_max}
             terminalEpoch={terminalEpoch}
+          />
+        ) : closingTerminal !== undefined ? (
+          <ClosingTerminalCard
+            terminal={closingTerminal}
+            row={{ terminalId: closingTerminal.id }}
           />
         ) : (
           <TerminalSurface

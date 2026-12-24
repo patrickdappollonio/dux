@@ -36,6 +36,10 @@ export interface AgentStackModel {
   dock: TerminalView[]
   /** The agent's terminals a person closed whose shell has not exited yet. */
   dockClosing: ClosingTerminalView[]
+  /** The dock terminal on screen when it is one of `dockClosing`: the dock's
+   * part shows its card where its screen was and opens no socket. */
+  closingTerminal: { id: string; label: string } | undefined
+  /** The open dock terminal on screen, or null. */
   activeTerminal: string | null
   /** A terminal selected the moment its create answered, before the workspace
    * lists it, or null. */
@@ -93,15 +97,20 @@ export function agentStackModel(ctx: {
     .sort((a, b) => a.sort_order - b.sort_order)
   // A drag just made shows at once; the server's order replaces it.
   const ordered = ctx.pendingTerminalOrder ? reorderById(own, ctx.pendingTerminalOrder) : own
-  // Synthesize a newly created terminal until the next workspace broadcast
-  // lists it, so it shows and accepts typing immediately.
-  const unlisted =
+  const dockClosing = dockClosingTerminals(ctx.closingTerminals ?? [], sessionId)
+  const addressed =
     target.kind === "terminal" &&
     target.owner.kind === "session" &&
     target.owner.sessionId === sessionId &&
     !ordered.some((t) => t.id === target.terminalId)
       ? target.terminalId
       : null
+  const closingShown = dockClosing.find((t) => t.id === addressed)
+  const closingTerminal =
+    closingShown === undefined ? undefined : { id: closingShown.id, label: closingShown.label }
+  // Synthesize a newly created terminal until the next workspace broadcast
+  // lists it, so it shows and accepts typing immediately.
+  const unlisted = closingShown === undefined ? addressed : null
   const dock = unlisted === null ? ordered : [...ordered, unlistedTerminal(unlisted, sessionId)]
   const dockIds = dock.map((t) => t.id)
 
@@ -122,9 +131,8 @@ export function agentStackModel(ctx: {
       ? undefined
       : {
           id: closing.id,
-          label: tabProseLabel(session.tabs, closing.id, closingTabsOf(session)) ?? closing.label,
+          label: tabProseLabel(session.tabs, closing.id, closingTabsOf(session)) ?? closing.provider,
         }
-  const dockClosing = dockClosingTerminals(ctx.closingTerminals ?? [], sessionId)
   const terminalRunning = dock.length > 0
   const agentStopped = terminalRunning && session.status !== "active"
 
@@ -153,22 +161,31 @@ export function agentStackModel(ctx: {
   })
   const recorded = ctx.stackLayouts[sessionId]
   // With no dock there is nothing to lay out, and whatever was recorded waits
-  // for the next terminal.
-  const laidOut: ComputerLayout = terminalRunning ? (recorded ?? opening.layout) : "agent"
+  // for the next terminal; a closing terminal on screen keeps the dock's part
+  // out for its card.
+  const laidOut: ComputerLayout =
+    closingTerminal !== undefined
+      ? unfolded(recorded ?? opening.layout)
+      : terminalRunning
+        ? (recorded ?? opening.layout)
+        : "agent"
   const activeTerminal =
-    target.kind === "terminal" && dockIds.includes(target.terminalId)
-      ? target.terminalId
-      : opening.activeTerminal
+    closingTerminal !== undefined
+      ? null
+      : target.kind === "terminal" && dockIds.includes(target.terminalId)
+        ? target.terminalId
+        : opening.activeTerminal
   // Theater maximizes the part typing goes to without touching the layout the
   // stack is in, so leaving it puts that layout back.
   const typingInDock = target.kind === "terminal" && activeTerminal !== null
+  const dockInFront = typingInDock || closingTerminal !== undefined
   const layout: ComputerLayout = !ctx.theater
     ? laidOut
-    : typingInDock
+    : dockInFront
       ? "terminal"
       : "agent"
 
-  const view: PhoneView = typingInDock ? "terminals" : "agent"
+  const view: PhoneView = dockInFront ? "terminals" : "agent"
   const parts = partsOnScreen(
     phone ? { surface: "phone", view, agentTab } : { surface: "computer", layout, agentTab },
   )
@@ -186,6 +203,7 @@ export function agentStackModel(ctx: {
     slotTabId,
     dock,
     dockClosing,
+    closingTerminal,
     activeTerminal,
     unlistedTerminal: unlisted,
     layout,
@@ -216,6 +234,11 @@ export function agentStackModel(ctx: {
     agentStripShown: shouldShowStackStrips(drawnTabs, 0, ctx.alwaysShowTabStrip),
     agentStopped,
   }
+}
+
+/** `layout` with the dock's part on screen. */
+function unfolded(layout: ComputerLayout): ComputerLayout {
+  return layout === "agent" ? "terminal" : layout
 }
 
 function unlistedTerminal(id: string, sessionId: string): TerminalView {

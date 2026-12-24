@@ -111,7 +111,8 @@ export function TerminalRowStrip({
               key={item.id}
               id={item.id}
               label={item.label}
-              active={false}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, owner)}
               menuLabel="Terminal actions"
               changeReason={changeReason}
               onForceStop={() => openForceStopClosing({ kind: "terminal", terminalId: item.id })}

@@ -5,23 +5,20 @@ import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
 import { useRowChangeReason } from "@/hooks/use-agent-active-elsewhere"
 import { closingCardProse, renderProse } from "@/lib/prose"
-import { navigateUp, openForceStopClosing, type ForceStopClosingTarget } from "@/lib/store"
+import { openForceStopClosing, type ForceStopClosingTarget } from "@/lib/store"
 
-/** What shows in place of a terminal or agent tab a person closed whose
- * program has not exited yet, where a close from elsewhere or a link left the
- * view on it: that it is closing, and Force stop…, never a live screen. */
-export function ClosingCard({
+/** What shows in the pane of a terminal or agent tab a person closed whose
+ * program has not exited yet, when it is the one on screen: that it is
+ * closing, and Force stop…, never a live screen. */
+function ClosingCard({
   thing,
   target,
   row,
-  withBack = false,
 }: {
   thing: { kind: "terminal"; label: string } | { kind: "tab"; label: string }
   target: ForceStopClosingTarget
   /** The row whose driver may force-stop it. */
   row: { sessionId: string } | { terminalId: string }
-  /** Where the card is the whole screen, as a link leaves it: a way back up. */
-  withBack?: boolean
 }) {
   const reason = useRowChangeReason(row)
   const reasonId = useId()
@@ -41,11 +38,6 @@ export function ClosingCard({
           >
             Force stop…
           </ActionButton>
-          {withBack ? (
-            <ActionButton purpose="standard" onClick={() => navigateUp()}>
-              Back to agents
-            </ActionButton>
-          ) : null}
           {/* Inline because a disabled button and a touch screen have no hover hint. */}
           {reason !== null ? (
             <p id={reasonId} className="w-full text-center text-sm text-muted-foreground">
@@ -71,6 +63,24 @@ export function ClosingTabCard({
       thing={{ kind: "tab", label: tab.label }}
       target={{ kind: "tab", sessionId, tabId: tab.id }}
       row={{ sessionId }}
+    />
+  )
+}
+
+/** The card of closing terminal `terminal`, in its pane: an agent's dock part,
+ * or its row's pane. */
+export function ClosingTerminalCard({
+  terminal,
+  row,
+}: {
+  terminal: { id: string; label: string }
+  row: { sessionId: string } | { terminalId: string }
+}) {
+  return (
+    <ClosingCard
+      thing={{ kind: "terminal", label: terminal.label }}
+      target={{ kind: "terminal", terminalId: terminal.id }}
+      row={row}
     />
   )
 }

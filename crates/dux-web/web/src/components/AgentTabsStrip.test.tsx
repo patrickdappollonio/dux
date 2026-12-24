@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW, REVEALED_ON_ANY_FOCUS } from "@/lib/hoverReveal"
@@ -21,6 +21,7 @@ const makeTabFirstMock = vi.fn()
 const clickTabMock = vi.fn()
 const reorderTabsMock = vi.fn()
 const openForceStopClosingMock = vi.fn()
+const selectTabMock = vi.fn()
 // The real strip, with its props captured. A drag runs under jsdom, but every
 // rect is empty, so where it would drop cannot be computed (the pure part is in
 // SortableStrip.test.tsx); the tests hand the strip the drop it would produce.
@@ -51,11 +52,13 @@ vi.mock("@/lib/store", async (importOriginal) => {
     clickTab: (...args: unknown[]) => clickTabMock(...args),
     reorderTabs: (...args: unknown[]) => reorderTabsMock(...args),
     openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
+    selectTab: (...args: unknown[]) => selectTabMock(...args),
   }
 })
 
 installBootStubs()
 const { AgentTabsStrip } = await import("./AgentTabsStrip")
+const { CLOSING_TAB_NAMES, closingTabNamesSession } = await import("@/test/closingTabNames")
 const { DockStrip } = await import("./DockStrip")
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
 
@@ -89,6 +92,7 @@ beforeEach(() => {
   clickTabMock.mockClear()
   reorderTabsMock.mockClear()
   openForceStopClosingMock.mockClear()
+  selectTabMock.mockClear()
   mockState = {
     bootstrap: { available_providers: ["claude", "codex", "opencode"] },
     spine: {
@@ -981,17 +985,50 @@ describe("AgentTabsStrip with a tab closing", () => {
 
   it("draws it in its place, reading Closing, and no open tab takes its name", () => {
     render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
-    expect(pillTexts()).toEqual(["codex", "◌codex 2 · Closing", "codex 3"])
+    expect(pillTexts()).toEqual(["codex", "◌codex 2Closing", "codex 3"])
     const word = within(screen.getAllByRole("tab")[1]).getByText("Closing")
     expect(word.className).toContain("text-dux-detached")
   })
 
-  it("does not drag it, nor pick it", () => {
-    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+  it("keeps the state word out of the label's cut, so a long label never hides it", () => {
+    const agent = withClosing()
+    agent.closing_tabs = [{ ...agent.closing_tabs![0], label: "codex 2 with a very long name indeed" }]
+    render(<AgentTabsStrip session={agent} activeTabId="s1" maxTabs={20} />)
+    const word = within(screen.getAllByRole("tab")[1]).getByText("Closing")
+    expect(word.closest(".truncate")).toBeNull()
+  })
+
+  it("does not drag it; picking it shows its card, as a tab that is the one on screen", () => {
+    const view = render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
     expect(sortableProps?.ids).toEqual(["s1", "c3"])
-    fireEvent.click(screen.getAllByRole("tab")[1])
-    fireEvent.keyDown(screen.getAllByRole("tab")[1], { key: "Enter" })
+    const pill = screen.getAllByRole("tab")[1]
+    expect(pill.getAttribute("aria-selected")).toBe("false")
+    fireEvent.click(pill)
+    fireEvent.keyDown(pill, { key: "Enter" })
+    expect(selectTabMock.mock.calls).toEqual([
+      ["s1", "b2", { persist: false }],
+      ["s1", "b2", { persist: false }],
+    ])
     expect(clickTabMock).not.toHaveBeenCalled()
+    view.rerender(<AgentTabsStrip session={withClosing()} activeTabId="b2" maxTabs={20} />)
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("reaches Force stop… by keyboard: the pill takes focus, its ⋯ is a button, ArrowDown opens the menu", async () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    const pill = screen.getAllByRole("tab")[1]
+    pill.focus()
+    expect(document.activeElement).toBe(pill)
+    const trigger = within(pill).getByLabelText("Tab actions")
+    expect(trigger.tagName).toBe("BUTTON")
+    expect(trigger.getAttribute("tabindex")).not.toBe("-1")
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+    fireEvent.keyDown(trigger, { key: "ArrowDown" })
+    const item = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Force stop…" })
+    await waitFor(() => expect(document.activeElement).toBe(item))
+    fireEvent.click(item)
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "tab", sessionId: "s1", tabId: "b2" })
   })
 
   it("offers Force stop… alone in its menu, and a middle click asks the same", async () => {
@@ -1024,5 +1061,18 @@ describe("AgentTabsStrip with a tab closing", () => {
       new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
     )
     expect(openForceStopClosingMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("AgentTabsStrip names over closing tabs", () => {
+  it.each([
+    ["the labels the server sends", true],
+    ["no labels from the server", false],
+  ])("names each pill by the one rule, with %s", (_, labels) => {
+    render(<AgentTabsStrip session={closingTabNamesSession(labels)} activeTabId="a" maxTabs={20} />)
+    const names = screen
+      .getAllByRole("tab")
+      .map((tab) => tab.querySelector(".truncate")?.textContent?.replace(/^./, (c) => c.toUpperCase()))
+    expect(names).toEqual([CLOSING_TAB_NAMES.a, CLOSING_TAB_NAMES.b, CLOSING_TAB_NAMES.c])
   })
 })

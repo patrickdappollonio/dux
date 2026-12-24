@@ -127,10 +127,9 @@ export function foldTerminalRows(terminals: readonly TerminalView[]): TerminalVi
   return out
 }
 
-// Mirrors `dux_core::row_state::terminal_row_state` precedence; `closing` is a
-// row whose every tab is closing.
-export function terminalStateWord(terminal: TerminalView, closing = false): StateWord {
-  if (closing) return CLOSING_WORD
+// Mirrors `dux_core::row_state::terminal_row_state` precedence; a row whose every
+// tab is closing draws `CLOSING_WORD` instead.
+export function terminalStateWord(terminal: TerminalView): StateWord {
   if (terminal.typing) return { label: "Typing", className: "text-dux-typing" }
   if (terminal.working) return { label: "Running", className: "text-dux-working" }
   return { label: "Idle", className: "text-muted-foreground" }

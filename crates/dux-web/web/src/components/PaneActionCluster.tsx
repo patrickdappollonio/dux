@@ -15,6 +15,7 @@ import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { Button } from "@/components/ui/button"
 import { ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 import { changesSummary } from "@/lib/changesSummary"
+import { closingTerminalsOf, dockClosingTerminals } from "@/lib/closing"
 import { providerMarkForSession } from "@/lib/providerMark"
 import { phoneSwitch, type PartCue, type PhoneView } from "@/lib/layoutModel"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -210,8 +211,9 @@ function PartSwitchButton({
     kind: "session",
     sessionId: session.id,
   })
+  const closing = dockClosingTerminals(closingTerminalsOf(spine), session.id)
   const view: PhoneView = target.kind === "terminal" ? "terminals" : "agent"
-  const shown = phoneSwitch(view, session, terminals)
+  const shown = phoneSwitch(view, session, terminals, closing.length)
   if (shown === null) return null
   const toTerminals = shown.shows === "terminals"
   const label = `${toTerminals ? `Show terminals (${shown.count})` : "Show the agent"}${PART_CUE_WORDS[shown.cue]}`

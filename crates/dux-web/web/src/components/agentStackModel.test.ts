@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import type { SessionView, TerminalView } from "@/lib/types"
 
+import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
+
 import { agentStackModel } from "./agentStackModel"
 
 function session(over: Partial<SessionView> = {}): SessionView {
@@ -235,5 +237,57 @@ describe("agentStackModel with something closing", () => {
       terminals: [],
     })
     expect(m.stripsShown).toBe(true)
+  })
+})
+
+describe("agentStackModel on a dock terminal that is closing", () => {
+  const closingTarget = {
+    kind: "terminal" as const,
+    terminalId: "t9",
+    owner: { kind: "session" as const, sessionId: "s1" },
+  }
+  const closingTerminals = [
+    { id: "t9", owner: { kind: "session" as const, session_id: "s1" }, label: "Terminal 9", sort_order: 2, created_at: "" },
+  ]
+
+  it("keeps the agent's layout and shows the card in the dock's part, opening no socket for it", () => {
+    const m = model({ target: closingTarget, closingTerminals, stackLayouts: { s1: "split" } })
+    expect(m.closingTerminal).toEqual({ id: "t9", label: "Terminal 9" })
+    expect(m.unlistedTerminal).toBeNull()
+    expect(m.activeTerminal).toBeNull()
+    expect(m.layout).toBe("split")
+    expect(m.parts.dock).toBe(true)
+    expect(m.parts.agent).toBe(true)
+    expect(m.typingPtyId).toBe("s1")
+  })
+
+  it("puts the dock's part on screen for its card when the dock has no open terminal", () => {
+    const m = model({ target: closingTarget, closingTerminals, terminals: [], stackLayouts: { s1: "agent" } })
+    expect(m.layout).toBe("terminal")
+    expect(m.parts.dock).toBe(true)
+    expect(m.typingPtyId).toBeNull()
+  })
+
+  it("shows the terminals' part on a phone", () => {
+    const m = model({ target: closingTarget, closingTerminals, surface: "phone" })
+    expect(m.view).toBe("terminals")
+    expect(m.parts.dock).toBe(true)
+    expect(m.activeTerminal).toBeNull()
+  })
+})
+
+describe("agentStackModel names a closing tab's card", () => {
+  it.each([
+    ["the labels the server sends", true],
+    ["no labels from the server", false],
+  ])("by the one rule, with %s", (_, labels) => {
+    for (const id of ["b", "c"] as const) {
+      const m = model({
+        target: { kind: "agent", sessionId: "s1", tabId: id },
+        session: closingTabNamesSession(labels),
+        terminals: [],
+      })
+      expect(m.closingTab?.label).toBe(CLOSING_TAB_NAMES[id])
+    }
   })
 })

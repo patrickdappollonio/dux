@@ -119,8 +119,6 @@ describe("the terminal's own actions", () => {
     expect(openDeleteTerminalMock).toHaveBeenCalledWith("t7")
   })
 
-  // A terminal just created is on screen before the workspace lists it, and
-  // its confirm has nothing to confirm until then: no Close… that does nothing.
   it("closes the whole row when its other tab is closing, so that one is counted too", async () => {
     const owner = { kind: "standalone" as const }
     spineExtra = {
@@ -135,6 +133,8 @@ describe("the terminal's own actions", () => {
     expect(openDeleteTerminalMock).not.toHaveBeenCalled()
   })
 
+  // A terminal just created is on screen before the workspace lists it, and
+  // its confirm has nothing to confirm until then: no Close… that does nothing.
   it("offers no Close… for a terminal the workspace does not list yet", async () => {
     listedTerminals = []
     await open({ kind: "session", sessionId: "s1" })

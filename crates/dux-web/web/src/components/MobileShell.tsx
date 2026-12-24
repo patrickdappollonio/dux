@@ -6,12 +6,14 @@ import { LauncherCorner } from "@/components/LauncherCorner"
 import { AppMenuSheet } from "@/components/AppMenuSheet"
 import { ChangedFiles } from "@/components/ChangedFiles"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
+import { ClosingTerminalCard } from "@/components/ClosingCard"
 import { LazyTerminalPane } from "@/components/LazyTerminalPane"
 import { ConnDot } from "@/components/ConnDot"
 import { AgentTabsStrip } from "@/components/AgentTabsStrip"
 import { DockStrip } from "@/components/DockStrip"
 import { TerminalRowStrip } from "@/components/TerminalRowStrip"
 import { useTerminalRow } from "@/hooks/use-terminal-row"
+import { closingTerminalOf } from "@/lib/closing"
 import { FlatAgentList } from "@/components/FlatAgentList"
 import { HeaderChipGlyph } from "@/components/headerChipGlyphs"
 import { FlapToggle, MobileActionFlap } from "@/components/MobileActionFlap"
@@ -131,6 +133,8 @@ function AgentlessTerminalScreen({
   const target: SelectedTarget = { kind: "terminal", terminalId, owner }
   const subject: PaneMenuSubject = { kind: "terminal", terminalId, owner }
   const row = useTerminalRow(terminalId)
+  // A row's tab a person closed shows its card in the pane, never a screen.
+  const closing = closingTerminalOf(spine, terminalId)
   return (
     <div data-debug-box="pane-screen" className="flex h-full min-h-0 flex-col overflow-hidden">
       <TheaterChrome hidden={chromeHidden}>
@@ -171,25 +175,29 @@ function AgentlessTerminalScreen({
             moving={!flightAtRest(flight)}
           />
         ) : null}
-        <ChunkBoundary area="pane" resetKey={terminalId}>
-          <Suspense fallback={null}>
-            <LazyTerminalPane
-              key={terminalId}
-              kind="terminal"
-              id={terminalId}
-              owner={owner}
-              overlay={
-                pillMounted(flight) ? (
-                  <TheaterPill
-                    target={target}
-                    session={undefined}
-                    flight={flight}
-                  />
-                ) : null
-              }
-            />
-          </Suspense>
-        </ChunkBoundary>
+        {closing !== undefined ? (
+          <ClosingTerminalCard terminal={closing} row={{ terminalId }} />
+        ) : (
+          <ChunkBoundary area="pane" resetKey={terminalId}>
+            <Suspense fallback={null}>
+              <LazyTerminalPane
+                key={terminalId}
+                kind="terminal"
+                id={terminalId}
+                owner={owner}
+                overlay={
+                  pillMounted(flight) ? (
+                    <TheaterPill
+                      target={target}
+                      session={undefined}
+                      flight={flight}
+                    />
+                  ) : null
+                }
+              />
+            </Suspense>
+          </ChunkBoundary>
+        )}
       </div>
     </div>
   )
@@ -459,7 +467,7 @@ function AgentTerminalScreen({
       sessionId={session.id}
       terminals={model.dock}
       closing={model.dockClosing}
-      activeTerminal={model.activeTerminal}
+      activeTerminal={model.activeTerminal ?? model.closingTerminal?.id ?? null}
       unlisted={model.unlistedTerminal}
     />
   )

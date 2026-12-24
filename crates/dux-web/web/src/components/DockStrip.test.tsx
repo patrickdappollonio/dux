@@ -445,7 +445,7 @@ describe("DockStrip with a terminal closing", () => {
     created_at: "",
   } as const
 
-  it("draws it where its manual order puts it, reading Closing, with Force stop… alone in its menu", async () => {
+  it("draws it where its manual order puts it, reading Closing, with Force stop… alone in its menu, and picking it shows its card", async () => {
     openForceStopClosingMock.mockClear()
     render(
       <DockStrip
@@ -457,7 +457,7 @@ describe("DockStrip with a terminal closing", () => {
     )
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "Terminal 1",
-      "◌Terminal 9 · Closing",
+      "◌Terminal 9Closing",
       "Terminal 3",
     ])
     expect(sortableProps?.ids).toEqual(["t1", "t3"])
@@ -467,6 +467,6 @@ describe("DockStrip with a terminal closing", () => {
     fireEvent.click(items[0])
     expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "terminal", terminalId: "t9" })
     fireEvent.click(screen.getAllByRole("tab")[1])
-    expect(selectTerminalMock).not.toHaveBeenCalledWith("t9", expect.anything())
+    expect(selectTerminalMock).toHaveBeenCalledWith("t9", { kind: "session", sessionId: "s1" })
   })
 })
