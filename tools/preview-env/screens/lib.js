@@ -328,6 +328,37 @@ async function growTerminalRow(kind, count) {
   }
 }
 
+// The seeded standalone terminal row grown to two tabs, its second tab's shell
+// told to ignore the signals a close sends, and that tab closed from the API:
+// it stays in the row's strip as Closing, and the page is left on the row's
+// first tab. `after` gets the force-stop and the row's undo before anything
+// changes, so a scene that fails half way leaves no closing shell behind.
+async function closingRowTab(page, after) {
+  const row = await growTerminalRow("standalone", 2)
+  const second = ((await get("/api/v1/workspace")).terminals || []).find(
+    (t) => t.row && t.row.id === row.rowId && t.id !== row.id,
+  )
+  after(async () => {
+    if (second) {
+      await api("DELETE", `/api/v1/terminals/${second.id}?force_stop=true&force_connected=true`).catch(() => {})
+      await sleep(1000)
+    }
+    await row.undo()
+  })
+  if (!second) throw new Error("the standalone row has no second tab to close")
+  await goto(page, `#/terminal/${second.id}`)
+  await takeOver(page)
+  await page.mouse.click(900, 500)
+  await page.keyboard.type("trap '' HUP TERM INT", { delay: 20 })
+  await page.keyboard.press("Enter")
+  await sleep(800)
+  await goto(page, row.hash)
+  await takeOver(page)
+  await api("DELETE", `/api/v1/terminals/${second.id}?force_connected=true`)
+  await sleep(1500)
+  return { row, closing: second }
+}
+
 // A phone reopens an agent on the part this browser last left it on, so a scene
 // that showed a terminal earlier leaves the next one there. This puts the screen
 // back on the agent through its own switch.
@@ -1148,6 +1179,7 @@ async function expectDialogOpen(page, title) {
 }
 
 module.exports = {
+  closingRowTab,
   dockTerminals,
   growTerminalRow,
   ATTENTION_AGENT,

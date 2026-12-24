@@ -1,11 +1,12 @@
 //! The command line against a real dux: `dux projects`, `agents`, `tabs`,
 //! `worktrees`, `terminals` and `operations` over the control socket, a saved
 //! remote reached over HTTP with and without a password, `dux server logs` and
-//! `connections`, and `dux config set` saying how the running dux took the
-//! change. Every command runs inside the dux container, as a person at that
+//! `connections`, `dux config set` saying how the running dux took the
+//! change, and a closed terminal and tab listed as closing until their program
+//! is gone. Every command runs inside the dux container, as a person at that
 //! machine types it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dux_journeys::dux::Exec;
 use dux_journeys::util::shell_quote;
@@ -70,6 +71,18 @@ async fn tab_state(dux: &Dux, agent: &str, tab: &str) -> Option<String> {
     tabs.as_array()?
         .iter()
         .find(|t| t["id"].as_str() == Some(tab))
+        .and_then(|t| t["state"].as_str())
+        .map(str::to_string)
+}
+
+/// The state `dux terminals ls` shows for terminal `id`.
+async fn terminal_state(dux: &Dux, id: &str) -> Option<String> {
+    let run = cli_ok(dux, "terminals ls --format json").await;
+    let terminals: serde_json::Value = serde_json::from_str(&run.stdout).ok()?;
+    terminals
+        .as_array()?
+        .iter()
+        .find(|t| t["id"].as_str() == Some(id))
         .and_then(|t| t["state"].as_str())
         .map(str::to_string)
 }
@@ -562,4 +575,151 @@ async fn cli_config_set_reports_how_the_running_dux_took_it() {
         );
     })
     .await;
+}
+
+/// A program that ignores the hangup and the terminate signal a close sends, so
+/// only a force-stop ends it.
+const STUBBORN: &str = "/tmp/stubborn";
+
+/// How long dux waits for a closed program before it force-stops it: long
+/// enough that only the second close can end the program within a journey.
+const CLOSE_WAIT_SECONDS: u64 = 120;
+
+/// Situation: a `dux server` whose terminals run a program that ignores the
+/// signals a close sends, with a provider named `stubborn` that runs the same
+/// program, `shutdown_timeout_seconds` at two minutes, the demo repository added
+/// as a project and an agent in it.
+///
+/// Task: the owner closes a terminal and one of the agent's tabs from a shell
+/// without waiting for them, and makes sure each is really gone, because a
+/// program that does not exit must not vanish from the list while it still
+/// runs.
+///
+/// Action: open a standalone terminal; close it with `--no-wait`; list the
+/// terminals; close it again. Add a tab on `stubborn` to the agent and start it;
+/// close it with `--no-wait`; list the agent's tabs and show the agent; close it
+/// again.
+///
+/// Result: after the first close the terminal is still listed, with the state
+/// `closing` in the `STATE` column; the second close force-stops it, returns
+/// well before the two minutes are up, and the terminal list is empty when it
+/// does. The tab reads `closing` in `dux agents tabs ls` and in `dux agents
+/// show`; the second close force-stops it the same way and only the first tab
+/// is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_a_close_the_program_ignores_stays_closing_until_closed_again() {
+    journey("cli-closing", Duration::from_secs(300), async {
+        let stubborn = format!(
+            "set -e\n\
+             cat > {STUBBORN} <<'EOF'\n\
+             #!/bin/sh\n\
+             trap '' HUP TERM INT\n\
+             while :; do sleep 1; done\n\
+             EOF\n\
+             chmod +x {STUBBORN}\n\
+             dux providers add stubborn --command {STUBBORN} --no-args --yes\n"
+        );
+        let dux = Dux::start(
+            DuxOptions::exposed()
+                .with_hook(&stubborn)
+                .with_config("terminal.command", STUBBORN)
+                .with_config("shutdown_timeout_seconds", &CLOSE_WAIT_SECONDS.to_string())
+                .with_config("defaults.provider", "fake"),
+        )
+        .await;
+        cli_ok(&dux, "projects add /repos/demo-api --yes").await;
+        let agent =
+            last_line(&cli_ok(&dux, "agents add --project demo-api --name closing-a --yes").await);
+
+        a_closed_terminal_stays_closing_until_closed_again(&dux).await;
+        a_closed_tab_stays_closing_until_closed_again(&dux, &agent).await;
+    })
+    .await;
+}
+
+/// A standalone terminal closed without waiting is listed as closing; closing
+/// it again force-stops it and empties the list.
+async fn a_closed_terminal_stays_closing_until_closed_again(dux: &Dux) {
+    let terminal = last_line(&cli_ok(dux, "terminals add --yes").await);
+    cli_ok(dux, &format!("terminals rm {terminal} --yes --no-wait")).await;
+    assert_eq!(
+        terminal_state(dux, &terminal).await.as_deref(),
+        Some("closing"),
+        "a closed terminal whose shell runs on is listed as closing"
+    );
+    let table = cli_ok(dux, "terminals ls").await.stdout;
+    let row = table
+        .lines()
+        .find(|line| line.starts_with(&terminal))
+        .unwrap_or_else(|| panic!("terminals ls lists {terminal}: {table}"));
+    assert!(
+        table.starts_with("ID") && table.lines().next().is_some_and(|h| h.contains("STATE")),
+        "terminals ls has a STATE column: {table}"
+    );
+    assert!(row.contains("closing"), "its STATE reads closing: {row}");
+
+    let started = Instant::now();
+    cli_ok(dux, &format!("terminals rm {terminal} --yes")).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(CLOSE_WAIT_SECONDS / 2),
+        "the second close force-stops it instead of waiting: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(cli_ok(dux, "terminals ls -q").await.stdout, "");
+}
+
+/// A tab closed without waiting reads closing in the tab list and the agent;
+/// closing it again force-stops it and only the first tab is left.
+async fn a_closed_tab_stays_closing_until_closed_again(dux: &Dux, agent: &str) {
+    let first_tab = cli_ok(dux, "agents tabs ls closing-a -q")
+        .await
+        .stdout
+        .lines()
+        .next()
+        .expect("an agent has a first tab")
+        .to_string();
+    let tab = last_line(&cli_ok(dux, "agents tabs add closing-a --provider stubborn --yes").await);
+    cli_ok(dux, &format!("agents tabs start closing-a {tab} --yes")).await;
+    eventually(
+        "the stubborn tab to run",
+        Duration::from_secs(30),
+        || async {
+            tab_state(dux, agent, &tab)
+                .await
+                .filter(|state| state == "running")
+        },
+    )
+    .await;
+
+    cli_ok(
+        dux,
+        &format!("agents tabs rm closing-a {tab} --yes --no-wait"),
+    )
+    .await;
+    assert_eq!(
+        tab_state(dux, agent, &tab).await.as_deref(),
+        Some("closing"),
+        "a closed tab whose program runs on is listed as closing"
+    );
+    let shown = cli_ok(dux, "agents show closing-a").await.stdout;
+    let listed = shown
+        .split(&format!("{tab} ("))
+        .nth(1)
+        .and_then(|rest| rest.split(')').next());
+    assert!(
+        listed.is_some_and(|words| words.ends_with(", closing")),
+        "agents show lists the tab as closing: {shown}"
+    );
+
+    let started = Instant::now();
+    cli_ok(dux, &format!("agents tabs rm closing-a {tab} --yes")).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(CLOSE_WAIT_SECONDS / 2),
+        "the second close force-stops it instead of waiting: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        cli_ok(dux, "agents tabs ls closing-a -q").await.stdout,
+        format!("{first_tab}\n")
+    );
 }

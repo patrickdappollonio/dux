@@ -77,7 +77,8 @@ agent's; neither touches one that belongs to nobody. It ends when its shell exit
 close it, or when dux shuts down.
 
 Closing a terminal works like closing a terminal window: a job you disowned or started with
-`nohup` keeps running. Deleting an agent together with its worktree is the exception: every
+`nohup` keeps running. A shell that does not exit at once keeps its terminal in place as
+Closing until it has (see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)). Deleting an agent together with its worktree is the exception: every
 job started in that agent's terminals is stopped first, because the folder it runs in is
 about to be deleted. If a job will not stop, dux keeps the worktree as it is and tells you
 which program is still running.
