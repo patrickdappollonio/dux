@@ -123,7 +123,7 @@ impl Validators {
     }
 
     /// Whether an `If-Range` lets the range through: only when it names this
-    /// version exactly, by its ETag or its date. A weak tag never does.
+    /// version exactly, by its `ETag` or its date. A weak tag never does.
     fn admit_range(&self, if_range: Option<&str>) -> bool {
         let Some(given) = if_range.map(str::trim) else {
             return true;
@@ -156,19 +156,9 @@ pub(crate) fn media_response(
             end - start + 1,
             Some(format!("bytes {start}-{end}/{len}")),
         ),
-        RangeAsk::Unsatisfiable => {
-            return (
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [
-                    (header::CONTENT_RANGE, format!("bytes */{len}")),
-                    (header::ACCEPT_RANGES, "bytes".to_string()),
-                ],
-            )
-                .into_response();
-        }
+        RangeAsk::Unsatisfiable => return crate::answer::range_not_satisfiable(len),
     };
-    let mut response = Response::new(file_body(file, start, count));
-    *response.status_mut() = status;
+    let mut response = (status, file_body(file, start, count)).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(count));

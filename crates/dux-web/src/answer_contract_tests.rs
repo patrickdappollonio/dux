@@ -1641,11 +1641,12 @@ const ALLOWED_STATUS_CONSTS: &[&str] = &[
     "OK",
     "CREATED",
     "NO_CONTENT",
+    "PARTIAL_CONTENT",
     "SWITCHING_PROTOCOLS",
     "NOT_MODIFIED",
 ];
 
-const ALLOWED_STATUS_NUMS: &[u16] = &[101, 200, 201, 204, 304];
+const ALLOWED_STATUS_NUMS: &[u16] = &[101, 200, 201, 204, 206, 304];
 
 fn mask_block_comment(bytes: &[u8], i: &mut usize, out: &mut String) {
     out.push_str("  ");

@@ -521,6 +521,20 @@ pub fn accepted_without_record() -> Response {
         .into_response()
 }
 
+/// 416 for a byte range that starts past the end of a file of `len` bytes: HTTP's
+/// own answer to a `Range` header, which names the file's length and no dux
+/// reason. Only the raw file route reads `Range`.
+pub fn range_not_satisfiable(len: u64) -> Response {
+    (
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        [
+            (header::CONTENT_RANGE, format!("bytes */{len}")),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+        ],
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
