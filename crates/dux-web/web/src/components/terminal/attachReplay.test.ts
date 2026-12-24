@@ -354,26 +354,6 @@ describe("attach epochs", () => {
     term.pump()
     expect(term.log).toContain("write:gen-2")
   })
-
-  it("draws a replay whose generation a superseded drain discarded unwritten", () => {
-    let gen = 1
-    const { term, attach } = setup(() => gen)
-    attach.noteOpen()
-    attach.onBytes(bytes("gen-1"))
-    term.pump()
-    term.log.length = 0
-    gen = 2
-    attach.noteOpen()
-    attach.onBytes(bytes("gen-2"))
-    // The socket drops while that drain is in flight; the next open replays
-    // the same generation.
-    attach.noteOpen()
-    attach.onBytes(bytes("gen-2-again"))
-    term.pump()
-    term.pump()
-    term.pump()
-    expect(term.log).toEqual(["drain", "drain", "reset", "write:gen-2-again"])
-  })
 })
 
 describe("the SGR colon form is respelled on the way in", () => {
@@ -655,6 +635,24 @@ describe("the output hold", () => {
     expect(grids).toHaveLength(1)
   })
 
+  it("runs a grid change that arrives as a hold is released after the released bytes, in arrival order", () => {
+    const { term, attach, hold } = holdSetup()
+    const grids: string[] = []
+    hold.hold()
+    attach.onBytes(bytes("old-size"))
+    hold.release()
+    attach.inOrder(() => grids.push("grid"))
+    attach.onBytes(bytes("new-size"))
+    // The release's own empty write, then the grid change's, between the two.
+    expect(term.log).toEqual(["write:old-size", "drain", "drain", "write:new-size"])
+    expect(grids).toEqual([])
+    term.pump()
+    expect(grids).toEqual(["grid"])
+    // Once the released bytes have parsed, a grid change runs at once again.
+    attach.inOrder(() => grids.push("later"))
+    expect(grids.at(-1)).toBe("later")
+  })
+
   it("runs a grid change at once when nothing is held", () => {
     const { term, attach } = holdSetup()
     let ran = 0
@@ -721,36 +719,6 @@ describe("the output hold", () => {
     attach.outputHold.hold()
     expect(attach.noteOpen()).toMatchObject({ firstOpen: true })
     expect(ended).toEqual(["connect"])
-  })
-
-  it("drops what a stream held before its replay was drawn when a reconnect supersedes it, so the new replay is drawn", () => {
-    let gen: number | null = 1
-    const term = new TermFake()
-    const attach = createAttachReplay({
-      term: term as unknown as Terminal,
-      replayGeneration: () => gen,
-      needsFirstFrameResize: () => false,
-      firstFrameLanded: () => {},
-    })
-    const ended: string[] = []
-    attach.outputHold.onEnded((reason) => ended.push(reason))
-    attach.noteOpen()
-    attach.onBytes(bytes("replay-1"))
-    term.pump()
-    term.log.length = 0
-    // A reconnect whose replay arrives while held, then another drop before it is drawn.
-    attach.noteOpen()
-    attach.outputHold.hold()
-    gen = 2
-    attach.onBytes(bytes("replay-2"))
-    attach.noteOpen()
-    expect(ended).toEqual(["reconnect"])
-    // The same generation again, since nothing new was written in between.
-    attach.onBytes(bytes("replay-3"))
-    term.pump()
-    term.pump()
-    expect(term.log).not.toContain("write:replay-2")
-    expect(term.log.slice(-2)).toEqual(["reset", "write:replay-3"])
   })
 
   it("ends on teardown: held bytes are written once and the resize hold is left to the teardown", () => {

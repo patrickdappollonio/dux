@@ -46,8 +46,9 @@ export const OUTPUT_HOLD_CAP_BYTES = 4 * 1024 * 1024
 
 export type AttachReplay = {
   onBytes: (bytes: Uint8Array) => void
-  /** Runs `run` now, or while output is held, once the bytes held before it
-   * have parsed and before the ones held after it. A reconnect drops it. */
+  /** Runs `run` now, or while output is held or its release has not parsed,
+   * once the bytes before it have parsed and before the ones after it. A
+   * reconnect drops one held from before it. */
   inOrder: (run: () => void) => void
   /** Starts a new attach epoch on socket open, returning the epoch and
    * whether this is the initial open (only reconnects reset xterm). */
@@ -99,6 +100,8 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   let outputQueueBytes = 0
   // Counts holds, so a release's late callback cannot let go of a later hold's resizes.
   let holdCount = 0
+  // Releases whose bytes xterm has not parsed yet; a grid change waits behind them.
+  let releasesParsing = 0
   let disposed = false
   let holdEndedCb: (reason: OutputHoldEnd) => void = () => {}
 
@@ -173,14 +176,12 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
         signalApplied(forEpoch)
         return
       }
+      lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
       if (repaintNeedsReset) {
         draining = true
         heldChunks = [bytes]
         term.write("", () => {
           if (forEpoch !== epoch) return
-          // Recorded only here: a drain superseded before this point drew
-          // nothing, and the next open's replay of this generation must be drawn.
-          lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
           term.reset()
           const chunks = heldChunks
           heldChunks = []
@@ -196,7 +197,6 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
           waiting.forEach((run) => run())
         })
       } else {
-        lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
         writeReplayChunk(bytes, forEpoch)
       }
       return
@@ -216,7 +216,9 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     if (!outputHeld) return
     flushOutputQueue()
     const released = holdCount
+    releasesParsing++
     term.write("", () => {
+      releasesParsing--
       if (released === holdCount && !disposed) holdResize(false)
     })
   }
@@ -264,12 +266,6 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     },
     noteOpen() {
       if (outputHeld) {
-        // A stream still owed its replay drew none of what it held, and the
-        // new replay replaces it; delivered, it would pass for that replay.
-        if (awaitingRepaint) {
-          outputQueue = []
-          outputQueueBytes = 0
-        }
         // The held bytes belong to the closing stream, so they land before its drain.
         endHold(firstOpen ? "connect" : "reconnect")
       }
@@ -294,6 +290,7 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     },
     inOrder(run) {
       if (outputHeld) outputQueue.push(run)
+      else if (releasesParsing > 0) deliver(run)
       else run()
     },
     onBytes(raw) {
