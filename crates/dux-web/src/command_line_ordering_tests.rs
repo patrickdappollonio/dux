@@ -194,12 +194,12 @@ async fn each_ordering_command_moves_its_row_through_the_real_routes() {
     })
     .await;
     assert!(
-        moved.starts_with("Moved terminal row ") && moved.contains(" to position 1 of 4 "),
+        moved.starts_with("Moved Terminal 1 to position 1 of 4 "),
         "{moved}"
     );
-    assert!(
-        again.ends_with(" is already at the top of the sidebar, so nothing moved.\n"),
-        "{again}"
+    assert_eq!(
+        again,
+        "Terminal 1 is already at the top of the sidebar, so nothing moved.\n"
     );
 
     let (moved, again) = command_line(&lock, |client| {

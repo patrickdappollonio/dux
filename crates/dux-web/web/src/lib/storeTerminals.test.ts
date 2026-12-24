@@ -632,7 +632,7 @@ describe("store companion-terminal lifecycle", () => {
     expect(proseText(mod.leftRunningProse(plan.left))).toBe(
       "Left running, because this device is still connecting to it: agent agentx. " +
         "It can be stopped once this device hears who drives it. " +
-        "Left running, because nobody drives it, this device included: terminal Terminal 2. " +
+        "Left running, because nobody drives it, this device included: Terminal 2. " +
         "Take it over on this device first to stop it.",
     )
 
@@ -1479,7 +1479,7 @@ describe("store terminal rows", () => {
     const plan = mod.stopAllPlan(mod.getSnapshot())
     expect(plan.terminals).toEqual([])
     expect(proseText(mod.leftRunningProse(plan.left))).toBe(
-      "Left running, because nobody drives it, this device included: terminal Terminal 1. " +
+      "Left running, because nobody drives it, this device included: Terminal 1. " +
         "Take it over on this device first to stop it.",
     )
     unregister()
@@ -1490,7 +1490,7 @@ describe("store terminal rows", () => {
     await mod.stopAllRunning()
     expect(warned).toHaveBeenCalledOnce()
     expect(proseText(warned.mock.calls[0][0])).toBe(
-      `Nothing was stopped. Left running: terminal Terminal 1. ${DRIVEN_ROW}`,
+      `Nothing was stopped. Left running: Terminal 1. ${DRIVEN_ROW}`,
     )
     expect(calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1)
   })

@@ -59,10 +59,11 @@ pub fn attached_entry_prose(entry: &AttachedEntry) -> Prose {
     } else {
         ", lost its connection while in "
     });
-    prose.push_text(match entry.target_kind {
-        TargetKind::Tab => "tab ",
-        TargetKind::Terminal => "terminal ",
-    });
+    // A terminal's name says it is a terminal; a tab's is its provider's.
+    match entry.target_kind {
+        TargetKind::Tab => prose.push_text("tab "),
+        TargetKind::Terminal => {}
+    }
     prose.push_name(entry.target_label.clone());
     if let Some(agent) = &entry.agent_label {
         prose.push_text(" of agent ");

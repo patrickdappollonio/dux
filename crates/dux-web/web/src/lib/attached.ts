@@ -161,7 +161,8 @@ export function attachedEntryProse(entry: AttachedEntry): Prose {
     if (!entry.verified) words += " (unverified)"
   }
   words += entry.driving ? ", typing in " : ", lost its connection while in "
-  words += entry.targetKind === "tab" ? "tab " : "terminal "
+  // A terminal's name says it is a terminal; a tab's is its provider's.
+  if (entry.targetKind === "tab") words += "tab "
   out.push(words, chip(entry.targetLabel))
   if (entry.agentLabel !== null) out.push(" of agent ", chip(entry.agentLabel))
   return out

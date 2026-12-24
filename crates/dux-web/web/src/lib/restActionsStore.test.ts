@@ -1491,14 +1491,14 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     const answer = await act(mod)
     expect(answer.kind).toBe("gone")
     expect(answer.kind === "gone" && proseText(answer.message as Prose)).toMatch(
-      /^The [a-z-]+.* no longer exists, so nothing was done\.$/,
+      /^(The [a-z-]+|Terminal \d+).* no longer exists, so nothing was done\.$/,
     )
     expect(actionCalls).toHaveLength(1)
   })
 
   it.each([
     ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release"), "project", "The project ", "web"],
-    ["deleteTerminal", (m: Store) => m.deleteTerminal("st-1"), "terminal", "The terminal ", "Terminal 1"],
+    ["deleteTerminal", (m: Store) => m.deleteTerminal("st-1"), "terminal", null, "Terminal 1"],
   ] as const)("%s names what no longer exists as a chip", async (_, act, subject, lead, name) => {
     workspaceTerminals = [listedTerminal]
     const mod = await loadStore()
@@ -1527,7 +1527,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionSubject = subject
     expect(await act(mod)).toEqual({
       kind: "gone",
-      message: [lead, { name, quoted: false }, " no longer exists, so nothing was done."],
+      message: [...(lead === null ? [] : [lead]), { name, quoted: false }, " no longer exists, so nothing was done."],
     })
   })
 

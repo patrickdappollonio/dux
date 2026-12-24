@@ -422,7 +422,6 @@ impl Engine {
             .count();
         (open >= max).then(|| {
             crate::status_text![
-                "The terminal ",
                 q(self.terminal_row_name(row_id)),
                 format!(" already has the maximum of {max} tabs, so dux did not open another. Close one of its tabs first, or raise "),
                 n("agent_tabs_max"),
@@ -597,7 +596,6 @@ impl Engine {
             let name = &label;
             let what = match owner.as_ref() {
                 crate::model::TerminalOwnerRef::Session(session_id) => crate::prose::Prose::new()
-                    .text("terminal ")
                     .quoted(name)
                     .text(" of agent ")
                     .quoted(self.session_by_id(session_id).map_or_else(
@@ -605,7 +603,6 @@ impl Engine {
                         super::super::model::AgentSession::display_label,
                     )),
                 crate::model::TerminalOwnerRef::Project(project_id) => crate::prose::Prose::new()
-                    .text("project terminal ")
                     .quoted(name)
                     .text(" of project ")
                     .quoted(
@@ -614,9 +611,9 @@ impl Engine {
                             .find(|project| project.id == project_id)
                             .map_or_else(|| project_id.to_string(), |project| project.name.clone()),
                     ),
-                crate::model::TerminalOwnerRef::Standalone => crate::prose::Prose::new()
-                    .text("standalone terminal ")
-                    .quoted(name),
+                crate::model::TerminalOwnerRef::Standalone => {
+                    crate::prose::Prose::new().quoted(name)
+                }
             };
             self.process_registry.label(process, what);
         }
@@ -2376,6 +2373,33 @@ mod tests {
 
     fn label_of(created: anyhow::Result<(String, String)>) -> String {
         created.expect("terminal spawns").1
+    }
+
+    /// What dux calls a terminal's processes in a sentence leads with the
+    /// terminal's own name, which already says it is a terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_terminals_processes_go_by_its_name_and_its_owner() {
+        for (owner, said_first) in [
+            ("agent", "\"Terminal 1\" of agent "),
+            ("project", "\"Terminal 1\" of project "),
+        ] {
+            let (mut engine, _tmp, dir) = engine_with_two_agents_and_a_project();
+            let created = if owner == "agent" {
+                engine.create_companion_terminal("s1", 24, 80)
+            } else {
+                engine.create_project_terminal("p1", 24, 80)
+            };
+            created.expect("terminal spawns");
+
+            let said = engine
+                .process_registry
+                .cwd_occupant(dir.path(), &[])
+                .expect("the terminal's shell stands in the folder")
+                .plain();
+
+            assert!(said.starts_with(said_first), "{owner}: {said}");
+        }
     }
 
     #[test]

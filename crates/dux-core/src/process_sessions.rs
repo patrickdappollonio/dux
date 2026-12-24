@@ -3828,7 +3828,6 @@ mod tests {
         first.label(
             session,
             crate::prose::Prose::new()
-                .text("project terminal ")
                 .quoted("Terminal 2")
                 .text(" of project ")
                 .quoted("p"),

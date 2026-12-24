@@ -2888,11 +2888,8 @@ impl Engine {
         }
         for (terminal_id, terminal) in &self.companion_terminals {
             if terminal.client.take_input_drop_report(repeat_after) {
-                self.post_status(dropped_input_status(
-                    terminal_id,
-                    "the terminal ",
-                    &terminal.label,
-                ));
+                // A terminal's name already says it is a terminal.
+                self.post_status(dropped_input_status(terminal_id, "", &terminal.label));
             }
         }
     }

@@ -8904,7 +8904,9 @@ mod tests {
         assert_eq!(said.len(), 1, "one warning for the episode");
         assert_eq!(said[0].tone, crate::statusline::StatusTone::Warning);
         assert!(
-            said[0].message.contains("was dropped"),
+            said[0]
+                .message
+                .starts_with("Some input sent to \"Terminal 1\" was dropped"),
             "{}",
             said[0].message
         );

@@ -5263,7 +5263,7 @@ export function forceStopClosing(
       return confirmedChange(
         terminalDeleteRequest(owner, target.terminalId, accepted, true).then(tellAccepted),
         "force-stop the terminal",
-        { terminal: prose`The terminal ${chip(closing.label)}` },
+        { terminal: prose`${chip(closing.label)}` },
       )
     }
     case "row":
@@ -10295,9 +10295,11 @@ function leftPartProse(part: LeftRunning): ProseSegment[] {
   if (part.terminalsOnly === true) {
     return [`${formatRegularCount(part.terminals, "terminal")} of agent `, chip(part.name)]
   }
-  if (part.terminals === 0) return [`${part.kind} `, chip(part.name)]
+  // A terminal's name says it is a terminal; an agent's does not.
+  const lead = part.kind === "terminal" ? [] : [`${part.kind} `]
+  if (part.terminals === 0) return [...lead, chip(part.name)]
   return [
-    `${part.kind} `,
+    ...lead,
     chip(part.name),
     ` with its ${formatRegularCount(part.terminals, "terminal")}`,
   ]
@@ -10826,9 +10828,10 @@ function tabNamed(sessionId: string, tabId: string): Prose {
 function terminalNamed(terminalId: string): Prose {
   const terminals = state.spine?.terminals ?? []
   const terminal = terminals.find((t) => t.id === terminalId)
-  return terminal
-    ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
-    : prose`The terminal`
+  if (terminal === undefined) return prose`The terminal`
+  // A terminal's own name says it is a terminal; the program it runs does not.
+  const title = terminalTitle(terminal, terminals)
+  return title === terminal.label ? prose`${chip(title)}` : prose`The terminal ${chip(title)}`
 }
 
 function terminalRowNamed(rowId: string): Prose {

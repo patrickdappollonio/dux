@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(tabs(&app, &row).len(), 2);
         let message = status(&app);
         assert!(
-            message.contains("already has the maximum of 2 tabs")
+            message.starts_with(&format!("\"{name}\" already has the maximum of 2 tabs"))
                 && message.contains("Close one of its tabs first"),
             "{message}"
         );
