@@ -133,7 +133,7 @@ export function tabPosition(input: TabPositionInput): TabPosition {
     const index = session.tabs.findIndex((t) => t.id === target.tabId)
     const tab =
       session.tabs.length >= 2 && index >= 0 && target.tabId !== slot
-        ? tabLabels(session.tabs)[index]
+        ? tabLabels(session.tabs, session.closing_tabs)[index]
         : null
     return { kind: "agent", agent: sessionLabel(session), tab, terminal: null }
   }

@@ -216,13 +216,17 @@ terminal remembers the tab you looked at last.
   a full terminal refuses and says how to make room. `new-terminal-for-project` and
   `new-standalone-terminal` still open a new terminal.
 - **Close one tab** with `close-tab` or the close key while the terminal is shown. It asks first
-  and leaves its other tabs running; closing the last tab closes the terminal.
+  and leaves its other tabs running; closing the last tab closes the terminal. A tab whose shell
+  does not exit at once stays as **Closing** until it has, and the close key on it asks to
+  force-stop it; see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
 - **Close the terminal with all its tabs** with `close-terminal-tabs`, or the delete key on
   it in the list, the way deleting an agent row deletes the whole agent. It asks once and says how
-  many tabs will close.
+  many tabs will close, and force-stops any tab already closing.
 - **Reorder the tabs** by dragging a tab, or with `move-tab-left` and `move-tab-right`.
 
 ![The terminal UI's Close Terminal Tabs confirmation for a standalone terminal with three tabs, naming the program still running in the third tab and offering to close all three.](/screens/tui-close-terminal-tabs.png)
+
+![The terminal UI's Force-Stop Terminal confirmation for a terminal that is already closing, with Cancel focused beside Force-stop.](/screens/tui-force-stop-closing.png)
 
 One device drives the whole terminal, whichever tab is showing: while another device drives it,
 the take-over card covers every tab, and adding or moving a tab is refused with the name of

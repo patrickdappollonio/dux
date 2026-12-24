@@ -1119,6 +1119,7 @@ pub(super) mod tests {
             (
                 "ConfirmDeleteTerminal",
                 PromptState::ConfirmDeleteTerminal {
+                    on_closing: dux_core::engine::OnClosing::Leave,
                     attached: Vec::new(),
                     whole_row: None,
                     terminal_id: "t1".to_string(),
@@ -1130,6 +1131,7 @@ pub(super) mod tests {
             (
                 "ConfirmCloseTab",
                 PromptState::ConfirmCloseTab {
+                    on_closing: dux_core::engine::OnClosing::Leave,
                     attached: Vec::new(),
                     session_id: "s1".to_string(),
                     tab_id: "t1".to_string(),

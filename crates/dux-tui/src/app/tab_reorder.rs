@@ -99,6 +99,9 @@ impl App {
     /// Move the focused tab one place toward the start (`MoveDir::Up`) or the end
     /// (`MoveDir::Down`) of its strip, confirming the move or an end already reached.
     pub(crate) fn move_focused_tab(&mut self, dir: MoveDir) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select an agent to move one of its tabs.");
             return;
@@ -130,7 +133,7 @@ impl App {
             return;
         };
         let session_id = session_id.as_str();
-        let now = self.session_tab_ids(session_id);
+        let now = self.strip_tab_ids(session_id);
         let now = now.as_slice();
         if let Some(drawn) = self.last_tab_strip.clone()
             && drawn.session_id == session_id

@@ -29,6 +29,7 @@ import { ConfirmDetachAgentDialog } from "@/components/ConfirmDetachAgentDialog"
 import { ConfirmForceReconnectDialog } from "@/components/ConfirmForceReconnectDialog"
 import { CopiedTextDialog } from "@/components/CopiedTextDialog"
 import { ConfirmForceStopAgentDialog } from "@/components/ConfirmForceStopAgentDialog"
+import { ConfirmForceStopClosingDialog } from "@/components/ConfirmForceStopClosingDialog"
 import { ConfirmRecreateWorkingCopyDialog } from "@/components/ConfirmRecreateWorkingCopyDialog"
 import { ConfirmUseExistingBranchDialog } from "@/components/ConfirmUseExistingBranchDialog"
 import { TaskManagerDialog } from "@/components/TaskManagerDialog"
@@ -119,6 +120,7 @@ function GlobalOverlays() {
           menu opens detach while Task Manager is closed. */}
       <ConfirmDetachAgentDialog />
       <ConfirmForceStopAgentDialog />
+      <ConfirmForceStopClosingDialog />
       <ConfirmForceReconnectDialog />
       <ConfirmRecreateWorkingCopyDialog />
       <ConfirmUseExistingBranchDialog />

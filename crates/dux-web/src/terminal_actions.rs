@@ -12,6 +12,12 @@
 //!
 //! The terminal-row addresses add a tab to a project or standalone row and
 //! reorder or close that row; one tab closes at its own terminal address.
+//!
+//! A close answers `202` with its record while the shell shuts down, and the
+//! record ends when it has exited or been force-stopped. A close also finds a
+//! terminal a person already closed whose shell has not exited yet: with
+//! `force_stop=true` its shell is force-stopped at once, and without it the
+//! answer says it is already closing.
 
 use axum::{
     Json, Router,
@@ -29,9 +35,9 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded,
-    id_within_bound, recorded_answer, refusal, scope_from_headers, ticket_accepted,
-    unknown_project, unknown_session, unrecorded_answer,
+    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, ForceStopQuery, OperationQuery,
+    dispatch_guarded, id_within_bound, recorded_answer, refusal, scope_from_headers,
+    ticket_accepted, unknown_project, unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
@@ -202,28 +208,54 @@ async fn delete_standalone_terminal(
     Path(tid): Path<String>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    DuxQuery(force_stop): DuxQuery<ForceStopQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
     if !id_within_bound(&tid) {
         return unknown_terminal();
     }
-    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Standalone).await {
+    if let Err(response) = closable_terminal_at(&state, &tid, TerminalRoute::Standalone).await {
         return *response;
     }
-    dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
+    dispatch_delete(
+        &state,
+        tid,
+        &headers,
+        &operation,
+        &force,
+        &force_stop,
+        &client,
+    )
+    .await
 }
 
-/// Nothing when terminal `tid` exists and is owned at `route`; else the 404 for
-/// an unknown terminal, or the 503 for an engine that could not say.
-async fn terminal_at(
+/// Nothing when terminal `tid` is open, or closing after a person closed it,
+/// and is owned at `route`; else the 404 for an unknown terminal, or the 503 for
+/// an engine that could not say.
+async fn closable_terminal_at(
     state: &AppState,
     tid: &str,
     route: TerminalRoute<'_>,
 ) -> Result<(), Box<Response>> {
     match state.engine.terminal_at_route(tid, route).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Box::new(unknown_terminal())),
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(unanswered) => return Err(Box::new(unanswered.into_response())),
+    }
+    match state.engine.closing_state(tid.to_string()).await {
+        Ok(Some(dux_core::engine::ClosingShell::Terminal(closing)))
+            if closing.owner.is_at_route(route) =>
+        {
+            Ok(())
+        }
+        Ok(
+            Some(
+                dux_core::engine::ClosingShell::Terminal(_)
+                | dux_core::engine::ClosingShell::Tab(_),
+            )
+            | None,
+        ) => Err(Box::new(unknown_terminal())),
         Err(unanswered) => Err(Box::new(unanswered.into_response())),
     }
 }
@@ -248,6 +280,7 @@ async fn delete_terminal(
     Path((id, tid)): Path<(String, String)>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    DuxQuery(force_stop): DuxQuery<ForceStopQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -259,10 +292,19 @@ async fn delete_terminal(
     }
     // Route membership is decided by the owner's exhaustive `is_at_route`: an
     // unknown terminal or another owner's is a 404, never a cross-owner delete.
-    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Session(&id)).await {
+    if let Err(response) = closable_terminal_at(&state, &tid, TerminalRoute::Session(&id)).await {
         return *response;
     }
-    dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
+    dispatch_delete(
+        &state,
+        tid,
+        &headers,
+        &operation,
+        &force,
+        &force_stop,
+        &client,
+    )
+    .await
 }
 
 /// `DELETE /api/v1/projects/:id/terminals/:tid` deletes a project terminal,
@@ -272,6 +314,7 @@ async fn delete_project_terminal(
     Path((id, tid)): Path<(String, String)>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    DuxQuery(force_stop): DuxQuery<ForceStopQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -284,10 +327,19 @@ async fn delete_project_terminal(
         Err(unanswered) => return unanswered.into_response(),
     }
     // The same exhaustive `is_at_route`: a session-owned terminal is a 404 here.
-    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Project(&id)).await {
+    if let Err(response) = closable_terminal_at(&state, &tid, TerminalRoute::Project(&id)).await {
         return *response;
     }
-    dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
+    dispatch_delete(
+        &state,
+        tid,
+        &headers,
+        &operation,
+        &force,
+        &force_stop,
+        &client,
+    )
+    .await
 }
 
 /// Body for the global terminal reorder: every terminal id, in the desired order.
@@ -442,13 +494,17 @@ async fn delete_terminal_row(
     Path(row): Path<String>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    DuxQuery(force_stop): DuxQuery<ForceStopQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
         return *response;
     }
-    let command = WireCommand::DeleteTerminalRow { row_id: row };
+    let command = WireCommand::DeleteTerminalRow {
+        row_id: row,
+        force: force_stop.asked(),
+    };
     dispatch_close(&state, command, &headers, &operation, &force, &client).await
 }
 
@@ -460,9 +516,13 @@ async fn dispatch_delete(
     headers: &HeaderMap,
     operation: &OperationQuery,
     force: &ForceConnectedQuery,
+    force_stop: &ForceStopQuery,
     client: &crate::server::SocketClient,
 ) -> Response {
-    let command = WireCommand::DeleteTerminal { terminal_id: tid };
+    let command = WireCommand::DeleteTerminal {
+        terminal_id: tid,
+        force: force_stop.asked(),
+    };
     dispatch_close(state, command, headers, operation, force, client).await
 }
 

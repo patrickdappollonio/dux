@@ -178,7 +178,7 @@ export function agentTabRows(
   })
 
   // The strip's own names, so two same-provider tabs never share a Stop label.
-  const names = tabLabels(session.tabs)
+  const names = tabLabels(session.tabs, session.closing_tabs)
   const stripLabels = new Map(session.tabs.map((tab, i) => [tab.id, names[i]] as const))
 
   return tabs.flatMap((tab) => {

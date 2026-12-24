@@ -213,6 +213,17 @@ import {
   tabProseLabel,
 } from "./agentTabs"
 import {
+  closingTabOf,
+  closingTabsOf,
+  closingTerminalOf,
+  closingTerminalsOf,
+  dockClosingTerminals,
+  drawnAgentTabs,
+  drawnDock,
+  drawnRowTabs,
+  rowClosingTerminals,
+} from "./closing"
+import {
   activateTab as editorActivateTabPure,
   closeTab as editorCloseTabPure,
   closeTabsUnderPath as editorCloseTabsUnderPathPure,
@@ -246,6 +257,7 @@ import {
   matchOwner,
   ownerRefFromWire,
   ownerSessionId,
+  sameOwner,
   type TerminalOwnerRef,
 } from "./terminalOwner"
 import {
@@ -290,6 +302,7 @@ import {
 import type {
   BranchChoiceView,
   BranchWarningView,
+  ClosingTerminalView,
   InspectKind,
   ChangedFileView,
   ConnState,
@@ -447,6 +460,19 @@ export type ChangeBaseBranchListing =
   | { kind: "failed"; message: Notice }
 
 /** External store backed by `/ws/events` and REST `/api/v1/*`; PTY streams live on per-pane `PtySocket`s. */
+/** What a force-stop confirmation stops: one closing terminal, every closing
+ * tab of a terminal row with no open tab left, or one closing agent tab. */
+export type ForceStopClosingTarget =
+  | { kind: "terminal"; terminalId: string }
+  | {
+      kind: "row"
+      rowId: string
+      /** The row's tabs, open and closing, when its confirmation opened, which
+       * `openForceStopClosing` notes: the dialog closes once they change. */
+      rowTabs?: readonly string[]
+    }
+  | { kind: "tab"; sessionId: string; tabId: string }
+
 export interface DuxState {
   // Workspace snapshot (projects, sessions, sidebar order); null until first load.
   spine: Spine | null
@@ -487,6 +513,8 @@ export interface DuxState {
   stopAgentTarget: string | null
   // Forced stop confirmation target (raised from Task Manager).
   forceStopAgentTarget: string | null
+  // A closing terminal, closing terminal row or closing tab whose force-stop is being confirmed.
+  forceStopClosingTarget: ForceStopClosingTarget | null
   recreateWorkingCopyTarget: string | null
   // Session ids with a tab-create request in flight, preventing duplicate spawns.
   createTabInFlight: string[]
@@ -896,6 +924,7 @@ let state: DuxState = {
   stopAgentTarget: null,
   recreateWorkingCopyTarget: null,
   forceStopAgentTarget: null,
+  forceStopClosingTarget: null,
   createTabInFlight: [],
   addRowTabInFlight: [],
   startedDormantTabs: [],
@@ -2153,6 +2182,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Captured before swapping the spine so vanish navigation knows the prior row order.
   const previousSessions = state.spine?.sessions ?? []
   const previousTerminals = state.spine?.terminals ?? []
+  const previousClosing = closingTerminalsOf(state.spine)
   const previousTerminalOrder = state.pendingTerminalOrder
   // Retire dormant-start latches once the spine reports either a live process or a failed run.
   const answeredTabIds = new Set(
@@ -2207,9 +2237,16 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Run editor vanish handling before prunes so dirty standalone tabs can hold open and explain why.
   if (!endOpenEditorIfRootGone(spine)) {
     if (firstWorkspace) settleSelectionBeforeWorkspace(spine)
-    pruneSelectionIfGone(spine, previousSessions, previousTerminals, previousTerminalOrder)
+    pruneSelectionIfGone(
+      spine,
+      previousSessions,
+      previousTerminals,
+      previousClosing,
+      previousTerminalOrder,
+    )
     pruneEditorStateIfGone(spine)
   }
+  forgetSettledCloses(spine)
   restoreReconnectDeepLink(spine)
   // Respells the URL if a pin move or remembered tab changed whether the bare address opens the slot.
   if (pinMove !== null || selectedBareAddressOpensSlot() !== bareOpenedSlot) syncUrl("replace")
@@ -2455,7 +2492,7 @@ function settleSelectionBeforeWorkspace(spine: Spine): void {
     return
   }
   if (target.kind === "agent") return
-  if (ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) return
+  if (ownerShowsTerminal(spine, target.owner, target.terminalId)) return
   if (createdTerminalsNotYetListed.has(target.terminalId)) return
   setTerminalNotFound(target.terminalId, target.owner)
 }
@@ -2465,6 +2502,7 @@ function pruneSelectionIfGone(
   spine: Spine,
   previous: SessionView[],
   previousTerminals: readonly TerminalView[],
+  previousClosing: readonly ClosingTerminalView[],
   previousTerminalOrder: string[] | null,
 ): void {
   const target = state.selectedTarget
@@ -2482,11 +2520,15 @@ function pruneSelectionIfGone(
     if (!session) {
       navigateAfterVanish(spine, previous, target.sessionId)
     } else if (tabMissing) {
+      // A tab closed from elsewhere stays on screen as its closing card until
+      // its program exits; one this page closed has already moved the view on.
+      if (closingTabOf(session, target.tabId) !== undefined && !closedHereIds.has(target.tabId)) return
       // Replace so Back never lands on the closed tab; preserve mobile Changes screen.
-      const neighbour = tabAfterClose(
-        previous.find((s) => s.id === target.sessionId)?.tabs ?? [],
-        target.tabId,
-      )
+      const before = previous.find((s) => s.id === target.sessionId)
+      const neighbour =
+        before !== undefined && closingTabOf(before, target.tabId) !== undefined
+          ? drawnTabNeighbour(before, session, target.tabId)
+          : tabAfterClose(before?.tabs ?? [], target.tabId)
       if (neighbour !== undefined && session.tabs.some((t) => t.id === neighbour)) {
         selectTab(target.sessionId, neighbour, {
           urlMode: "replace",
@@ -2510,19 +2552,34 @@ function pruneSelectionIfGone(
     checkCreatedTerminalStillRuns(target.terminalId)
     return
   }
+  // A terminal closed from elsewhere stays on screen as its closing card in its
+  // pane until its shell exits; one this page closed moves the view on.
+  if (
+    !stillExists &&
+    closingTerminalOf(spine, target.terminalId) !== undefined &&
+    !closedHereIds.has(target.terminalId)
+  ) {
+    return
+  }
+  // A closing one that left is not in the previous open terminals; its
+  // neighbour is read off its strip as it was drawn.
+  const wasClosing = previousClosing.find((c) => c.id === target.terminalId)
   const dockSession = owner.kind === "session" ? owner.sessionId : null
   if (stillExists && dockSession !== null) {
     followStackTabAfterClose(spine, previous, dockSession)
     return
   }
   if (!stillExists && dockSession !== null && spine.sessions.some((s) => s.id === dockSession)) {
-    const neighbour = dockNeighbour(
-      previousTerminals,
-      previousTerminalOrder,
-      spine.terminals,
-      dockSession,
-      target.terminalId,
-    )
+    const neighbour =
+      wasClosing !== undefined
+        ? drawnTerminalNeighbour(previousTerminals, previousClosing, spine.terminals, wasClosing)
+        : dockNeighbour(
+            previousTerminals,
+            previousTerminalOrder,
+            spine.terminals,
+            dockSession,
+            target.terminalId,
+          )
     if (neighbour !== null) {
       fallBackTo(() => selectTerminal(neighbour, owner, { urlMode: "replace" }))
       return
@@ -2532,7 +2589,9 @@ function pruneSelectionIfGone(
   }
   const rowNeighbour = stillExists
     ? null
-    : terminalRowNeighbour(previousTerminals, spine.terminals, target.terminalId)
+    : wasClosing !== undefined
+      ? drawnTerminalNeighbour(previousTerminals, previousClosing, spine.terminals, wasClosing)
+      : terminalRowNeighbour(previousTerminals, spine.terminals, target.terminalId)
   if (rowNeighbour !== null) {
     fallBackTo(() => selectTerminal(rowNeighbour, owner, { urlMode: "replace" }))
     return
@@ -2545,6 +2604,50 @@ function pruneSelectionIfGone(
         : null
     fallBackTo(() => selectSessionRoute(fallback, "replace"))
   }
+}
+
+/** The terminal of `now` nearest to `closed`, a closing one, in its dock or row
+ * as `before` and `beforeClosing` drew it, its right first; null when none is open. */
+function drawnTerminalNeighbour(
+  before: readonly TerminalView[],
+  beforeClosing: readonly ClosingTerminalView[],
+  now: readonly TerminalView[],
+  closed: ClosingTerminalView,
+): string | null {
+  const rowId = closed.row?.id
+  const sessionId = ownerSessionId(ownerRefFromWire(closed.owner))
+  let order: string[]
+  if (rowId !== undefined) {
+    order = drawnRowTabs(
+      terminalRowTabs(before, rowId, state.pendingRowTabOrder),
+      rowClosingTerminals(beforeClosing, rowId),
+    ).map((d) => d.item.id)
+  } else if (sessionId !== null) {
+    const own = terminalsForOwner(before, { kind: "session", sessionId }).sort(
+      (a, b) => a.sort_order - b.sort_order,
+    )
+    order = drawnDock(own, dockClosingTerminals(beforeClosing, sessionId)).map((d) => d.item.id)
+  } else {
+    return null
+  }
+  const alive = new Set(now.map((t) => t.id))
+  const at = order.indexOf(closed.id)
+  if (at === -1) return null
+  return [...order.slice(at + 1), ...order.slice(0, at).reverse()].find((id) => alive.has(id)) ?? null
+}
+
+/** The open tab of `now` nearest to closing tab `tabId` in `before`'s strip as
+ * drawn, its right first; undefined when none is open. */
+function drawnTabNeighbour(
+  before: SessionView,
+  now: SessionView,
+  tabId: string,
+): string | undefined {
+  const order = drawnAgentTabs(before.tabs, closingTabsOf(before)).map((d) => d.item.id)
+  const at = order.indexOf(tabId)
+  if (at === -1) return undefined
+  const open = new Set(now.tabs.map((t) => t.id))
+  return [...order.slice(at + 1), ...order.slice(0, at).reverse()].find((id) => open.has(id))
 }
 
 function followStackTabAfterClose(spine: Spine, previous: SessionView[], sessionId: string): void {
@@ -3589,7 +3692,7 @@ function routeTargetLive(spine: Spine, route: Route): boolean {
   if (target.kind === "agent") {
     return spine.sessions.some((session) => session.id === target.sessionId)
   }
-  return ownerHasTerminal(spine.terminals, target.owner, target.terminalId)
+  return ownerShowsTerminal(spine, target.owner, target.terminalId)
 }
 
 function onTraversal(): void {
@@ -4167,7 +4270,7 @@ function resolveRouteTarget(
     setRouteNotFound(sessionId)
     return
   }
-  if (target.kind === "terminal" && !ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) {
+  if (target.kind === "terminal" && !ownerShowsTerminal(spine, target.owner, target.terminalId)) {
     // An editor route targets the agent's worktree, so drop the closed terminal instead of 404ing.
     if (withEditor) {
       const firstTab: SelectedTarget = { kind: "agent", sessionId, tabId: session.slot_tab_id }
@@ -4179,7 +4282,7 @@ function resolveRouteTarget(
     setTerminalNotFound(target.terminalId, target.owner)
     return
   }
-  applyDeepLinkSelection(session, spine.terminals, target, "replace", changes, stack)
+  applyDeepLinkSelection(session, spine, target, "replace", changes, stack)
 }
 
 function targetSessionId(target: SelectedTarget): string | null {
@@ -4265,7 +4368,7 @@ let pendingDeepLinkTheater = bootRoute.theater
 
 function applyDeepLinkSelection(
   session: Spine["sessions"][number],
-  terminals: readonly TerminalView[],
+  spine: Spine,
   target: SelectedTarget,
   urlMode?: "replace",
   changes?: boolean,
@@ -4275,7 +4378,8 @@ function applyDeepLinkSelection(
     const terminal = target
     matchOwner(target.owner, {
       session: (owner) => {
-        if (ownerHasTerminal(terminals, owner, terminal.terminalId)) {
+        // A closing one is selected too, and shows its closing card.
+        if (ownerShowsTerminal(spine, owner, terminal.terminalId)) {
           selectAgentAddress(session, terminal.terminalId, stack?.tabId ?? null, urlMode, changes)
           return
         }
@@ -4290,9 +4394,11 @@ function applyDeepLinkSelection(
   }
   if (
     !isFirstTab(session, target.tabId) &&
-    session.tabs.some((t) => t.id === target.tabId)
+    (session.tabs.some((t) => t.id === target.tabId) ||
+      closingTabOf(session, target.tabId) !== undefined)
   ) {
-    // `persist: false` so following a link does not overwrite the shared remembered tab.
+    // `persist: false` so following a link does not overwrite the shared
+    // remembered tab; a closing tab shows its closing card.
     selectTab(target.sessionId, target.tabId, { persist: false, urlMode, changes })
     return
   }
@@ -4369,7 +4475,7 @@ function applyProjectTerminalDeepLink(
   const owner: TerminalOwnerRef = { kind: "project", projectId }
   if (
     spine.projects.some((p) => p.id === projectId) &&
-    ownerHasTerminal(spine.terminals, owner, terminalId)
+    ownerShowsTerminal(spine, owner, terminalId)
   ) {
     selectTerminal(terminalId, owner, { urlMode, changes })
     return
@@ -4384,7 +4490,7 @@ function applyStandaloneTerminalDeepLink(
   changes?: boolean,
 ): void {
   const owner: TerminalOwnerRef = { kind: "standalone" }
-  if (ownerHasTerminal(spine.terminals, owner, terminalId)) {
+  if (ownerShowsTerminal(spine, owner, terminalId)) {
     selectTerminal(terminalId, owner, { urlMode, changes })
     return
   }
@@ -4518,7 +4624,7 @@ function restoreSessionScopedReconnect(
   if (sel !== armedSessionId) {
     applyDeepLinkSelection(
       session,
-      spine.terminals,
+      spine,
       armed.target,
       "replace",
       armed.changes,
@@ -4620,7 +4726,14 @@ export function switchPhonePart(sessionId: string): void {
     selectTab(sessionId, shownStackTab(sessionId), { persist: false })
     return
   }
-  const terminal = lastShownTerminal(sessionId, dockTerminalIds(sessionId))
+  // A dock whose every terminal is closing opens on a closing one's card.
+  const open = dockTerminalIds(sessionId)
+  const terminal = lastShownTerminal(
+    sessionId,
+    open.length > 0
+      ? open
+      : dockClosingTerminals(closingTerminalsOf(state.spine), sessionId).map((t) => t.id),
+  )
   if (terminal === null) return
   selectTerminal(terminal, { kind: "session", sessionId })
 }
@@ -4817,6 +4930,7 @@ function typingAfterLayout(
     target,
     session,
     terminals: state.spine?.terminals ?? [],
+    closingTerminals: state.spine?.closing_terminals,
     stackLayouts,
     stackTerminals: state.stackTerminals,
     stackTabs: state.stackTabs,
@@ -4992,7 +5106,13 @@ function checkCreatedTerminalStillRuns(terminalId: string): void {
       const spine = state.spine
       const target = state.selectedTarget
       if (spine === null || target?.kind !== "terminal" || target.terminalId !== terminalId) return
-      pruneSelectionIfGone(spine, spine.sessions, spine.terminals, state.pendingTerminalOrder)
+      pruneSelectionIfGone(
+        spine,
+        spine.sessions,
+        spine.terminals,
+        closingTerminalsOf(spine),
+        state.pendingTerminalOrder,
+      )
     },
     () => {},
   )
@@ -5059,14 +5179,110 @@ export function closeDeleteTerminalRow(): void {
   setState({ deleteTerminalRowTarget: null })
 }
 
-/** Closes every tab of a terminal row in one request. */
+/** Closes every tab of a terminal row in one request; `forceStop` force-stops
+ * its tabs already closing along with it. */
 export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
+  forceStop = false,
 ): Promise<ConfirmAnswer> {
-  return confirmedChange(terminalsApi.removeRow(rowId, accepted).then(tellAccepted), "close the terminal", {
-    "terminal-row": terminalRowNamed(rowId),
+  const live = (state.spine?.terminals ?? []).filter((t) => t.row?.id === rowId).map((t) => t.id)
+  return closedHere(
+    live,
+    confirmedChange(terminalsApi.removeRow(rowId, accepted, forceStop).then(tellAccepted), "close the terminal", {
+      "terminal-row": terminalRowNamed(rowId),
+    }),
+  )
+}
+
+// Terminals and tabs this page closed that the workspace still shows open: the
+// push that shows one closing moves the view off it, where a close from
+// elsewhere leaves it on the closing card.
+const closedHereIds = new Set<string>()
+
+/** Notes `ids` as closed here, and forgets them when dux did not take the close. */
+function closedHere(ids: readonly string[], answer: Promise<ConfirmAnswer>): Promise<ConfirmAnswer> {
+  for (const id of ids) closedHereIds.add(id)
+  return answer.then((outcome) => {
+    if (outcome.kind !== "went") for (const id of ids) closedHereIds.delete(id)
+    return outcome
   })
+}
+
+/** Forgets the closes the workspace shows no longer open: the selection has
+ * moved off them, so a link or Back to one later stays on its card. */
+function forgetSettledCloses(spine: Spine): void {
+  const open = new Set([
+    ...spine.terminals.map((t) => t.id),
+    ...spine.sessions.flatMap((s) => s.tabs.map((t) => t.id)),
+  ])
+  for (const id of [...closedHereIds]) if (!open.has(id)) closedHereIds.delete(id)
+}
+
+/** Whether `owner` has terminal `terminalId` open or closing; a closing one is
+ * selected to show its closing card. */
+function ownerShowsTerminal(spine: Spine, owner: TerminalOwnerRef, terminalId: string): boolean {
+  return (
+    ownerHasTerminal(spine.terminals, owner, terminalId) ||
+    closingTerminalsOf(spine).some((t) => t.id === terminalId && sameOwner(t.owner, owner))
+  )
+}
+
+export function openForceStopClosing(target: ForceStopClosingTarget): void {
+  setState({
+    forceStopClosingTarget:
+      target.kind === "row" ? { ...target, rowTabs: terminalRowTabIds(state.spine, target.rowId) } : target,
+  })
+}
+
+/** The ids of terminal row `rowId`'s tabs, open and closing, sorted. */
+export function terminalRowTabIds(spine: Spine | null, rowId: string): string[] {
+  return [
+    ...(spine?.terminals ?? []).filter((t) => t.row?.id === rowId),
+    ...rowClosingTerminals(closingTerminalsOf(spine), rowId),
+  ]
+    .map((t) => t.id)
+    .sort()
+}
+
+export function closeForceStopClosing(): void {
+  setState({ forceStopClosingTarget: null })
+}
+
+/** Force-stops a closing terminal, every closing tab of a terminal row, or a
+ * closing tab, at once and with no grace; its close's status says how it ended. */
+export function forceStopClosing(
+  target: ForceStopClosingTarget,
+  accepted: readonly string[] | null = null,
+): Promise<ConfirmAnswer> {
+  switch (target.kind) {
+    case "terminal": {
+      const closing = closingTerminalOf(state.spine, target.terminalId)
+      if (closing === undefined) return Promise.resolve({ kind: "gone", message: null })
+      const owner = ownerRefFromWire(closing.owner)
+      return confirmedChange(
+        terminalDeleteRequest(owner, target.terminalId, accepted, true).then(tellAccepted),
+        "force-stop the terminal",
+        { terminal: prose`The terminal ${chip(closing.label)}` },
+      )
+    }
+    case "row":
+      return confirmedChange(
+        terminalsApi.removeRow(target.rowId, accepted, true).then(tellAccepted),
+        "force-stop the terminal",
+        { "terminal-row": prose`The terminal` },
+      )
+    case "tab":
+      return confirmedChange(
+        tabsApi
+          .remove(target.sessionId, target.tabId, accepted, true)
+          .then((closed) => tellAccepted(closed.accepted)),
+        "force-stop the tab",
+        { tab: tabNamed(target.sessionId, target.tabId), session: agentNamed(target.sessionId) },
+      )
+    default:
+      return assertNever(target)
+  }
 }
 
 /** Returns the last shown tab in `terminalId`'s row if still live, else `terminalId`. */
@@ -5102,14 +5318,15 @@ function terminalDeleteRequest(
   owner: TerminalOwnerRef,
   terminalId: string,
   accepted: readonly string[] | null,
+  forceStop = false,
 ): Promise<Accepted> {
   switch (owner.kind) {
     case "session":
-      return terminalsApi.remove(owner.sessionId, terminalId, accepted)
+      return terminalsApi.remove(owner.sessionId, terminalId, accepted, forceStop)
     case "project":
-      return terminalsApi.removeForProject(owner.projectId, terminalId, accepted)
+      return terminalsApi.removeForProject(owner.projectId, terminalId, accepted, forceStop)
     case "standalone":
-      return terminalsApi.removeStandalone(terminalId, accepted)
+      return terminalsApi.removeStandalone(terminalId, accepted, forceStop)
     default:
       return assertNever(owner)
   }
@@ -5123,11 +5340,14 @@ export function deleteTerminal(
   const owner = findTerminalOwner(terminalId)
   if (owner === undefined) return Promise.resolve({ kind: "gone", message: null })
   // A terminal whose owner is gone is gone with it.
-  return confirmedChange(terminalDeleteRequest(owner, terminalId, accepted).then(tellAccepted), "close the terminal", {
-    terminal: terminalNamed(terminalId),
-    ...(owner.kind === "session" ? { session: agentNamed(owner.sessionId) } : {}),
-    ...(owner.kind === "project" ? { project: projectNamed(owner.projectId) } : {}),
-  })
+  return closedHere(
+    [terminalId],
+    confirmedChange(terminalDeleteRequest(owner, terminalId, accepted).then(tellAccepted), "close the terminal", {
+      terminal: terminalNamed(terminalId),
+      ...(owner.kind === "session" ? { session: agentNamed(owner.sessionId) } : {}),
+      ...(owner.kind === "project" ? { project: projectNamed(owner.projectId) } : {}),
+    }),
+  )
 }
 
 // --- Agent tabs ---
@@ -5154,7 +5374,13 @@ function pruneAddedAgentTab(tabId: string): void {
   const spine = state.spine
   const target = state.selectedTarget
   if (spine === null || target?.kind !== "agent" || target.tabId !== tabId) return
-  pruneSelectionIfGone(spine, spine.sessions, spine.terminals, state.pendingTerminalOrder)
+  pruneSelectionIfGone(
+    spine,
+    spine.sessions,
+    spine.terminals,
+    closingTerminalsOf(spine),
+    state.pendingTerminalOrder,
+  )
 }
 
 /** Adds an extra provider tab to a session and selects it immediately from the 201 reply. */
@@ -5283,10 +5509,13 @@ export function closeTab(
       const landing = neighbour ?? slotTabIdFor(sessionId)
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
-  return confirmedChange(closing, "close the tab", {
-    tab: tabNamed(sessionId, tabId),
-    session: agentNamed(sessionId),
-  })
+  return closedHere(
+    [tabId],
+    confirmedChange(closing, "close the tab", {
+      tab: tabNamed(sessionId, tabId),
+      session: agentNamed(sessionId),
+    }),
+  )
 }
 
 /** Optimistically reorders a session's tab strip (`orderedIds` must be a complete permutation). */
@@ -5435,7 +5664,7 @@ function noteDepartedTabs(before: SessionView[], after: SessionView[]): void {
     if (now === undefined) continue
     for (const tab of previous.tabs) {
       if (now.tabs.some((t) => t.id === tab.id)) continue
-      const label = tabProseLabel(previous.tabs, tab.id)
+      const label = tabProseLabel(previous.tabs, tab.id, previous.closing_tabs)
       if (label !== undefined) departedTabNames.set(tab.id, label)
     }
   }
@@ -9847,7 +10076,7 @@ export function terminalActiveElsewhere(s: DuxState, terminalId: string): boolea
   const ids = tabs.length === 0 ? [terminalId] : tabs.map((t) => t.id)
   if (ids.some((id) => s.ptyOwnership?.[id] === "elsewhere")) return true
   if (ids.some((id) => s.ptyOwnership?.[id] === "mine")) return false
-  return tabs.some(
+  return [...tabs, ...rowClosingOf(s, terminalId)].some(
     (t) => t.input_owner !== undefined && t.input_owner !== "" && !s.ownPtyConnIds?.[t.input_owner],
   )
 }
@@ -9857,6 +10086,18 @@ function rowTabsOf(s: DuxState, terminalId: string): readonly TerminalView[] {
   const terminal = terminals.find((t) => t.id === terminalId)
   if (terminal?.row !== undefined) return terminalRowTabs(terminals, terminal.row.id)
   return terminal === undefined ? [] : [terminal]
+}
+
+/** The closing tabs of `terminalId`'s row, `terminalId` itself when it is
+ * closing; each says who drives the row, which a row whose every tab is
+ * closing has no open tab to say. */
+function rowClosingOf(s: DuxState, terminalId: string): readonly ClosingTerminalView[] {
+  const closing = closingTerminalsOf(s.spine)
+  const rowId =
+    s.spine?.terminals.find((t) => t.id === terminalId)?.row?.id ??
+    closing.find((c) => c.id === terminalId)?.row?.id
+  if (rowId !== undefined) return rowClosingTerminals(closing, rowId)
+  return closing.filter((c) => c.id === terminalId)
 }
 
 /** Returns why this page cannot mutate `part`'s row, or null when allowed (prefers mounted pane state). */
@@ -9901,7 +10142,10 @@ export function rowDriverLabel(
     )
   }
   const row = terminalRowKeyOf(part.terminalId)
-  return rowDriverDevice(row) ?? named(rowTabsOf(s, part.terminalId))
+  return (
+    rowDriverDevice(row) ??
+    named([...rowTabsOf(s, part.terminalId), ...rowClosingOf(s, part.terminalId)])
+  )
 }
 
 export function openTaskManager(): void {
@@ -10574,8 +10818,8 @@ function projectNamed(projectId: string): Prose {
 }
 
 function tabNamed(sessionId: string, tabId: string): Prose {
-  const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
-  const label = tabProseLabel(tabs, tabId)
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  const label = tabProseLabel(session?.tabs ?? [], tabId, session?.closing_tabs)
   return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
 }
 

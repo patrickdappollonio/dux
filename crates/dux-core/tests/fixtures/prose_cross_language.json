@@ -3146,6 +3146,173 @@
       "segments": [
         "It has no branch checked out."
       ]
+    },
+    {
+      "what": "the card of a closing terminal",
+      "sentence": "closing_card",
+      "args": {
+        "kind": "terminal",
+        "label": "Terminal 2"
+      },
+      "segments": [
+        {
+          "name": "Terminal 2",
+          "quoted": false
+        },
+        " is closing: dux is waiting for its shell to exit."
+      ]
+    },
+    {
+      "what": "the card of a closing tab",
+      "sentence": "closing_card",
+      "args": {
+        "kind": "tab",
+        "label": "Claude 2"
+      },
+      "segments": [
+        "The ",
+        {
+          "name": "Claude 2",
+          "quoted": false
+        },
+        " tab is closing: dux is waiting for its program to exit."
+      ]
+    },
+    {
+      "what": "asking anything of a closing terminal",
+      "sentence": "already_closing",
+      "args": {
+        "kind": "terminal",
+        "label": "Terminal 2"
+      },
+      "segments": [
+        {
+          "name": "Terminal 2",
+          "quoted": false
+        },
+        " is already closing: dux is waiting for its shell to exit. Close it again to force-stop it now."
+      ]
+    },
+    {
+      "what": "asking anything of a closing tab",
+      "sentence": "already_closing",
+      "args": {
+        "kind": "tab",
+        "label": "Claude 2"
+      },
+      "segments": [
+        "The ",
+        {
+          "name": "Claude 2",
+          "quoted": false
+        },
+        " tab is already closing: dux is waiting for its program to exit. Close it again to force-stop it now."
+      ]
+    },
+    {
+      "what": "force-stopping one closing terminal",
+      "sentence": "force_stop_terminal_confirm",
+      "args": {
+        "label": "Terminal 2",
+        "tabs": 1
+      },
+      "segments": [
+        "Force-stop ",
+        {
+          "name": "Terminal 2",
+          "quoted": false
+        },
+        "?"
+      ]
+    },
+    {
+      "what": "force-stopping a closing row of two tabs",
+      "sentence": "force_stop_terminal_confirm",
+      "args": {
+        "label": "Terminal 2",
+        "tabs": 2
+      },
+      "segments": [
+        "Force-stop ",
+        {
+          "name": "Terminal 2",
+          "quoted": false
+        },
+        " and its other tab?"
+      ]
+    },
+    {
+      "what": "force-stopping a closing row of three tabs",
+      "sentence": "force_stop_terminal_confirm",
+      "args": {
+        "label": "Terminal 2",
+        "tabs": 3
+      },
+      "segments": [
+        "Force-stop ",
+        {
+          "name": "Terminal 2",
+          "quoted": false
+        },
+        " and its other 2 tabs?"
+      ]
+    },
+    {
+      "what": "what a closing terminal's force-stop does",
+      "sentence": "force_stop_terminal_note",
+      "args": {},
+      "segments": [
+        "It is already closing. dux stops it now instead of waiting for it to exit, and anything still running in it is gone."
+      ]
+    },
+    {
+      "what": "closing a row with one tab already closing",
+      "sentence": "row_closing_tabs_note",
+      "args": {
+        "closing": 1
+      },
+      "segments": [
+        "One of them is already closing; closing the row force-stops it."
+      ]
+    },
+    {
+      "what": "closing a row with two tabs already closing",
+      "sentence": "row_closing_tabs_note",
+      "args": {
+        "closing": 2
+      },
+      "segments": [
+        "2 of them are already closing; closing the row force-stops them."
+      ]
+    },
+    {
+      "what": "force-stopping a closing tab",
+      "sentence": "force_stop_tab_confirm",
+      "args": {
+        "tab": "Claude 2",
+        "agent": "feat/login"
+      },
+      "segments": [
+        "Force-stop the ",
+        {
+          "name": "Claude 2",
+          "quoted": false
+        },
+        " tab on ",
+        {
+          "name": "feat/login",
+          "quoted": false
+        },
+        "?"
+      ]
+    },
+    {
+      "what": "what a closing tab's force-stop does",
+      "sentence": "force_stop_tab_note",
+      "args": {},
+      "segments": [
+        "It is already closing. dux stops its program now instead of waiting for it to exit."
+      ]
     }
   ]
 }

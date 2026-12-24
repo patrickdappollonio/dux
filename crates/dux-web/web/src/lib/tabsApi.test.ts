@@ -65,6 +65,32 @@ describe("tabsApi", () => {
     )
   })
 
+  it("remove reads the tab that took the slot from the record dux answers while the closed tab's program shuts down", async () => {
+    stubOkFetch(202, {
+      id: "op-4",
+      kind: "tab.close",
+      state: "running",
+      message: "",
+      created: [],
+      removed: ["b2"],
+      parts: [],
+      detached: false,
+      promoted: "b3",
+    })
+    const result = await tabsApi.remove("s1", "b2")
+    expect(result).toEqual({ accepted: { kind: "running", operation: "op-4" }, promoted: "b3" })
+  })
+
+  it("remove asks to force-stop a tab already closing only when told to", async () => {
+    const fetchMock = stubOkFetch(204, null)
+    await tabsApi.remove("s1", "b2", null, true)
+    expect(lastCall(fetchMock).url).toBe("/api/v1/sessions/s1/tabs/b2?force_stop=true")
+    await tabsApi.remove("s1", "b2", ["k1"], true)
+    expect(lastCall(fetchMock).url).toBe(
+      "/api/v1/sessions/s1/tabs/b2?force_connected=k1&force_stop=true",
+    )
+  })
+
   it("remove names no promoted tab for a bodiless 204", async () => {
     const fetchMock = stubOkFetch(204, null)
     const result = await tabsApi.remove("s1", "b2")

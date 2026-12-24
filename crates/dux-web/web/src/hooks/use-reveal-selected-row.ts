@@ -3,7 +3,6 @@ import * as React from "react"
 import { hasMoreAbove, hasMoreBelow } from "@/hooks/use-scroll-edges"
 import type { SelectedTarget } from "@/lib/store"
 import { terminalRowOf } from "@/lib/terminals"
-import type { TerminalView } from "@/lib/types"
 
 const SIDEBAR_ROW_ATTR = "data-sidebar-row"
 
@@ -11,14 +10,15 @@ export function agentRowKey(sessionId: string): string {
   return `agent:${sessionId}`
 }
 
-export function terminalRowKey(terminal: Pick<TerminalView, "id" | "row">): string {
+export function terminalRowKey(terminal: { id: string; row?: { id: string } }): string {
   return terminal.row === undefined ? `terminal:${terminal.id}` : `terminal-row:${terminal.row.id}`
 }
 
-/** Row key for `target` (shared across tabs of an agent or terminal row), or null. */
+/** Row key for `target` (shared across tabs of an agent or terminal row), or null;
+ * `terminals` may hold closing ones, whose card a selection shows. */
 export function selectedRowKey(
   target: SelectedTarget | null,
-  terminals: readonly TerminalView[],
+  terminals: readonly { id: string; row?: { id: string } }[],
 ): string | null {
   if (target === null) return null
   if (target.kind === "agent") return agentRowKey(target.sessionId)

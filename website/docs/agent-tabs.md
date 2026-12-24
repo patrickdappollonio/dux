@@ -209,7 +209,9 @@ fall back on. Closing one ends that session, so dux asks you to confirm. Like a 
 tab, closing the tab you are looking at lands you on the tab to its right, or the one to its
 left when it was the last. Closing the
 agent's **last running** tab detaches the whole agent: it leaves the sidebar's active list
-(unless one of its terminals is still running) but stays in Projects, ready to reopen.
+(unless one of its terminals is still running) but stays in Projects, ready to reopen. A
+tab whose program does not exit at once stays in the strip as Closing until it has; see
+[A tab or terminal that is slow to close](#a-tab-or-terminal-that-is-slow-to-close).
 
 ![A running tab's menu open over the tab strip, offering Change provider…, Make first tab, Stop tab… and Close tab….](/screens/agent-tab-actions-menu.png)
 
@@ -284,6 +286,55 @@ back when dux starts again, and a start of it that is still waiting never runs.
 > ([see below](#when-a-tabs-own-conversation-does-not-open)). For any other tab, start a
 > fresh tab and use the provider's own history, such as Claude's `/resume` list, to dig
 > it back up.
+
+## A tab or terminal that is slow to close
+
+Closing a running tab or terminal asks its program to exit, the way closing a terminal
+window does, and most programs are gone at once. One that takes its time, or ignores the
+request, does not disappear while it is still running: its pill and its row stay where they
+were and read **Closing**, with a dotted circle (`◌`) in the color of a detached agent,
+until the program has exited. This works the same for an agent's tabs, an agent's
+terminals and project and standalone terminals, on both surfaces.
+
+![A standalone terminal with two tabs in the browser: the second tab's pill reads Closing, and its card fills the pane where the terminal screen was, with a Force stop… button.](/screens/web-terminal-closing.png#full)
+
+![The terminal UI with a standalone terminal closed: its row in the list wears the dotted circle and reads Closing, and the pane shows a Closing card instead of the terminal.](/screens/tui-terminal-closing.png)
+
+- **How long dux waits.** dux gives the program the top-level `shutdown_timeout_seconds` in
+  your `config.toml` (30 seconds by default, and not the key of the same name under
+  `[server]`), then force-stops it. Either way the tab or terminal leaves once its program is
+  gone, and a message says whether it exited by itself or had to be force-stopped.
+- **What it shows.** Selecting it shows a card in place of its screen that says it is closing
+  and how to force-stop it. It takes no typing and cannot be started or reopened, and the
+  tabs beside it keep their numbers while it closes.
+- **Closing it again force-stops it** at once, without waiting out the rest. dux asks first,
+  with Cancel focused. A terminal's confirmation warns that whatever still runs in it is
+  gone; for a tab, the message after the force-stop says so.
+  - **In the browser:** **Force stop…** on its card, in its pill's `⋯` (the only entry
+    there) or in the `⋯` of a terminal in the list whose every tab is closing; a middle
+    click on its pill asks the same.
+  - **In the terminal UI:** the close binding or the `close-tab` or `close-terminal`
+    palette command on it; the card names the one that reaches it from where the focus is.
+  - **From the command line:** the same `rm` again; see
+    [the command line](/docs/command-line#commands).
+- **A terminal with several tabs** reads Closing in the list only once every one of its
+  tabs is closing; until then only the closing tab's pill does. Closing the whole terminal
+  closes its running tabs as usual and force-stops the ones already closing, and the
+  confirmation says how many. A terminal whose every tab is closing takes no new tab, and
+  in the browser its control for a new tab is disabled.
+- **An agent** whose last running tab is closing reads Detached, as it would had you stopped
+  that tab.
+- **When what it belongs to goes too:**
+  - Deleting the agent force-stops its closing tabs and terminals at once.
+  - Force-stopping the agent, with **Force stop** in the browser's Task Manager or
+    `dux agents stop --force`, force-stops its closing tabs.
+  - Removing a project takes its closing terminals out of the list at once; their shells
+    still get the rest of the wait before dux force-stops them. Its agents' closing tabs
+    and terminals go as they do when an agent is deleted.
+  - Quitting dux waits for closing programs within the quit's own shutdown wait, and
+    force-stops whatever is still running when it ends.
+- **What it is not.** The Task Manager does not list closing programs, and nothing about
+  them is kept: after a restart no tab or terminal reads Closing.
 
 ## What happens on restart
 

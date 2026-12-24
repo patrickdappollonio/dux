@@ -147,6 +147,11 @@ describe("phoneSwitch", () => {
     expect(phoneSwitch("agent", idle, [{ working: true, typing: true }])?.cue).toBe("plain")
   })
 
+  it("points at a dock whose every terminal is closing, counting them", () => {
+    expect(phoneSwitch("agent", idle, [], 1)).toEqual({ shows: "terminals", count: 1, cue: "plain" })
+    expect(phoneSwitch("agent", idle, [running], 2)?.count).toBe(3)
+  })
+
   it.each([
     [{ needs_attention: true, working: true }, "attention"],
     [{ needs_attention: true, turn_failed_unseen: true }, "attention"],

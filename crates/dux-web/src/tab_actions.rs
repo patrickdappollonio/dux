@@ -33,9 +33,9 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded,
-    id_within_bound, recorded_answer, refusal, scope_from_headers, settled_or_accepted,
-    ticket_accepted, unknown_session, unrecorded_answer,
+    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, ForceStopQuery, OperationQuery,
+    dispatch_guarded, id_within_bound, recorded_answer, recorded_answer_carrying, refusal,
+    scope_from_headers, settled_or_accepted, ticket_accepted, unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 use std::sync::Arc;
@@ -76,8 +76,10 @@ struct CreatedTab {
     provider: String,
 }
 
-/// 200 body for a tab close: whether the close detached the agent, plus the tab
-/// that took the session slot when the closed tab was the one holding it.
+/// What a tab close did at once: whether it detached the agent, plus the tab that
+/// took the session slot when the closed tab was the one holding it. It is the
+/// whole 200 body, and rides beside the record in a 202 while the closed tab's
+/// program shuts down.
 #[derive(Serialize)]
 struct ClosedTab {
     detached: bool,
@@ -217,6 +219,24 @@ async fn resolve_tab_of_session(
     id: &str,
     tab: &str,
 ) -> Result<(), Box<Response>> {
+    resolve_tab(state, id, tab, ClosingTabs::Unknown).await
+}
+
+/// Whether a tab of the session a person closed, whose program has not exited
+/// yet, is found: only a close finds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosingTabs {
+    Found,
+    Unknown,
+}
+
+/// [`resolve_tab_of_session`], finding the session's closing tabs as `closing` says.
+async fn resolve_tab(
+    state: &AppState,
+    id: &str,
+    tab: &str,
+    closing: ClosingTabs,
+) -> Result<(), Box<Response>> {
     if !id_within_bound(id) {
         return Err(Box::new(unknown_session()));
     }
@@ -230,6 +250,9 @@ async fn resolve_tab_of_session(
         Ok(true) => {}
         Ok(false) => match state.engine.tab_session(tab.to_string()).await {
             Ok(Some(owner)) if owner == id => {}
+            Ok(_) if closing == ClosingTabs::Found => {
+                return closing_tab_of_session(state, id, tab).await;
+            }
             Ok(_) => return Err(Box::new(unknown_tab())),
             Err(unanswered) => return Err(Box::new(unanswered.into_response())),
         },
@@ -238,22 +261,48 @@ async fn resolve_tab_of_session(
     Ok(())
 }
 
+/// Nothing when `tab` is a tab of session `id` a person closed whose program
+/// has not exited yet; else the 404 for an unknown tab.
+async fn closing_tab_of_session(
+    state: &AppState,
+    id: &str,
+    tab: &str,
+) -> Result<(), Box<Response>> {
+    match state.engine.closing_state(tab.to_string()).await {
+        Ok(Some(dux_core::engine::ClosingShell::Tab(closing))) if closing.session_id == id => {
+            Ok(())
+        }
+        Ok(
+            Some(
+                dux_core::engine::ClosingShell::Tab(_)
+                | dux_core::engine::ClosingShell::Terminal(_),
+            )
+            | None,
+        ) => Err(Box::new(unknown_tab())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
+    }
+}
+
 /// `DELETE /api/v1/sessions/:id/tabs/:tab` - close one tab, promoting the
-/// leftmost other tab into the slot when this was the slot tab.
+/// leftmost other tab into the slot when this was the slot tab. A tab already
+/// closing is found too: `force_stop=true` force-stops its program, and without
+/// it the answer says it is already closing.
 async fn delete_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    DuxQuery(force_stop): DuxQuery<ForceStopQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
+    if let Err(resp) = resolve_tab(&state, &id, &tab, ClosingTabs::Found).await {
         return *resp;
     }
     let command = WireCommand::CloseAgentTab {
         session_id: id.clone(),
         tab_id: tab,
+        force: force_stop.asked(),
     };
     let result = match dispatch_guarded(
         &state,
@@ -271,20 +320,15 @@ async fn delete_tab(
     };
     // The close detaches the agent when this was its last live tab; consume
     // that outcome rather than `has_live_process`, which misses a sibling launch.
-    recorded_answer(
+    // The tab that took the first place is said even while the closed tab's
+    // program shuts down, so the strip shows it at once.
+    recorded_answer_carrying(
         &state,
         result.map(|guarded| guarded.outcome),
         &operation,
-        |outcome| {
-            let detached = outcome.detached.unwrap_or(true);
-            (
-                StatusCode::OK,
-                Json(ClosedTab {
-                    detached,
-                    promoted: outcome.promoted,
-                }),
-            )
-                .into_response()
+        |outcome| ClosedTab {
+            detached: outcome.detached.unwrap_or(true),
+            promoted: outcome.promoted.clone(),
         },
     )
 }

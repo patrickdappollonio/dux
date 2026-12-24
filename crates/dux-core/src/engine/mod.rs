@@ -7,6 +7,7 @@ mod admission;
 mod attachment_guard;
 mod auto_reopen;
 mod clone;
+mod closing;
 pub mod command;
 mod companion;
 pub mod config_saver;
@@ -52,6 +53,8 @@ mod agy_conversation_tests;
 mod classic_keys_tests;
 #[cfg(test)]
 mod clean_quit_removal_tests;
+#[cfg(test)]
+mod closing_tests;
 #[cfg(test)]
 mod discard_deleted_tracked_file_tests;
 #[cfg(test)]
@@ -128,6 +131,10 @@ pub use crate::folder_wait::FolderLead;
 pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use auto_reopen::AutoReopenTab;
+pub use closing::{
+    ClosingBusy, ClosingLeft, ClosingRowKeys, ClosingShell, ClosingTab, ClosingTerminal, OnClosing,
+    PendingClose, close_pty_status_key, close_terminal_row_status_key, format_closing_wait_start,
+};
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
 pub use conversations::{ConversationRuntime, ONCE_NOTICE_KEY_PREFIX, create_plan};
@@ -979,6 +986,9 @@ pub struct Engine {
     /// In-flight detach requests, each waiting for every tab of one agent to reap
     /// before its one outcome sentence is emitted; drained by `reap_terminating_ptys`.
     pub pending_detachments: Vec<lifecycle::PendingDetach>,
+    /// Closes a person asked for, each waiting for every program it closed to
+    /// reap before its one final is emitted; drained by `reap_terminating_ptys`.
+    pub pending_closes: Vec<closing::PendingClose>,
     /// Tabs a recreate is restarting, each set waiting for its old processes to
     /// reap; `sweep_recreate_restarts` then starts them.
     pub pending_tab_restarts: Vec<lifecycle::PendingTabRestart>,
@@ -8469,6 +8479,11 @@ impl Engine {
                     crate::model::TerminalOwner::Project(_)
                     | crate::model::TerminalOwner::Standalone => None,
                 })
+                .or_else(|| {
+                    self.closing_state(pty_id)
+                        .and_then(ClosingShell::session_id)
+                        .map(str::to_string)
+                })
         });
         crate::pty_owners::RowKey::of(pty_id, agent.as_deref(), self.terminal_row_id(pty_id))
     }
@@ -8708,30 +8723,30 @@ impl Engine {
         }
     }
 
-    /// Every tab of a session in strip order with the label the strip shows for it: its
-    /// effective provider through the shared labeller, so repeated providers carry the same suffix.
-    pub(crate) fn tab_strip_labels(&self, session_id: &SessionIdRef) -> Vec<(TabId, String)> {
+    /// Every tab of a session in strip order, its closing ones included, with the label the
+    /// strip shows for it: its effective provider through the shared labeller, numbered over
+    /// the open and closing tabs together, so a tab keeps its number while another is closing.
+    /// Every surface and sentence that names a tab reads it from here.
+    pub fn tab_strip_labels(&self, session_id: &SessionIdRef) -> Vec<(TabId, String)> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id.as_str()) else {
             return Vec::new();
         };
-        let ids = self.ordered_tab_ids_for_session(session_id);
-        let providers: Vec<String> = ids
+        let ids = self.strip_tab_ids(session_id);
+        let keys: Vec<(String, i64)> = ids
             .iter()
-            .map(|id| {
-                self.tab_running_provider(session, id.as_ref_id())
-                    .as_str()
-                    .to_string()
+            .map(|id| match self.closing_state(id.as_str()) {
+                Some(ClosingShell::Tab(tab)) => (tab.provider.as_str().to_string(), tab.created_ms),
+                Some(ClosingShell::Terminal(_)) | None => (
+                    self.tab_running_provider(session, id.as_ref_id())
+                        .as_str()
+                        .to_string(),
+                    self.tab_created_ms(session, id.as_ref_id()),
+                ),
             })
             .collect();
-        let keyed: Vec<(&str, i64)> = ids
+        let keyed: Vec<(&str, i64)> = keys
             .iter()
-            .zip(&providers)
-            .map(|(id, provider)| {
-                (
-                    provider.as_str(),
-                    self.tab_created_ms(session, id.as_ref_id()),
-                )
-            })
+            .map(|(provider, created)| (provider.as_str(), *created))
             .collect();
         let labels = crate::agent_tabs::tab_labels(&keyed);
         ids.into_iter().zip(labels).collect()
@@ -8915,6 +8930,14 @@ impl Engine {
         let owner = self.terminating_owner_for_tab(session_id, TabIdRef::new(tab_id));
         // The conversation the tab leaves behind is read before its rows go with it.
         let conversation_left = self.conversation_left_by(Some(session_id), TabIdRef::new(tab_id));
+        // Read off the strip as it is before the close, since labels can renumber.
+        let sid = SessionIdRef::new(session_id);
+        let closed_label = self.tab_prose_label(sid, TabIdRef::new(tab_id));
+        let successor_label = self
+            .successor_slot_tab(sid)
+            .map(|t| TabId::new(t.id.clone()))
+            .and_then(|id| self.tab_prose_label(sid, id.as_ref_id()));
+        let closing = self.closing_tab_record(session_id, TabIdRef::new(tab_id), &owner);
         let promoted =
             if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id)) {
                 Some(self.promote_next_tab_into_slot(
@@ -8946,7 +8969,8 @@ impl Engine {
             || tab_id.to_string(),
             super::model::AgentSession::display_label,
         );
-        self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
+        let was_running =
+            self.begin_close_provider_as(TabIdRef::new(tab_id), label, Some(owner), closing);
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.forget_gone_tab(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
@@ -8968,11 +8992,81 @@ impl Engine {
                 self.update_pr_sync_sessions();
             }
         }
+        let closed = closed_tab_sentence(
+            promoted.as_ref(),
+            closed_label.as_deref(),
+            successor_label.as_deref(),
+        );
+        let closed = match &conversation_left {
+            Some(left) => left.after(closed),
+            None => closed,
+        };
+        // A close that took the agent's last live tab changed more than the tab.
+        let after = match (was_running, detached) {
+            (true, true) => ClosedTabEffect::Detached,
+            (_, false) => ClosedTabEffect::OthersRunning,
+            (false, true) => ClosedTabEffect::Nothing,
+        };
+        let closing = was_running.then(|| {
+            self.begin_pending_close(
+                closing::close_pty_status_key(tab_id),
+                [tab_id.to_string()],
+                closing::ClosedThing::Tab {
+                    session_id: session_id.to_string(),
+                    tab_id: tab_id.to_string(),
+                    label: closed_label.unwrap_or_else(|| tab_id.to_string()),
+                    promoted: promoted.clone(),
+                    conversation_left: conversation_left.clone(),
+                    after,
+                },
+            )
+        });
         Ok(CloseTabOutcome {
             detached,
             promoted,
             conversation_left,
+            closed: closing::followed_by(&closed, [after.sentence()]),
+            closing,
         })
+    }
+
+    /// What a surface draws in place of tab `tab_id` while its program closes,
+    /// read before the close moves the slot or deletes the tab's row; `None`
+    /// when the tab runs nothing or is not on the agent's strip.
+    fn closing_tab_record(
+        &self,
+        session_id: &str,
+        tab_id: &TabIdRef,
+        owner: &TerminatingOwner,
+    ) -> Option<ClosingShell> {
+        if !self.providers.contains_key(tab_id) {
+            return None;
+        }
+        let session = self.session_by_id(session_id)?;
+        if !self
+            .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
+            .iter()
+            .any(|id| id.as_str() == tab_id.as_str())
+        {
+            return None;
+        }
+        let position = match self.agent_tabs.get(tab_id) {
+            Some(tab) => tab.sort_order,
+            None => self
+                .slot_tab_positions
+                .get(session_id)
+                .copied()
+                .unwrap_or(0),
+        };
+        Some(ClosingShell::Tab(ClosingTab {
+            session_id: session_id.to_string(),
+            position,
+            provider: owner
+                .provider
+                .clone()
+                .unwrap_or_else(|| session.provider.clone()),
+            created_ms: self.tab_created_ms(session, tab_id),
+        }))
     }
 
     /// Retarget a tab's provider (effective on its next launch). For the session-slot tab
@@ -9201,6 +9295,58 @@ pub struct CloseTabOutcome {
     pub promoted: Option<TabId>,
     /// The conversation the tab left in its CLI, for a used, tracked one.
     pub conversation_left: Option<ConversationLeft>,
+    /// The sentence that confirms the close, said once the tab's program is gone.
+    pub closed: crate::status_text::StatusText,
+    /// The busy to show while the tab's program shuts down, `None` when it ran
+    /// nothing and the close is already complete.
+    pub closing: Option<ClosingBusy>,
+}
+
+/// The sentence that confirms a tab's close, from its strip label and that of
+/// the tab that took the first place.
+fn closed_tab_sentence(
+    promoted: Option<&TabId>,
+    closed: Option<&str>,
+    successor: Option<&str>,
+) -> crate::status_text::StatusText {
+    match (promoted, closed, successor) {
+        (Some(_), Some(closed), Some(next)) => status_text![
+            "Closed the first tab, ",
+            n(closed),
+            ". ",
+            n(next),
+            " took its place as the agent's first tab."
+        ],
+        (Some(_), None, Some(next)) => status_text![
+            "Closed the agent's first tab. ",
+            n(next),
+            " took its place as the agent's first tab."
+        ],
+        (_, Some(closed), _) => status_text!["Closed the ", n(closed), " tab."],
+        (_, None, _) => "Closed the tab.".into(),
+    }
+}
+
+/// What a tab's close did to its agent, said after the close: that the agent
+/// detached when the tab was its last live one, or that its other tabs run on;
+/// nothing when the agent ran nothing before or after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClosedTabEffect {
+    Detached,
+    OthersRunning,
+    Nothing,
+}
+
+impl ClosedTabEffect {
+    fn sentence(self) -> crate::status_text::StatusText {
+        match self {
+            Self::Detached => " That was the agent's last live tab, so the agent detached. It \
+                               stays in Projects and can be reopened at any time."
+                .into(),
+            Self::OthersRunning => " The agent's other tabs are still running.".into(),
+            Self::Nothing => crate::status_text::StatusText::default(),
+        }
+    }
 }
 
 /// A conversation a closed tab left in its CLI, and how a person opens it.

@@ -7,7 +7,7 @@ import {
   ownerRefFromWire,
   type TerminalOwnerRef,
 } from "@/lib/terminalOwner"
-import type { ProjectView, SessionView, TerminalView } from "@/lib/types"
+import type { ClosingTerminalView, ProjectView, SessionView, TerminalView } from "@/lib/types"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 import { epoch } from "@/lib/sortSessions"
 
@@ -18,15 +18,24 @@ export interface FlatTerminal {
   ownerLabel: string
   projectName: string
   siblings: readonly TerminalView[]
+  /** Every tab of the row is closing (`closingListRows`): the row opens no
+   * socket and is acted on only from its menu. */
+  closing: boolean
+  /** How many tabs the row's strip draws, its closing ones included. */
+  drawnTabs: number
 }
 
 // Preserves input order; unresolved session or project ids fall back to the raw id rather than dropping the row.
+// `closing` is the workspace's closing terminals: an entry named by one is a closing row.
 export function assembleFlatTerminals(
   terminals: readonly TerminalView[],
   sessions: readonly SessionView[],
   projects: readonly ProjectView[],
   projectName: (id: string) => string,
+  closing: readonly ClosingTerminalView[] = [],
 ): FlatTerminal[] {
+  const closingIds = new Set(closing.map((c) => c.id))
+  const closingInRow = (rowId: string) => closing.filter((c) => c.row?.id === rowId).length
   const sessionsById = new Map(sessions.map((s) => [s.id, s]))
   const projectsById = new Map(projects.map((p) => [p.id, p]))
   // Key by owner kind and id so colliding session and project ids do not merge.
@@ -74,12 +83,15 @@ export function assembleFlatTerminals(
       default:
         return assertNever(wire)
     }
+    const row = terminal.row
     out.push({
       terminal,
       owner: ownerRefFromWire(wire),
       ownerLabel,
       projectName: proj,
       siblings,
+      closing: closingIds.has(terminal.id),
+      drawnTabs: row === undefined ? 1 : row.tab_count + closingInRow(row.id),
     })
   }
   return out
@@ -115,9 +127,14 @@ export function foldTerminalRows(terminals: readonly TerminalView[]): TerminalVi
   return out
 }
 
-// Mirrors `dux_core::row_state::terminal_row_state` precedence.
+// Mirrors `dux_core::row_state::terminal_row_state` precedence; a row whose every
+// tab is closing draws `CLOSING_WORD` instead.
 export function terminalStateWord(terminal: TerminalView): StateWord {
   if (terminal.typing) return { label: "Typing", className: "text-dux-typing" }
   if (terminal.working) return { label: "Running", className: "text-dux-working" }
   return { label: "Idle", className: "text-muted-foreground" }
 }
+
+/** The state word of a terminal row, tab or agent tab a person closed whose
+ * program has not exited yet: the detached colour, on an ongoing state. */
+export const CLOSING_WORD: StateWord = { label: "Closing", className: "text-dux-detached" }

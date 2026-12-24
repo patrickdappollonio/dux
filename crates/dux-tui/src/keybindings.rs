@@ -2053,6 +2053,14 @@ impl RuntimeBindings {
             .map_or_default(|k| self.format.to_string(*k))
     }
 
+    /// Whether a key is bound to `action` in `scope`, so pressing it there
+    /// reaches the action.
+    pub(crate) fn binds_in(&self, action: Action, scope: BindingScope) -> bool {
+        self.bindings
+            .iter()
+            .any(|b| b.action == action && b.scopes.contains(&scope) && !b.keys.is_empty())
+    }
+
     /// Display labels for all key combos of an action, one per key, for a
     /// hint that names each key as its own badge.
     pub(crate) fn labels_list_for(&self, action: Action) -> Vec<String> {

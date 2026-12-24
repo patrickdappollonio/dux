@@ -226,6 +226,8 @@ pub enum Command {
     DeleteTerminal {
         /// The terminal to close.
         terminal_id: String,
+        /// Whether a terminal already closing is force-stopped now.
+        force: bool,
     },
 
     /// Close a row of project or standalone terminals, every tab closed as
@@ -233,6 +235,8 @@ pub enum Command {
     DeleteTerminalRow {
         /// The row to close.
         row_id: String,
+        /// Whether the row's tabs already closing are force-stopped now.
+        force: bool,
     },
 
     /// Persist the global `env` block to the user config file, rolling the
@@ -845,9 +849,13 @@ impl Engine {
                 self.apply_toggle_agent_auto_reopen(&session_id, &branch_name, reopen)
             }
 
-            Command::DeleteTerminal { terminal_id } => Ok(self.apply_delete_terminal(terminal_id)),
+            Command::DeleteTerminal { terminal_id, force } => {
+                Ok(self.apply_delete_terminal(terminal_id, force.into()))
+            }
 
-            Command::DeleteTerminalRow { row_id } => self.apply_delete_terminal_row(&row_id),
+            Command::DeleteTerminalRow { row_id, force } => {
+                self.apply_delete_terminal_row(&row_id, force.into())
+            }
 
             Command::PersistGlobalEnv { env } => Ok(self.apply_persist_global_env(env)),
 
@@ -999,16 +1007,39 @@ impl Engine {
     }
 
     /// [`Command::DeleteTerminal`]: close a terminal gracefully, sending it
-    /// SIGTERM and leaving the reaper to force-kill it after the grace.
-    fn apply_delete_terminal(&mut self, terminal_id: String) -> EventReaction {
-        let label = self.begin_close_companion_terminal(&terminal_id);
-        EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView { terminal_id, label }))
+    /// SIGTERM and leaving the reaper to force-kill it after the grace; a
+    /// terminal already closing is force-stopped with `force` and left otherwise.
+    fn apply_delete_terminal(
+        &mut self,
+        terminal_id: String,
+        on: crate::engine::OnClosing,
+    ) -> EventReaction {
+        if let Some(status) = self.close_closing(&terminal_id, on) {
+            return EventReaction::Status(status);
+        }
+        let view = EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView {
+            terminal_id: terminal_id.clone(),
+        }));
+        let close_seq = self.next_close_seq();
+        let Some(label) = self.begin_person_close_terminal(&terminal_id, close_seq) else {
+            return view;
+        };
+        let busy = self.begin_pending_close(
+            crate::engine::close_pty_status_key(&terminal_id),
+            [terminal_id],
+            crate::engine::closing::ClosedThing::Terminal { label },
+        );
+        EventReaction::Multi(vec![EventReaction::Status(busy.status()), view])
     }
 
-    /// [`Command::DeleteTerminalRow`]: close every tab of the row gracefully,
-    /// as [`Self::apply_delete_terminal`] closes one, with one status for the
-    /// whole row rather than one per tab.
-    fn apply_delete_terminal_row(&mut self, row_id: &str) -> anyhow::Result<EventReaction> {
+    /// [`Command::DeleteTerminalRow`]: close every live tab of the row gracefully,
+    /// as [`Self::apply_delete_terminal`] closes one, with one status for all of
+    /// them; the tabs already closing are force-stopped with `force`.
+    fn apply_delete_terminal_row(
+        &mut self,
+        row_id: &str,
+        on: crate::engine::OnClosing,
+    ) -> anyhow::Result<EventReaction> {
         let Some(row) = self.terminal_rows.get(row_id) else {
             return Err(crate::answer::Refused::unknown(
                 crate::answer::Subject::TerminalRow,
@@ -1016,21 +1047,45 @@ impl Engine {
             )
             .into());
         };
-        let tabs = row.tabs.clone();
+        let (live, closing): (Vec<String>, Vec<String>) = row
+            .tabs
+            .iter()
+            .cloned()
+            .partition(|tab| self.companion_terminals.contains_key(tab));
         let name = self.terminal_row_name(row_id);
-        let mut reactions = vec![EventReaction::Status(StatusUpdate::info(
-            crate::engine::closed_terminal_row_notice(&name, tabs.len()),
-        ))];
-        for terminal_id in tabs {
-            self.begin_close_companion_terminal(&terminal_id);
-            // No label: the row's status above stands for every tab.
-            reactions.push(EventReaction::DeleteTerminalView(Box::new(
-                DeleteTerminalView {
-                    terminal_id,
-                    label: None,
-                },
-            )));
+        let mut reactions = Vec::new();
+        if !live.is_empty() {
+            let close_seq = self.next_close_seq();
+            for terminal_id in &live {
+                self.begin_person_close_terminal(terminal_id, close_seq);
+            }
+            reactions.push(EventReaction::Status(
+                self.begin_pending_close(
+                    crate::engine::close_terminal_row_status_key(row_id),
+                    live.iter().cloned(),
+                    crate::engine::closing::ClosedThing::TerminalRow {
+                        name,
+                        tabs: live.len(),
+                    },
+                )
+                .status(),
+            ));
         }
+        // Without force the tabs already closing are left as they are, and a row
+        // with nothing live left says so once.
+        let answering = match (on, live.is_empty()) {
+            (crate::engine::OnClosing::ForceStop, _) => closing.as_slice(),
+            (crate::engine::OnClosing::Leave, true) => &closing[..closing.len().min(1)],
+            (crate::engine::OnClosing::Leave, false) => &[],
+        };
+        for terminal_id in answering {
+            if let Some(status) = self.close_closing(terminal_id, on) {
+                reactions.push(EventReaction::Status(status));
+            }
+        }
+        reactions.extend(live.into_iter().map(|terminal_id| {
+            EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView { terminal_id }))
+        }));
         Ok(EventReaction::Multi(reactions))
     }
 
@@ -2274,6 +2329,7 @@ impl Engine {
             project_id.to_string(),
         ));
         self.begin_close_project_terminals(project_id);
+        self.let_closing_terminals_of_project_go(project_id);
         self.forget_repository_of(project_id);
         self.projects.retain(|project| project.id != project_id);
         self.sync_missing_provider_warning();
@@ -2493,12 +2549,20 @@ impl Engine {
     }
 
     /// [`Command::ReorderTerminalRowTabs`]: validate the new order against the
-    /// row's tabs, then put them in it.
+    /// row's open tabs, then put them in it; a closing tab keeps its place.
     fn reorder_terminal_row_tabs(
         &mut self,
         row_id: &str,
         terminal_ids: &[String],
     ) -> anyhow::Result<()> {
+        let open = |tab: &String| self.closing_state(tab).is_none();
+        let open_slots: Vec<bool> = self
+            .terminal_rows
+            .get(row_id)
+            .map_or_else(Vec::new, |row| row.tabs.iter().map(open).collect());
+        let open_tabs: Vec<String> = self.terminal_rows.get(row_id).map_or_else(Vec::new, |row| {
+            row.tabs.iter().filter(|tab| open(tab)).cloned().collect()
+        });
         let Some(row) = self.terminal_rows.get_mut(row_id) else {
             return Err(crate::answer::Refused::unknown(
                 crate::answer::Subject::TerminalRow,
@@ -2506,14 +2570,19 @@ impl Engine {
             )
             .into());
         };
-        if let Err(problem) = validate_reorder(&row.tabs, terminal_ids, "tab") {
+        if let Err(problem) = validate_reorder(&open_tabs, terminal_ids, "tab") {
             return Err(problem
                 .refused_for_list(
                     "The terminal's tabs changed while you were moving one; try again.",
                 )
                 .into());
         }
-        row.tabs = terminal_ids.to_vec();
+        let mut reordered = terminal_ids.iter();
+        for (tab, is_open) in row.tabs.iter_mut().zip(open_slots) {
+            if is_open && let Some(next) = reordered.next() {
+                tab.clone_from(next);
+            }
+        }
         Ok(())
     }
 
@@ -5806,6 +5875,7 @@ mod tests {
             (
                 Command::DeleteTerminalRow {
                     row_id: "trow-gone".into(),
+                    force: false,
                 },
                 Subject::TerminalRow,
             ),

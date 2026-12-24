@@ -1257,7 +1257,7 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
         As::Page(&safari_page),
     )
     .await;
-    assert_eq!(status, 204, "the driver closes the row's first tab: {body}");
+    assert_eq!(status, 202, "the driver closes the row's first tab: {body}");
     let (status, body) = send(addr, &Method::POST, &add, None, As::Page(&firefox_page)).await;
     assert_eq!(
         status, 423,
@@ -1273,7 +1273,7 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
         As::Forcing,
     )
     .await;
-    assert_eq!(status, 204, "a forced close of the row: {body}");
+    assert_eq!(status, 202, "a forced close of the row: {body}");
 }
 
 /// Placing a driven terminal row in the sidebar changes no row, from the

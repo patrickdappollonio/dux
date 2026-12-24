@@ -217,9 +217,79 @@ export interface TerminalView {
 export interface TerminalRowPlace {
   /** The row's id, the same for the row's whole life whichever tabs close. */
   id: string
-  /** This tab's place in the row, from 0; the row is named after tab 0. */
+  /** This tab's place among the row's open tabs, from 0; the row is named after tab 0. */
   tab_index: number
+  /** How many open tabs the row has; its closing ones are not counted. */
   tab_count: number
+}
+
+/** A terminal a person closed whose shell has not exited yet (`Spine.closing_terminals`),
+ * drawn in its place until it does. It has no socket and takes no typing; closing
+ * it again with `force_stop` stops its shell at once. Never in `Spine.terminals`. */
+export interface ClosingTerminalView {
+  id: string
+  owner: TerminalOwnerWire
+  /** Its label as it was when it was closed. */
+  label: string
+  /** The manual position it sorts by, as `TerminalView.sort_order`. */
+  sort_order: number
+  /** RFC 3339 spawn time. */
+  created_at: string
+  /** When it last printed as it was closed, RFC 3339, as `TerminalView.updated_at`. */
+  updated_at: string
+  /** The program it ran in the foreground as it was closed, which the list's
+   * search still matches, as `TerminalView.foreground_cmd`. */
+  foreground_cmd: string | null
+  /** The agent its row sits after, as `TerminalView.list_after`; absent for the top. */
+  list_after?: string
+  /** Its row and its place there; absent for an agent's own terminal. */
+  row?: ClosingRowPlace
+  /** Who drives the row it is drawn in, as `TerminalView.input_owner`: a row whose
+   * every tab is closing has no open terminal to say it. */
+  input_owner?: string
+  /** The mirror of `TerminalView.input_owner_device`. */
+  input_owner_device?: string
+}
+
+/** Where a closing terminal sits in its row, among the open tabs. */
+export interface ClosingRowPlace {
+  /** The row's id. */
+  id: string
+  /** How many of the row's open tabs come before it: it is drawn just before the
+   * open tab whose `tab_index` is this, or last. */
+  open_tabs_before: number
+  /** What the row is named and sorted by while every tab of it is closing;
+   * absent while any tab of it is open. */
+  list_row?: ClosingListRow
+}
+
+/** What a terminal row whose every tab is closing is named and sorted by in the
+ * agents list: what it was named and sorted by just before its last open tabs
+ * closed. */
+export interface ClosingListRow {
+  /** The name it sorts by. */
+  name: string
+  /** When its oldest tab then was spawned, RFC 3339. */
+  created_at: string
+  /** When its tabs then last printed, RFC 3339. */
+  updated_at: string
+}
+
+/** An agent's tab a person closed whose program has not exited yet
+ * (`SessionView.closing_tabs`), drawn in its strip place until it does. It has no
+ * socket and cannot be started, typed into or moved; closing it again with
+ * `force_stop` stops its program at once. Never in `SessionView.tabs`. */
+export interface ClosingTabView {
+  id: string
+  provider: string
+  /** Its strip label, numbered with the agent's open tabs and its other closing
+   * ones, as `Engine::tab_strip_labels` in `dux-core` numbers them. */
+  label: string
+  /** When the tab was created (ms since the epoch). */
+  created_at_ms: number
+  /** How many of the agent's open tabs come before it: it is drawn just before
+   * the open tab whose `order` is this, or last. */
+  open_tabs_before: number
 }
 
 export interface SessionView {
@@ -253,8 +323,11 @@ export interface SessionView {
    * `lib/detachAgent.ts` (falls back to scanning `tabs` for older servers). */
   detachable?: boolean
   /** Provider tabs in strip order (left to right, including `slot_tab_id`);
-   * missing normalizes to `[]`. */
+   * missing normalizes to `[]`. A closed tab is in `closing_tabs` instead. */
   tabs: AgentTabView[]
+  /** The tabs a person closed whose program has not exited yet, in strip order.
+   * Absent when none. */
+  closing_tabs?: ClosingTabView[]
   has_output: boolean
   /** Hysteresis boolean: the agent emitted PTY output within the last second.
    * Drives the "working" ping-ring animation on the active status badge. */

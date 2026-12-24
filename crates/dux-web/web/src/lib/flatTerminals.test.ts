@@ -134,6 +134,28 @@ describe("assembleFlatTerminals", () => {
   const projectName = (id: string) =>
     ({ p1: "Web App", p2: "API" })[id] ?? id
 
+  it("marks a closing row and counts a row's closing tabs among the tabs it draws", () => {
+    const owner = { kind: "standalone" as const, cwd_label: "~" }
+    const flat = assembleFlatTerminals(
+      [
+        term({ id: "a", owner, row: { id: "trow-1", tab_index: 0, tab_count: 2 } }),
+        term({ id: "x", owner, row: { id: "trow-2", tab_index: 0, tab_count: 0 } }),
+      ],
+      [],
+      [],
+      projectName,
+      [
+        { id: "b", owner, label: "b", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-1", open_tabs_before: 1 } },
+        { id: "x", owner, label: "x", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-2", open_tabs_before: 0 } },
+        { id: "y", owner, label: "y", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-2", open_tabs_before: 0 } },
+      ],
+    )
+    expect(flat.map((f) => [f.terminal.id, f.closing, f.drawnTabs])).toEqual([
+      ["a", false, 3],
+      ["x", true, 2],
+    ])
+  })
+
   // The projection walks the flat collection ONCE and emits it in the order it
   // arrives; it does not group by owner, and the caller's `sort_order` base is
   // what decides what reaches the screen. The fixture is deliberately

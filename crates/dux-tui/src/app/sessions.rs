@@ -2246,6 +2246,10 @@ impl App {
         };
         let session_id = session.id.clone();
         let tab_id = self.focused_tab_id(&session_id);
+        if self.is_closing(&tab_id) {
+            self.confirm_force_stop_tab(&session_id, &tab_id);
+            return;
+        }
         let closing_the_slot = self
             .engine
             .is_slot_tab_of(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id));
@@ -2292,12 +2296,16 @@ impl App {
             promoted_label,
             on_close,
             focus: ConfirmFocus::Cancel,
+            on_closing: dux_core::engine::OnClosing::Leave,
         };
     }
 
     /// Make the selected agent's focused tab its first tab; the engine's sentence
     /// confirms it.
     pub(crate) fn make_focused_tab_first(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2333,6 +2341,9 @@ impl App {
 
     /// Start a new conversation in the selected agent's focused tab; a running tab is refused.
     pub(crate) fn start_new_conversation_in_focused_tab(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2353,6 +2364,9 @@ impl App {
     /// Stop the selected agent's focused tab: one with no process stops at once, so it does not
     /// return at startup and a start of it that waits never runs; a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
+        if self.refused_as_closing_tab() {
+            return;
+        }
         let Some(session) = self.selected_session() else {
             return;
         };
@@ -2684,11 +2698,18 @@ impl App {
     /// Spawns a new terminal for the owner (project, or none) of the terminal
     /// whose row is selected in the agents list.
     pub(crate) fn spawn_terminal_for_selected_terminal(&mut self) {
-        let Some(owner) = self
-            .selected_terminal_row()
-            .and_then(|id| self.engine.companion_terminals.get(&id))
-            .map(|terminal| terminal.owner.clone())
-        else {
+        // A closing row's sibling belongs to the owner its closing tab had.
+        let Some(owner) = self.selected_terminal_row().and_then(|id| {
+            match self.engine.companion_terminals.get(&id) {
+                Some(terminal) => Some(terminal.owner.clone()),
+                None => match self.engine.closing_state(&id)? {
+                    dux_core::engine::ClosingShell::Terminal(closing) => {
+                        Some(closing.owner.clone())
+                    }
+                    dux_core::engine::ClosingShell::Tab(_) => None,
+                },
+            }
+        }) else {
             self.set_warning("No terminal selected.");
             return;
         };
@@ -3280,9 +3301,14 @@ impl App {
     /// Open the close confirm for the terminal the close binding means: the
     /// selected terminal row's, or the dock's active one while it has focus.
     pub(crate) fn confirm_close_focused_terminal(&mut self) {
-        let Some((terminal_id, terminal)) = self
-            .focused_terminal_to_close()
-            .and_then(|id| self.engine.companion_terminals.get_key_value(&id))
+        let focused = self.focused_terminal_to_close();
+        if let Some(closing) = focused.as_deref().filter(|id| self.is_closing(id)) {
+            let closing = closing.to_string();
+            self.confirm_force_stop_terminal(&closing);
+            return;
+        }
+        let Some((terminal_id, terminal)) =
+            focused.and_then(|id| self.engine.companion_terminals.get_key_value(&id))
         else {
             self.set_error("Select a terminal first.");
             return;
@@ -3294,6 +3320,7 @@ impl App {
             foreground_cmd: terminal.foreground_cmd.clone(),
             focus: ConfirmFocus::Cancel, // Cancel is default
             whole_row: None,
+            on_closing: dux_core::engine::OnClosing::Leave,
         };
     }
 
@@ -3317,13 +3344,41 @@ impl App {
         None
     }
 
-    /// Close every tab of terminal row `row_id`; a refusal naming who is attached
-    /// is returned for the dialog.
+    /// Force-stop closing terminal `terminal_id`. A refusal naming who is
+    /// attached is returned for the dialog; any other failure goes on the
+    /// status line.
+    pub(crate) fn do_force_stop_terminal(
+        &mut self,
+        terminal_id: &str,
+    ) -> Option<dux_core::engine::Attached> {
+        let reaction = match self.row_force_stop_terminal(terminal_id)? {
+            Ok(r) => r,
+            Err(e) => {
+                match super::attachment_presence::attached_refusal(e) {
+                    Ok(refused) => return Some(refused),
+                    Err(e) => self.set_engine_error(&e),
+                }
+                return None;
+            }
+        };
+        self.apply_reaction(reaction);
+        None
+    }
+
+    /// Close every tab of terminal row `row_id`, force-stopping the ones already
+    /// closing, as its dialog says; a refusal naming who is attached is
+    /// returned for the dialog.
     pub(crate) fn do_delete_terminal_row(
         &mut self,
-        row_id: &str,
+        row: &super::WholeTerminalRow,
     ) -> Option<dux_core::engine::Attached> {
-        let reaction = match self.row_close_terminal_row(row_id) {
+        let row_id = row.row_id.as_str();
+        let on_closing = if row.closing > 0 {
+            dux_core::engine::OnClosing::ForceStop
+        } else {
+            dux_core::engine::OnClosing::Leave
+        };
+        let reaction = match self.row_close_terminal_row(row_id, on_closing) {
             Ok(r) => r,
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
@@ -7402,6 +7457,7 @@ mod tests {
             pending_group_removals: Vec::new(),
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
+            pending_closes: Vec::new(),
             pending_tab_restarts: Vec::new(),
             project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
@@ -7932,6 +7988,7 @@ mod tests {
             pending_group_removals: Vec::new(),
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
+            pending_closes: Vec::new(),
             pending_tab_restarts: Vec::new(),
             project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
@@ -15822,7 +15879,14 @@ mod tests {
 
         app.status
             .set(now, None, crate::statusline::StatusTone::Info, "");
-        assert!(app.do_delete_terminal_row(&row_id).is_none());
+        assert!(
+            app.do_delete_terminal_row(&crate::app::WholeTerminalRow {
+                row_id: row_id.clone(),
+                open: 1,
+                closing: 0,
+            })
+            .is_none()
+        );
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
             !app.status.text().contains("op-cfg-term")
@@ -20348,7 +20412,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_selected_terminal_row_leaves_the_cursor_off_it() {
+    fn closing_the_selected_terminal_row_leaves_the_cursor_off_it_once_its_shell_exits() {
         let mut app = test_app(default_bindings());
         add_terminal(
             &mut app,
@@ -20364,6 +20428,17 @@ mod tests {
             !app.engine.companion_terminals.contains_key("term-1"),
             "the terminal is closed"
         );
+        assert_eq!(
+            app.selected_terminal_row().as_deref(),
+            Some("term-1"),
+            "the row stays under the cursor while its shell exits"
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.engine.closing_state("term-1").is_some() {
+            assert!(Instant::now() < deadline, "term-1 was never reaped");
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(
             !app.left_rows
                 .contains(&LeftRow::Terminal("term-1".to_string()))

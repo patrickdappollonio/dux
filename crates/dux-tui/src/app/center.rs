@@ -127,7 +127,6 @@ impl App {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),
             Action::PrevTab => self.focus_tab_relative(FocusStep::Backward),
             Action::NewTab => self.open_new_tab_provider_prompt()?,
-            Action::CloseTab => self.close_focused_tab_prompt(),
             Action::StopTab => self.stop_focused_tab_prompt(),
             Action::StartNewConversation => self.start_new_conversation_in_focused_tab(),
             Action::MakeTabFirst => self.make_focused_tab_first(),
@@ -402,6 +401,10 @@ impl App {
         self.engine.spawn_foreground_pr_check(&session_id);
         // Resolve the focused tab so activation acts on the visible tab.
         let tab_id = self.focused_tab_id(&session_id);
+        // A closing tab is never started again: its card is all it shows.
+        if self.is_closing(&tab_id) {
+            return Ok(());
+        }
         if self.engine.providers.contains_key(TabIdRef::new(&tab_id)) {
             self.reset_pty_scrollback();
             self.input_target = InputTarget::Agent;
@@ -2114,6 +2117,7 @@ mod tests {
         app.center_mode = CenterMode::Agent;
 
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: "tab-1".to_string(),

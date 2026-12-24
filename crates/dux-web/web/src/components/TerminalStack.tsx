@@ -44,6 +44,7 @@ import {
   usePaneCoverOwned,
   useRowWatch,
 } from "@/lib/paneCover"
+import { PaneOverlayLayer, type PartBounds } from "@/components/PaneOverlayLayer"
 import { registerPaneMacroTarget } from "@/lib/paneMacroTarget"
 import { registerPaneInputGroup } from "@/lib/paneInputGroup"
 import {
@@ -216,21 +217,8 @@ export function TerminalStack({
               style={cardTopPx > 0 ? { top: cardTopPx } : undefined}
             />
           ) : null}
-          {/* Clip-path admits 1px above the stack for the band hairline at the
-            * pill handoff while clipping shadows along the other three edges. */}
           {layerWithheld || overlay == null ? null : (
-            <div
-              data-testid="pane-overlay-layer"
-              className="pointer-events-none absolute inset-0 z-30 [clip-path:polygon(0_-1px,100%_-1px,100%_100%,0_100%)] *:pointer-events-auto"
-              data-bounds={bounds ? "part" : "stack"}
-              style={
-                bounds
-                  ? { ...bounds, right: "auto", bottom: "auto" }
-                  : undefined
-              }
-            >
-              {overlay}
-            </div>
+            <PaneOverlayLayer bounds={bounds}>{overlay}</PaneOverlayLayer>
           )}
         </div>
         <div ref={setInputArea} data-testid="stack-input-area" className="contents" />
@@ -238,8 +226,6 @@ export function TerminalStack({
     </StackContext.Provider>
   )
 }
-
-type PartBounds = { top: number; left: number; width: number; height: number }
 
 function usePartBounds(
   boxRef: RefObject<HTMLDivElement | null>,

@@ -281,6 +281,7 @@ describe("the docked action flap", () => {
     // The stack paints the overlay layer and the part paints its covers.
     const pane = [
       "src/components/TerminalStack.tsx",
+      "src/components/PaneOverlayLayer.tsx",
       "src/components/terminal/partPieces.tsx",
     ]
       .map((path) => readFileSync(path, "utf8"))

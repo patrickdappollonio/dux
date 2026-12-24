@@ -296,10 +296,11 @@ async fn replay_created_session(
             created
         }
     };
-    let (session, terminals) = match state.engine.session(made).await {
+    let read = match state.engine.session(made).await {
         Ok(found) => found?,
         Err(unanswered) => return Some(unanswered.into_response()),
     };
+    let (session, terminals) = (read.session, read.terminals);
     Some(
         (
             StatusCode::OK,
@@ -585,8 +586,9 @@ async fn created_response(
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {
-        Ok(Some((session, terminals))) => Json(crate::workspace_routes::SessionWithTerminals::new(
-            session, terminals,
+        Ok(Some(read)) => Json(crate::workspace_routes::SessionWithTerminals::new(
+            read.session,
+            read.terminals,
         ))
         .into_response(),
         _ => Json(CreatedRef { id }).into_response(),

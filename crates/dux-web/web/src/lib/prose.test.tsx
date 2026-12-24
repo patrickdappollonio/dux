@@ -75,6 +75,13 @@ import {
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
+  alreadyClosingProse,
+  closingCardProse,
+  forceStopTabProse,
+  forceStopTabWarningProse,
+  forceStopTerminalProse,
+  forceStopTerminalWarningProse,
+  rowClosingTabsProse,
   heldBackFromTabProse,
   heldBackNothingRunningProse,
   heldBackPassOneOnProse,
@@ -365,6 +372,20 @@ describe("the sentences both surfaces print", () => {
         return closeTerminalProse(args.label as string, args.tabs as number)
       case "terminal_running_confirm":
         return terminalRunningProse(args.command as string, args.tab as string | null)
+      case "closing_card":
+        return closingCardProse({ kind: args.kind as "terminal" | "tab", label: args.label as string })
+      case "already_closing":
+        return alreadyClosingProse({ kind: args.kind as "terminal" | "tab", label: args.label as string })
+      case "force_stop_terminal_confirm":
+        return forceStopTerminalProse(args.label as string, args.tabs as number)
+      case "force_stop_terminal_note":
+        return forceStopTerminalWarningProse()
+      case "row_closing_tabs_note":
+        return rowClosingTabsProse(args.closing as number)
+      case "force_stop_tab_confirm":
+        return forceStopTabProse(args.tab as string, args.agent as string)
+      case "force_stop_tab_note":
+        return forceStopTabWarningProse()
       case "attached_lead":
         return attachedLeadProse()
       case "attached_entry":

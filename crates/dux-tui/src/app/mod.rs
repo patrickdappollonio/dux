@@ -250,6 +250,8 @@ struct TerminalSidebarRow {
     display_title: Option<String>,
     owner_name: String,
     standalone: bool,
+    /// Every tab of it is closing.
+    closing: bool,
 }
 
 struct SidebarListGeometry {
@@ -3583,6 +3585,9 @@ pub(crate) enum PromptState {
         /// Set when confirming closes every tab of a terminal row, not only
         /// `terminal_id`, which is then the row's first tab.
         whole_row: Option<WholeTerminalRow>,
+        /// `ForceStop` when `terminal_id` is already closing and confirming
+        /// force-stops it.
+        on_closing: dux_core::engine::OnClosing,
     },
     /// Close one agent tab, ending its session for good, so it defaults to Cancel;
     /// closing the slot tab hands the slot to the next tab in strip order.
@@ -3599,6 +3604,9 @@ pub(crate) enum PromptState {
         focus: ConfirmFocus, // Cancel (default) or Close
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
+        /// `ForceStop` when the tab is already closing and confirming
+        /// force-stops its program.
+        on_closing: dux_core::engine::OnClosing,
     },
     /// Stop one running agent tab, leaving it dormant in the strip. Whether it is
     /// the last running tab is captured on open, because the dialog promises it.
@@ -5024,11 +5032,14 @@ pub(crate) struct DrawnTabStrip {
     pub(crate) focused: String,
 }
 
-/// Closing a whole terminal row: its id in the engine. The dialog reads the row's
-/// tabs as they are each time it is drawn.
+/// Closing a whole terminal row: its id in the engine, and how many of its tabs
+/// were open and closing when the dialog opened, which is what the dialog says
+/// it closes and force-stops; it closes itself once either count changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WholeTerminalRow {
     pub(crate) row_id: String,
+    pub(crate) open: usize,
+    pub(crate) closing: usize,
 }
 
 /// Which of an agent's strips: its provider tabs or its terminal dock. A terminal
@@ -5267,6 +5278,7 @@ mod center;
 // `pub(crate)` for its width helpers alone: the diff wrapper must measure a CJK
 // glyph exactly as the pane's own wrapper does.
 mod changes_tree;
+mod closing;
 pub(crate) mod components;
 mod confirm_dialog;
 mod debug_input;
@@ -5507,6 +5519,7 @@ impl App {
             pending_group_removals: Vec::new(),
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
+            pending_closes: Vec::new(),
             pending_tab_restarts: Vec::new(),
             project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
@@ -8120,11 +8133,11 @@ impl App {
             .iter()
             .map(|id| {
                 query.as_deref().is_none_or(|query| {
-                    self.terminal_row_tabs(id).iter().any(|tab| {
-                        self.engine
-                            .companion_terminals
-                            .get(tab)
-                            .is_some_and(|terminal| self.terminal_matches_filter(terminal, query))
+                    self.terminal_row_strip_tabs(id).iter().any(|tab| {
+                        match self.engine.companion_terminals.get(tab) {
+                            Some(terminal) => self.terminal_matches_filter(terminal, query),
+                            None => self.closing_terminal_matches_filter(tab, query),
+                        }
                     })
                 })
             })
@@ -8183,12 +8196,14 @@ impl App {
     /// when its oldest tab opened, its latest output, and whether any of its tabs is busy.
     pub(crate) fn list_terminal_facts<'a>(
         &'a self,
-        terminal_ids: &[String],
+        terminal_ids: &'a [String],
     ) -> Vec<dux_core::flat_list::TerminalRowFacts<'a>> {
         terminal_ids
             .iter()
-            .filter_map(|id| {
-                let (id, first) = self.engine.companion_terminals.get_key_value(id)?;
+            .map(|id| {
+                let Some((id, first)) = self.engine.companion_terminals.get_key_value(id) else {
+                    return self.closing_terminal_row_facts(id);
+                };
                 let tabs: Vec<(&String, &CompanionTerminal)> = self
                     .terminal_row_tabs(id)
                     .iter()
@@ -8206,7 +8221,7 @@ impl App {
                             chrono::Utc::now() - ago
                         })
                 };
-                Some(dux_core::flat_list::TerminalRowFacts {
+                dux_core::flat_list::TerminalRowFacts {
                     name: &first.label,
                     created_at: tabs
                         .iter()
@@ -8218,9 +8233,40 @@ impl App {
                         self.engine.terminal_is_working(tab) || self.engine.is_typing(tab)
                     }),
                     after_agent: self.engine.terminal_list_after(id),
-                })
+                }
             })
             .collect()
+    }
+
+    /// [`Self::list_terminal_facts`] for a row none of whose tabs runs, led by
+    /// closing terminal `id`: what the row sorted by just before its last open
+    /// tabs closed, else what `id` itself was.
+    fn closing_terminal_row_facts<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dux_core::flat_list::TerminalRowFacts<'a> {
+        let row_keys = self
+            .engine
+            .terminal_row_id(id)
+            .and_then(|row| self.engine.closing_row_keys(row));
+        let (name, created_at, updated_at) = match (row_keys, self.engine.closing_state(id)) {
+            (Some(keys), _) => (keys.name, keys.created_at, keys.updated_at),
+            (None, Some(dux_core::engine::ClosingShell::Terminal(terminal))) => (
+                terminal.label.as_str(),
+                terminal.created_at,
+                terminal.updated_at,
+            ),
+            (None, Some(dux_core::engine::ClosingShell::Tab(_)) | None) => {
+                (id, chrono::DateTime::default(), chrono::DateTime::default())
+            }
+        };
+        dux_core::flat_list::TerminalRowFacts {
+            name,
+            created_at,
+            updated_at,
+            busy: false,
+            after_agent: self.engine.terminal_list_after(id),
+        }
     }
 
     /// How each session, by index, matches the live agent-list filter through the shared core rule;
@@ -8352,7 +8398,10 @@ impl App {
             return Some(row);
         }
         (self.focus == FocusPane::Center && self.focused_surface() == SessionSurface::Terminal)
-            .then(|| self.selected_terminal_surface_id())
+            .then(|| {
+                self.selected_terminal_surface_id()
+                    .or_else(|| self.part_closing_id(CenterPart::Dock))
+            })
             .flatten()
     }
 
@@ -8461,7 +8510,7 @@ impl App {
     }
 
     /// `row` as the list names it now. A terminal row is named by its first
-    /// tab, so when that tab closed or moved the row goes by its new first tab.
+    /// open tab, so when that tab closed or moved the row goes by its new first open tab.
     fn terminal_row_moved_to(&self, row: LeftRow) -> LeftRow {
         let LeftRow::Terminal(first) = &row else {
             return row;
@@ -8472,7 +8521,13 @@ impl App {
         self.left_terminal_rows
             .get(first)
             .and_then(|row_id| self.engine.terminal_rows.get(row_id))
-            .and_then(|moved| moved.tabs.first())
+            .and_then(|moved| {
+                moved
+                    .tabs
+                    .iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| moved.tabs.iter().find(|tab| self.is_closing(tab)))
+            })
             .map_or(row, |first| LeftRow::Terminal(first.clone()))
     }
 
@@ -9259,15 +9314,22 @@ impl App {
         self.engine.companion_terminals.len()
     }
 
-    /// The project and standalone terminal rows of the agents list, each by its first tab, in the
-    /// rows' own order; the list orders them with the agents.
+    /// The project and standalone terminal rows of the agents list, each by its first open tab,
+    /// in the rows' own order; the list orders them with the agents.
     pub(crate) fn list_terminal_ids(&self) -> Vec<String> {
         let mut rows: Vec<(u64, String)> = self
             .engine
             .terminal_rows
             .iter()
-            .filter_map(|(_, row)| Some((row.sort_order, row.tabs.first()?.clone())))
-            .filter(|(_, first)| self.engine.companion_terminals.contains_key(first))
+            .filter_map(|(_, row)| {
+                // A row whose every tab is closing is named by its first closing tab.
+                let first = row
+                    .tabs
+                    .iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| row.tabs.iter().find(|tab| self.is_closing(tab)))?;
+                Some((row.sort_order, first.clone()))
+            })
             .collect();
         // A list terminal the engine put in no row stands as a row of its own.
         rows.extend(
@@ -9284,15 +9346,20 @@ impl App {
     }
 
     /// The tab shown for the terminal row the cursor is on, when it is on one:
-    /// the tab it showed last, or its first.
+    /// the tab it showed last, else its first that runs, else its first.
     pub(crate) fn selected_terminal_row(&self) -> Option<String> {
         let first = self.selected_row_first_tab()?;
-        let tabs = self.terminal_row_tabs(&first);
+        let tabs = self.terminal_row_strip_tabs(&first);
         self.terminal_row_shown
             .get(&self.terminal_row_key(&first))
             .filter(|shown| tabs.contains(shown))
             .cloned()
-            .or_else(|| tabs.first().cloned())
+            .or_else(|| {
+                tabs.iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .or_else(|| tabs.first())
+                    .cloned()
+            })
     }
 
     /// The first tab of the terminal row the cursor is on, the id its row of
@@ -9302,7 +9369,7 @@ impl App {
             Some(LeftItem::Terminal(index)) => self
                 .left_terminals
                 .get(*index)
-                .filter(|id| self.engine.companion_terminals.contains_key(id.as_str()))
+                .filter(|id| self.is_drawn_terminal(id))
                 .cloned(),
             _ => None,
         }
@@ -9353,7 +9420,7 @@ impl App {
         let Some(session) = self.selected_session() else {
             return DockLayout::Agent;
         };
-        if self.dock_terminal_ids(&session.id).is_empty() {
+        if self.dock_strip_ids(&session.id).is_empty() {
             return DockLayout::Agent;
         }
         if let Some((id, layout)) = &self.stopped_layout
@@ -9401,6 +9468,11 @@ impl App {
                 .filter(|id| self.terminal_row_tabs(&first).contains(id))
             {
                 self.remember_shown_row_tab(&id);
+            } else {
+                // The closed tab stays in the strip while it closes; the row
+                // does not go back to showing it.
+                let key = self.terminal_row_key(&first);
+                self.terminal_row_shown.remove(&key);
             }
         } else if let Some(session_id) = self.selected_session().map(|s| s.id.clone()) {
             if let Some(id) = self.active_terminal_id.clone() {
@@ -9470,7 +9542,7 @@ impl App {
         {
             self.stopped_layout = Some((session_id.clone(), DockLayout::Term));
         }
-        let dock = self.dock_terminal_ids(&session_id);
+        let dock = self.dock_strip_ids(&session_id);
         let current_is_ours = self
             .active_terminal_id
             .as_ref()
@@ -9481,7 +9553,13 @@ impl App {
                 .get(&session_id)
                 .filter(|id| dock.contains(id))
                 .cloned();
-            self.active_terminal_id = remembered.or_else(|| dock.first().cloned());
+            // With nothing remembered, a terminal that runs before one that is closing.
+            self.active_terminal_id = remembered.or_else(|| {
+                dock.iter()
+                    .find(|id| self.engine.companion_terminals.contains_key(id.as_str()))
+                    .or_else(|| dock.first())
+                    .cloned()
+            });
             // Another agent's terminal was on screen, so focus starts on this
             // agent, unless its agent part is not drawn at all.
             self.session_surface = SessionSurface::Agent;
@@ -9527,7 +9605,13 @@ impl App {
     /// The owner element on a terminal row's second line, resolved once so the renderer and the
     /// sidebar filter can never disagree about what a row says; exhaustive over the owner kinds.
     pub(crate) fn terminal_owner_label(&self, terminal: &CompanionTerminal) -> String {
-        match &terminal.owner {
+        self.owner_label(&terminal.owner, terminal.client.spawn_dir())
+    }
+
+    /// [`Self::terminal_owner_label`] for a terminal of `owner` started in
+    /// `spawn_dir`, live or closing.
+    pub(crate) fn owner_label(&self, owner: &TerminalOwner, spawn_dir: &std::path::Path) -> String {
+        match owner {
             // A companion terminal shows `agent@project`; a project terminal
             // shows just the project name (it has no agent).
             TerminalOwner::Session(sid) => self.engine.session_by_id(sid).map_or_else(
@@ -9552,16 +9636,19 @@ impl App {
                 .map_or_else(|| pid.clone(), |p| p.name.clone()),
             // No owner to name, so the row names the directory, home collapsed to `~`: truthful,
             // ellipsizes cleanly as the left element must, and gives the sidebar search something to match.
-            TerminalOwner::Standalone => {
-                dux_core::home_path::shorten_home(terminal.client.spawn_dir())
-            }
+            TerminalOwner::Standalone => dux_core::home_path::shorten_home(spawn_dir),
         }
     }
 
     /// The project a terminal belongs to, named, or an empty string when it belongs to none; a
     /// separate search field from the owner label, keeping the TUI's fields identical to the web's.
     fn terminal_owner_project_name(&self, terminal: &CompanionTerminal) -> String {
-        let project_id = match &terminal.owner {
+        self.owner_project_name(&terminal.owner)
+    }
+
+    /// [`Self::terminal_owner_project_name`] for a terminal of `owner`.
+    pub(crate) fn owner_project_name(&self, owner: &TerminalOwner) -> String {
+        let project_id = match owner {
             TerminalOwner::Session(sid) => match self
                 .engine
                 .session_by_id(sid)
@@ -9731,6 +9818,14 @@ impl App {
             {
                 id.clone()
             }
+            Some(id)
+                if matches!(
+                    self.engine.closing_state(id),
+                    Some(dux_core::engine::ClosingShell::Tab(tab)) if tab.session_id == session_id
+                ) =>
+            {
+                id.clone()
+            }
             Some(_) => self.engine.slot_tab_id_of(session_ref).to_string(),
             None => match self.engine.session_by_id(session_id) {
                 Some(session) => {
@@ -9786,9 +9881,12 @@ impl App {
             self.focused_tabs
                 .insert(session_id.to_string(), tab_id.to_string());
         }
-        let _ = self
-            .engine
-            .set_last_focused_tab(session_id, (!is_slot).then_some(tab_id));
+        // A closing tab has no stored row to come back to after a restart.
+        if !self.is_closing(tab_id) {
+            let _ = self
+                .engine
+                .set_last_focused_tab(session_id, (!is_slot).then_some(tab_id));
+        }
         self.part_snapshots.main.last_id = None;
         self.forget_sent_pty_sizes();
         self.terminal_selection = None;
@@ -9808,7 +9906,7 @@ impl App {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
         };
-        let ids = self.session_tab_ids(&session_id);
+        let ids = self.strip_tab_ids(&session_id);
         if ids.len() < 2 {
             return;
         }
@@ -9828,7 +9926,7 @@ impl App {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
         };
-        let ids = self.session_tab_ids(&session_id);
+        let ids = self.strip_tab_ids(&session_id);
         if let Some(target) = ids.get(n).cloned() {
             self.set_focused_tab(&session_id, &target);
         }
@@ -10242,7 +10340,15 @@ fn wind_down_for_quit(
         let report = engine.shutdown_children_waiting(grace, Some(abort), || {});
         say(&dux_core::engine::format_shutdown_result(&report));
     } else {
-        engine.stop_clones();
+        let closing = engine.closing_programs_left();
+        if closing.is_empty() {
+            engine.stop_clones();
+        } else {
+            // Programs a person closed share the quit's wait, said so it is
+            // never silent.
+            say(&dux_core::engine::format_closing_wait_start(closing, grace));
+            engine.shutdown_children_waiting(grace, Some(abort), || {});
+        }
     }
     // The removals of deleted agents are finished with or without children to
     // stop; the wait says so, so a quit that lingers is never silent.
@@ -13474,6 +13580,64 @@ leading_branch = "main"
                 .all(std::thread::JoinHandle::is_finished),
             "a removal was still running after the quit"
         );
+    }
+
+    /// A quit with nothing open but a terminal a person closed waits for it
+    /// inside the quit's wait, says so, and force-stops it at the end.
+    #[test]
+    fn a_quit_with_only_a_closing_terminal_waits_for_it_and_says_so() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.engine.config.terminal.command = "sh".to_string();
+        app.engine.config.terminal.args = vec![
+            "-c".to_string(),
+            "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done".to_string(),
+        ];
+        let (id, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal to close");
+        let ready_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.engine.companion_terminals[&id].client.has_output() {
+            assert!(
+                std::time::Instant::now() < ready_by,
+                "the shell never printed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: id,
+                force: false,
+            })
+            .expect("closed");
+        let grace = std::time::Duration::from_millis(400);
+
+        let mut lines = Vec::new();
+        let started = std::time::Instant::now();
+        wind_down_for_quit(&mut app.engine, grace, &app.shutdown_flag, |line| {
+            lines.push(line.to_string());
+        });
+
+        assert!(started.elapsed() >= grace, "the quit did not wait");
+        assert_eq!(
+            lines,
+            vec![dux_core::engine::format_closing_wait_start(
+                dux_core::engine::ClosingLeft {
+                    terminals: 1,
+                    tabs: 0
+                },
+                grace
+            )],
+            "the wait is said, and nothing counts the closing terminal"
+        );
+        let killed_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.engine.closing_programs_left().is_empty() {
+            assert!(
+                std::time::Instant::now() < killed_by,
+                "the quit did not force-stop it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// With a terminal running the wait for the removals comes after the result

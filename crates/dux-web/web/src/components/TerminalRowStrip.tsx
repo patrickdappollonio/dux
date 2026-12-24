@@ -21,6 +21,7 @@ import { rowKeyOfTerminalRow, useRowWatch } from "@/lib/paneCover"
 import {
   addTerminalRowTab,
   openDeleteTerminal,
+  openForceStopClosing,
   reorderTerminalRow,
   selectTerminal,
   terminalActiveElsewhere,
@@ -28,13 +29,16 @@ import {
 } from "@/lib/store"
 import type { TerminalOwnerRef } from "@/lib/terminalOwner"
 import { terminalTitle } from "@/lib/terminals"
-import type { TerminalView } from "@/lib/types"
+import { ClosingTabPill } from "@/components/ClosingTabPill"
+import { drawnRowTabs } from "@/lib/closing"
+import type { ClosingTerminalView, TerminalView } from "@/lib/types"
 
 // Tab strip for a terminal row; while this device does not drive it, only picking a tab stays enabled.
 export function TerminalRowStrip({
   rowId,
   owner,
   tabs,
+  closing = [],
   activeTerminal,
   maxTabs,
   unlisted = null,
@@ -42,6 +46,9 @@ export function TerminalRowStrip({
   rowId: string
   owner: TerminalOwnerRef
   tabs: TerminalView[]
+  /** The row's tabs a person closed whose shell has not exited yet, drawn in
+   * the places they were closed from. */
+  closing?: readonly ClosingTerminalView[]
   activeTerminal: string
   maxTabs?: number
   /** A tab just added that the workspace does not list yet, last in `tabs`. */
@@ -49,22 +56,27 @@ export function TerminalRowStrip({
 }) {
   const state = useDux()
   const ids = tabs.map((t) => t.id)
-  const attachStrip = useKeepCueClocks(ids.join("\n"))
+  const drawn = drawnRowTabs(tabs, closing)
+  const attachStrip = useKeepCueClocks(drawn.map((d) => d.item.id).join("\n"))
   const rowAnswer = useRowWatch(rowKeyOfTerminalRow(rowId)).block
   const block = agentChangeBlock(rowAnswer, () => terminalActiveElsewhere(state, activeTerminal))
   const device = useRowDriverLabel({ terminalId: activeTerminal })
   const cap = maxTabs ?? DEFAULT_AGENT_TABS_MAX
   const atCap = tabs.length >= cap
   const adding = state.addRowTabInFlight.includes(rowId)
-  const hint =
-    block !== null
+  // dux refuses a tab in a row whose every tab is closing.
+  const rowClosing = tabs.length === 0 && closing.length > 0
+  const hint = rowClosing
+    ? "This terminal is closing, so no tab can be added to it"
+    : block !== null
       ? addToTerminalRowBlockHint(block, device)
       : atCap
         ? tabLimitHint(cap)
         : adding
           ? ADDING_TAB_HINT
           : "New terminal tab"
-  const disabled = block !== null || atCap || adding
+  const disabled = rowClosing || block !== null || atCap || adding
+  const changeReason = block === null ? null : changeBlockReason(block, "terminal", device)
   return (
     <TabStrip
       label="Terminals"
@@ -96,19 +108,32 @@ export function TerminalRowStrip({
         onReorder={(next) => reorderTerminalRow(rowId, next)}
         disabled={block !== null}
       >
-        {tabs.map((terminal) => (
-          <TerminalTabPill
-            key={terminal.id}
-            terminal={terminal}
-            label={terminalTitle(terminal, tabs)}
-            active={terminal.id === activeTerminal}
-            onSelect={() => selectTerminal(terminal.id, owner)}
-            onClose={() => openDeleteTerminal(terminal.id)}
-            changeReason={block === null ? null : changeBlockReason(block, "terminal", device)}
-            withMenu={terminal.id !== unlisted}
-            closeOnMiddleClick
-          />
-        ))}
+        {drawn.map(({ kind, item }) =>
+          kind === "closing" ? (
+            <ClosingTabPill
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, owner)}
+              menuLabel="Terminal actions"
+              changeReason={changeReason}
+              onForceStop={() => openForceStopClosing({ kind: "terminal", terminalId: item.id })}
+            />
+          ) : (
+            <TerminalTabPill
+              key={item.id}
+              terminal={item}
+              label={terminalTitle(item, tabs)}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, owner)}
+              onClose={() => openDeleteTerminal(item.id)}
+              changeReason={changeReason}
+              withMenu={item.id !== unlisted}
+              closeOnMiddleClick
+            />
+          ),
+        )}
       </SortableStrip>
     </TabStrip>
   )

@@ -325,6 +325,125 @@ describe("TerminalArea not-found route", () => {
   })
 })
 
+describe("TerminalArea on a terminal or tab that is closing", () => {
+  it("shows a row's closing tab on screen as its card in the row's pane, with the row's strip and no pane", () => {
+    mockState = makeState({
+      spine: {
+        ...dormantSpine()!,
+        terminals: [],
+        closing_terminals: [
+          {
+            id: "t9",
+            owner: { kind: "standalone", cwd_label: "~" },
+            label: "Terminal 4",
+            sort_order: 0,
+            created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
+            row: { id: "trow-1", open_tabs_before: 0 },
+          },
+        ],
+      } as DuxState["spine"],
+      selectedTarget: { kind: "terminal", terminalId: "t9", owner: { kind: "standalone" } },
+      addRowTabInFlight: [],
+    } as Partial<DuxState>)
+    render(<TerminalArea />)
+    expect(screen.queryByText("Terminal not found")).toBeNull()
+    expect(
+      screen.getAllByText((_, el) =>
+        el?.textContent === "Terminal 4 is closing: dux is waiting for its shell to exit.",
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Back to agents" })).toBeNull()
+    expect(screen.getByTestId("terminal-row-strip")).toBeTruthy()
+    expect(screen.queryByTestId("terminal-pane-stub")).toBeNull()
+  })
+
+  it("floats the theater pill over a row's closing tab's card, so theater can be left", () => {
+    mockState = makeState({
+      spine: {
+        ...dormantSpine()!,
+        terminals: [],
+        closing_terminals: [
+          {
+            id: "t9",
+            owner: { kind: "standalone", cwd_label: "~" },
+            label: "Terminal 4",
+            sort_order: 0,
+            created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
+            row: { id: "trow-1", open_tabs_before: 0 },
+          },
+        ],
+      } as DuxState["spine"],
+      selectedTarget: { kind: "terminal", terminalId: "t9", owner: { kind: "standalone" } },
+      addRowTabInFlight: [],
+      theater: true,
+    } as Partial<DuxState>)
+    render(<TerminalArea />)
+    const pill = screen.getByTestId("theater-pill")
+    expect(pill.contains(screen.getByLabelText("Leave theater mode"))).toBe(true)
+    expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
+    // The pill's layer clips its shadow to the pane as it does over a terminal.
+    expect(pill.closest("[data-testid='pane-overlay-layer']")?.className).toContain("[clip-path:polygon(")
+  })
+
+  it("shows an agent's closing dock terminal on screen as its card in the dock's part, the agent's screen beside it", () => {
+    mockState = makeState({
+      spine: {
+        ...dormantSpine()!,
+        terminals: [],
+        closing_terminals: [
+          {
+            id: "d1",
+            owner: { kind: "session", session_id: "s1" },
+            label: "Terminal 2",
+            sort_order: 0,
+            created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
+          },
+        ],
+      } as DuxState["spine"],
+      selectedTarget: { kind: "terminal", terminalId: "d1", owner: { kind: "session", sessionId: "s1" } },
+      selectedSessionId: "s1",
+      stackLayouts: { s1: "split" },
+    } as Partial<DuxState>)
+    render(<TerminalArea />)
+    expect(screen.queryByText("Terminal not found")).toBeNull()
+    expect(document.querySelector('[data-pty="s1"]')).not.toBeNull()
+    expect(document.querySelector('[data-pty="d1"]')).toBeNull()
+    expect(
+      screen.getAllByText((_, el) =>
+        el?.textContent === "Terminal 2 is closing: dux is waiting for its shell to exit.",
+      ).length,
+    ).toBeGreaterThan(0)
+    const pill = within(screen.getByTestId("dock-strip")).getByRole("tab", { name: /Terminal 2/ })
+    expect(pill.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("shows a closing tab left on screen as its card and mounts no part for it", () => {
+    const spine = dormantSpine()!
+    spine.sessions[0].closing_tabs = [
+      { id: "c3", provider: "codex", label: "codex 2", created_at_ms: 0, open_tabs_before: 2 },
+    ]
+    mockState = makeState({
+      spine,
+      selectedTarget: { kind: "agent", sessionId: "s1", tabId: "c3" },
+      selectedSessionId: "s1",
+    })
+    render(<TerminalArea />)
+    expect(
+      screen.getAllByText((_, el) =>
+        el?.textContent === "The Codex 2 tab is closing: dux is waiting for its program to exit.",
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(document.querySelector('[data-pty="c3"]')).toBeNull()
+  })
+})
+
 describe("TerminalArea terminal not-found route", () => {
   it("says the agent's terminal is gone and opens a new one for that agent", () => {
     mockState = makeState({

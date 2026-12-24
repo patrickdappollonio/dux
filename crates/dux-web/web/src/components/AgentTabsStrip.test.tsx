@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW, REVEALED_ON_ANY_FOCUS } from "@/lib/hoverReveal"
@@ -20,6 +20,8 @@ const openStopTabMock = vi.fn()
 const makeTabFirstMock = vi.fn()
 const clickTabMock = vi.fn()
 const reorderTabsMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
+const selectTabMock = vi.fn()
 // The real strip, with its props captured. A drag runs under jsdom, but every
 // rect is empty, so where it would drop cannot be computed (the pure part is in
 // SortableStrip.test.tsx); the tests hand the strip the drop it would produce.
@@ -49,11 +51,14 @@ vi.mock("@/lib/store", async (importOriginal) => {
     makeTabFirst: (...args: unknown[]) => makeTabFirstMock(...args),
     clickTab: (...args: unknown[]) => clickTabMock(...args),
     reorderTabs: (...args: unknown[]) => reorderTabsMock(...args),
+    openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
+    selectTab: (...args: unknown[]) => selectTabMock(...args),
   }
 })
 
 installBootStubs()
 const { AgentTabsStrip } = await import("./AgentTabsStrip")
+const { TAB_LABEL_CASES, tabLabelSession } = await import("@/test/closingTabNames")
 const { DockStrip } = await import("./DockStrip")
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
 
@@ -86,6 +91,8 @@ beforeEach(() => {
   makeTabFirstMock.mockClear()
   clickTabMock.mockClear()
   reorderTabsMock.mockClear()
+  openForceStopClosingMock.mockClear()
+  selectTabMock.mockClear()
   mockState = {
     bootstrap: { available_providers: ["claude", "codex", "opencode"] },
     spine: {
@@ -959,4 +966,129 @@ describe("AgentTabsStrip provider marks", () => {
     expect(tabs[1].querySelector('[data-provider-mark="robot"]')).toBeTruthy()
     expect(tabs[1].querySelector('[data-provider-mark="codex"]')).toBeNull()
   })
+})
+
+// A Tab press, as the browser takes it: unless a handler takes the key, focus
+// moves to the next element in document order that Tab stops at. jsdom moves no
+// focus on a key, so this does what the browser would.
+function pressTab(): void {
+  const from = document.activeElement ?? document.body
+  if (!fireEvent.keyDown(from, { key: "Tab" })) return
+  const stops = [
+    ...document.querySelectorAll<HTMLElement>(
+      "a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]",
+    ),
+  ].filter((el) => el.tabIndex >= 0 && el.closest("[inert]") === null)
+  const next = stops.find(
+    (el) => from === document.body || (from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+  )
+  next?.focus()
+}
+
+describe("AgentTabsStrip with a tab closing", () => {
+  // `s1` and `c3` are open; `b2`, made between them, was closed from between them.
+  function withClosing(): SessionView {
+    const agent = session()
+    agent.tabs = [
+      { ...agent.tabs[0], provider: "codex", created_at_ms: 1 },
+      { ...agent.tabs[1], id: "c3", created_at_ms: 3 },
+    ]
+    agent.closing_tabs = [
+      { id: "b2", provider: "codex", label: "codex 2", created_at_ms: 2, open_tabs_before: 1 },
+    ]
+    return agent
+  }
+  const pillTexts = () => screen.getAllByRole("tab").map((tab) => tab.textContent)
+
+  it("draws it in its place, reading Closing, and no open tab takes its name", () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    expect(pillTexts()).toEqual(["codex", "◌codex 2Closing", "codex 3"])
+    const word = within(screen.getAllByRole("tab")[1]).getByText("Closing")
+    expect(word.className).toContain("text-dux-detached")
+  })
+
+  it("keeps the state word out of the label's cut, so a long label never hides it", () => {
+    const agent = withClosing()
+    agent.closing_tabs = [{ ...agent.closing_tabs![0], label: "codex 2 with a very long name indeed" }]
+    render(<AgentTabsStrip session={agent} activeTabId="s1" maxTabs={20} />)
+    const word = within(screen.getAllByRole("tab")[1]).getByText("Closing")
+    expect(word.closest(".truncate")).toBeNull()
+  })
+
+  it("does not drag it; picking it shows its card, as a tab that is the one on screen", () => {
+    const view = render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    expect(sortableProps?.ids).toEqual(["s1", "c3"])
+    const pill = screen.getAllByRole("tab")[1]
+    expect(pill.getAttribute("aria-selected")).toBe("false")
+    fireEvent.click(pill)
+    fireEvent.keyDown(pill, { key: "Enter" })
+    expect(selectTabMock.mock.calls).toEqual([
+      ["s1", "b2", { persist: false }],
+      ["s1", "b2", { persist: false }],
+    ])
+    expect(clickTabMock).not.toHaveBeenCalled()
+    view.rerender(<AgentTabsStrip session={withClosing()} activeTabId="b2" maxTabs={20} />)
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("reaches Force stop… by keyboard: Tab into the strip, ArrowRight to the pill, Tab to its ⋯, ArrowDown, Enter", async () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    const pills = screen.getAllByRole("tab")
+    pressTab()
+    expect(document.activeElement).toBe(pills[0])
+    fireEvent.keyDown(pills[0], { key: "ArrowRight" })
+    expect(document.activeElement).toBe(pills[1])
+    pressTab()
+    expect(document.activeElement).toBe(within(pills[1]).getByLabelText("Tab actions"))
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" })
+    const item = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Force stop…" })
+    await waitFor(() => expect(document.activeElement).toBe(item))
+    fireEvent.keyDown(item, { key: "Enter" })
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "tab", sessionId: "s1", tabId: "b2" })
+  })
+
+  it("offers Force stop… alone in its menu, and a middle click asks the same", async () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Force stop…"])
+    fireEvent.click(menu.getByText("Force stop…"))
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "tab", sessionId: "s1", tabId: "b2" })
+    openForceStopClosingMock.mockClear()
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openForceStopClosingMock).toHaveBeenCalledTimes(1)
+    expect(openCloseTabMock).not.toHaveBeenCalled()
+  })
+
+  it("disables Force stop… and says who drives while another device drives the row", async () => {
+    registerPaneCover("s1", "card", { row: agentRowKey("s1"), driver: "other" })
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getByText(/active on another device/i)).toBeTruthy()
+    const item = menu.getByText("Force stop…").closest("[role='menuitem']")
+    expect(item?.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(menu.getByText("Force stop…"))
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openForceStopClosingMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("AgentTabsStrip names over closing tabs", () => {
+  it.each(TAB_LABEL_CASES.map((c) => [c.what, c] as const))(
+    "names each pill as the server does where %s",
+    (_what, c) => {
+      render(<AgentTabsStrip session={tabLabelSession(c)} activeTabId="t0" maxTabs={20} />)
+      const names = screen
+        .getAllByRole("tab")
+        .map((tab) => tab.querySelector(".truncate")?.textContent)
+      expect(names).toEqual(c.labels)
+    },
+  )
 })

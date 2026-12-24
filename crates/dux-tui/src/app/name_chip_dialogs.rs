@@ -950,6 +950,7 @@ fn a_multi_word_name_is_never_split_across_rows() {
             continue;
         }
         app.prompt = PromptState::ConfirmDeleteTerminal {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             whole_row: None,
             terminal_id: "t1".to_string(),
@@ -968,6 +969,7 @@ fn the_delete_terminal_dialog_chips_the_terminal() {
     let buf = open(
         &mut app,
         PromptState::ConfirmDeleteTerminal {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             whole_row: None,
             terminal_id: "t1".to_string(),
@@ -979,12 +981,87 @@ fn the_delete_terminal_dialog_chips_the_terminal() {
     assert_chipped(&app, &buf, "term-dt");
 }
 
+/// Whether the confirm button the dialog published paints, focused, unlike
+/// the focused Cancel: the Danger kind.
+fn confirm_is_danger(app: &mut App, focus_confirm: impl FnOnce(&mut PromptState)) -> bool {
+    let buf = render(app);
+    let (cancel, confirm) = match app.overlay_layout.active {
+        OverlayMouseLayout::ConfirmDeleteTerminal {
+            cancel_button,
+            delete_button,
+        } => (cancel_button, delete_button),
+        OverlayMouseLayout::ConfirmCloseTab {
+            cancel_button,
+            confirm_button,
+        } => (cancel_button, confirm_button),
+        _ => panic!("the dialog must publish its buttons for the mouse"),
+    };
+    let focused_cancel = buf[(cancel.x, cancel.y)].style();
+    focus_confirm(&mut app.prompt);
+    let buf = render(app);
+    buf[(confirm.x, confirm.y)].style() != focused_cancel
+}
+
+/// The force-stop dialogs of a closing terminal, a row of closing terminals
+/// and a closing tab chip what they name, say what the force-stop does beyond
+/// the close, and confirm with the Danger kind.
+#[test]
+fn the_force_stop_dialogs_chip_their_names_and_confirm_as_danger() {
+    let mut app = test_app(default_bindings());
+    let terminal = PromptState::ConfirmDeleteTerminal {
+        on_closing: dux_core::engine::OnClosing::ForceStop,
+        attached: Vec::new(),
+        whole_row: None,
+        terminal_id: "t1".to_string(),
+        terminal_label: "term-fs".to_string(),
+        foreground_cmd: None,
+        focus: ConfirmFocus::Cancel,
+    };
+    let buf = open(&mut app, terminal);
+    assert_chipped(&app, &buf, "term-fs");
+    let text = dialog_text(&buf, "Force-Stop Terminal");
+    assert!(text.contains("Force-stop term-fs"), "{text}");
+    assert!(text.contains("It is already closing."), "{text}");
+    assert!(confirm_is_danger(&mut app, |prompt| {
+        if let PromptState::ConfirmDeleteTerminal { focus, .. } = prompt {
+            *focus = ConfirmFocus::Confirm;
+        }
+    }));
+
+    let session_id = app.engine.sessions[0].id.clone();
+    let agent = app.engine.sessions[0].display_label();
+    let tab = PromptState::ConfirmCloseTab {
+        on_closing: dux_core::engine::OnClosing::ForceStop,
+        attached: Vec::new(),
+        session_id,
+        tab_id: "no-such-tab".to_string(),
+        provider_label: "Prov-fs".to_string(),
+        promoted_label: None,
+        on_close: dux_core::conversation::ConversationOnClose::CliHistoryOnly,
+        focus: ConfirmFocus::Cancel,
+    };
+    let buf = open(&mut app, tab);
+    assert_chipped(&app, &buf, "Prov-fs");
+    let text = dialog_text(&buf, "Force-Stop Tab");
+    assert!(
+        text.contains(&format!("Force-stop the Prov-fs tab on {agent}")),
+        "{text}"
+    );
+    assert!(text.contains("It is already closing."), "{text}");
+    assert!(confirm_is_danger(&mut app, |prompt| {
+        if let PromptState::ConfirmCloseTab { focus, .. } = prompt {
+            *focus = ConfirmFocus::Confirm;
+        }
+    }));
+}
+
 #[test]
 fn the_close_and_stop_tab_dialogs_chip_the_provider_the_agent_and_the_successor() {
     let mut app = test_app(default_bindings());
     let session_id = app.engine.sessions[0].id.clone();
     let agent = app.engine.sessions[0].display_label();
     let close = PromptState::ConfirmCloseTab {
+        on_closing: dux_core::engine::OnClosing::Leave,
         attached: Vec::new(),
         session_id: session_id.clone(),
         tab_id: "no-such-tab".to_string(),

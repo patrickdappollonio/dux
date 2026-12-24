@@ -2697,14 +2697,12 @@ pub struct DispatchAgentLaunchView {
     pub status: Option<StatusUpdate>,
 }
 
-/// View follow-up for `Command::DeleteTerminal`: `label` is `Some` when the
-/// terminal existed, and the App clears `active_terminal_id` if it matches.
+/// View follow-up for `Command::DeleteTerminal`: the App clears
+/// `active_terminal_id` if it matches.
 #[derive(Debug)]
 pub struct DeleteTerminalView {
     /// The terminal closed.
     pub terminal_id: String,
-    /// Its label, or `None` when no such terminal was open.
-    pub label: Option<String>,
 }
 
 /// Ends, when dropped, the reservations a launch holds against attaching to the
@@ -3630,12 +3628,18 @@ impl Engine {
     /// down, so a recycled `term-N` id cannot inherit stale activity. The
     /// terminal analogue of [`Engine::clear_tab_runtime`].
     pub fn clear_terminal_runtime(&mut self, terminal_id: &str) {
+        self.forget_terminal_activity(terminal_id);
+        self.terminal_rows.leave(terminal_id);
+    }
+
+    /// [`Engine::clear_terminal_runtime`] for a terminal that stays a tab of its
+    /// row while it closes.
+    pub(crate) fn forget_terminal_activity(&mut self, terminal_id: &str) {
         self.pty_activity.remove(terminal_id);
         self.terminal_activity_at.remove(terminal_id);
         self.pty_input.remove(terminal_id);
         self.pty_pointer.remove(terminal_id);
         self.pty_used.remove(terminal_id);
-        self.terminal_rows.leave(terminal_id);
     }
 
     /// Engine half of the session-deletion cascade: remove the session from the
@@ -3682,6 +3686,8 @@ impl Engine {
         session_id: &str,
     ) -> Option<FinishDeleteSessionOutcome> {
         let session = self.sessions.iter().find(|s| s.id == session_id).cloned()?;
+        // Its tabs and terminals a person closed go with it now, not after their wait.
+        self.force_stop_closing_of(session_id);
         self.stop_agent_restarts(
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentDeleted,
@@ -4015,6 +4021,8 @@ impl Engine {
         session: &AgentSession,
         worktree_removal: Option<super::DeferredWorktreeRemoval>,
     ) {
+        // Its tabs and terminals a person closed go with it now, not after their wait.
+        self.force_stop_closing_of(&session.id);
         let live_tabs: Vec<TabId> = self
             .tab_ids_for_session(&session.id)
             .into_iter()
@@ -13442,15 +13450,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_delete_terminal_returns_view_with_none_label_when_terminal_missing() {
+    fn apply_delete_terminal_returns_the_bare_view_when_terminal_missing() {
         let (mut engine, _tmp) = test_engine();
-        // Without a real PtyClient we can't construct a CompanionTerminal, so
-        // exercise only the "not present" path here. The label-present
-        // path is covered by existing App-level tests (do_delete_terminal
-        // is called from the confirm-delete-terminal flow).
+        // An open terminal's close is covered in `closing_tests`.
         let reaction = engine
             .apply(crate::engine::Command::DeleteTerminal {
                 terminal_id: "missing".to_string(),
+                force: false,
             })
             .expect("apply succeeds");
         let view = match reaction {
@@ -13458,7 +13464,6 @@ mod tests {
             other => panic!("expected DeleteTerminalView, got {}", reaction_kind(&other)),
         };
         assert_eq!(view.terminal_id, "missing");
-        assert!(view.label.is_none());
     }
 
     // `Command::OpenPath` has no unit test here: its apply arm spawns a

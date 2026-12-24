@@ -26,6 +26,7 @@ import {
 import { MENU_GROUP_LABELS } from "@/lib/menuGroupLabels"
 import { useAgentRowWatch } from "@/lib/paneCover"
 import { useDux } from "@/lib/store"
+import { closingTerminalOf } from "@/lib/closing"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { SelectedTarget, TerminalOwnerRef } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
@@ -163,12 +164,14 @@ export function PaneMenuBody({
       />
     )
   // Companion terminal actions under an agent menu; wait until the spine lists
-  // the terminal so the group is not empty while editor entries are omitted.
+  // the terminal, open or closing, so the group is not empty while editor
+  // entries are omitted.
   const paneActions: ReactNode =
     subject.kind === "agent" &&
     pane?.kind === "terminal" &&
     !watched &&
-    spineListsTerminal(spine?.terminals, pane.terminalId) ? (
+    (spineListsTerminal(spine?.terminals, pane.terminalId) ||
+      closingTerminalOf(spine, pane.terminalId) !== undefined) ? (
       <>
         <DropdownMenuSeparator />
         <TerminalActionsMenu

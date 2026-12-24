@@ -13,6 +13,7 @@ import {
 const selectTerminalMock = vi.fn()
 const reorderDockMock = vi.fn()
 const openDeleteTerminalMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
 const createTerminalMock = vi.fn()
 // The real strip, with its props captured. A drag runs under jsdom, but every
 // rect is empty, so where it would drop cannot be computed (the pure part is in
@@ -39,6 +40,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     selectTerminal: (...args: unknown[]) => selectTerminalMock(...args),
     reorderDock: (...args: unknown[]) => reorderDockMock(...args),
     openDeleteTerminal: (...args: unknown[]) => openDeleteTerminalMock(...args),
+    openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
     createTerminal: (...args: unknown[]) => createTerminalMock(...args),
   }
 })
@@ -431,5 +433,42 @@ describe("arrow keys between tab pills", () => {
     act(() => pills[last].focus())
     fireEvent.keyDown(pills[last], { key: "ArrowRight" })
     expect(document.activeElement).toBe(pills[last])
+  })
+})
+
+describe("DockStrip with a terminal closing", () => {
+  const closing = {
+    id: "t9",
+    owner: { kind: "session", session_id: "s1" },
+    label: "Terminal 9",
+    sort_order: 2,
+    created_at: "",
+    updated_at: "",
+    foreground_cmd: null,
+  } as const
+
+  it("draws it where its manual order puts it, reading Closing, with Force stop… alone in its menu, and picking it shows its card", async () => {
+    openForceStopClosingMock.mockClear()
+    render(
+      <DockStrip
+        sessionId="s1"
+        terminals={[terminal("t1", 1), terminal("t3", 3)]}
+        closing={[closing]}
+        activeTerminal="t1"
+      />,
+    )
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Terminal 1",
+      "◌Terminal 9Closing",
+      "Terminal 3",
+    ])
+    expect(sortableProps?.ids).toEqual(["t1", "t3"])
+    fireEvent.click(within(screen.getAllByRole("tab")[1]).getByLabelText("Terminal actions"))
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent)).toEqual(["Force stop…"])
+    fireEvent.click(items[0])
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "terminal", terminalId: "t9" })
+    fireEvent.click(screen.getAllByRole("tab")[1])
+    expect(selectTerminalMock).toHaveBeenCalledWith("t9", { kind: "session", sessionId: "s1" })
   })
 })

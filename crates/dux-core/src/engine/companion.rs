@@ -374,8 +374,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error for a row that is not open, a row already at the
-    /// `[ui] agent_tabs_max` limit, and every error a new row can meet.
+    /// Returns an error for a row that is not open, a row whose every tab is
+    /// closing, a row already at the `[ui] agent_tabs_max` limit, and every
+    /// error a new row can meet.
     pub fn create_terminal_row_tab(
         &mut self,
         row_id: &str,
@@ -389,6 +390,13 @@ impl Engine {
             )
             .into());
         };
+        if self.terminal_row_is_closing(row_id) {
+            return Err(crate::answer::Refused::status(crate::status_text![
+                q(self.terminal_row_name(row_id)),
+                " is closing, so dux did not open another tab in it. Open a new terminal instead."
+            ])
+            .into());
+        }
         if let Some(full) = self.terminal_row_full_refusal(row_id) {
             bail!("{full}");
         }
@@ -407,7 +415,12 @@ impl Engine {
     ) -> Option<crate::status_text::StatusText> {
         let row = self.terminal_rows.get(row_id)?;
         let max = usize::from(self.agent_tabs_max());
-        (row.tabs.len() >= max).then(|| {
+        let open = row
+            .tabs
+            .iter()
+            .filter(|tab| self.companion_terminals.contains_key(tab.as_str()))
+            .count();
+        (open >= max).then(|| {
             crate::status_text![
                 "The terminal ",
                 q(self.terminal_row_name(row_id)),
@@ -422,14 +435,23 @@ impl Engine {
         })
     }
 
-    /// The name a terminal row goes by: the label of its first tab, or its id
-    /// when it is not open.
+    /// The name a terminal row goes by: the label of its first open tab, else
+    /// the name it had when its last open tabs closed, or its id when it is not
+    /// open.
     pub fn terminal_row_name(&self, row_id: &str) -> String {
-        self.terminal_rows
-            .get(row_id)
-            .and_then(|row| row.tabs.first())
-            .and_then(|first| self.companion_terminals.get(first))
-            .map_or_else(|| row_id.to_string(), |terminal| terminal.label.clone())
+        let Some(row) = self.terminal_rows.get(row_id) else {
+            return row_id.to_string();
+        };
+        let open = row
+            .tabs
+            .iter()
+            .find_map(|tab| self.companion_terminals.get(tab))
+            .map(|terminal| terminal.label.clone());
+        let closing = || {
+            self.closing_row_keys(row_id)
+                .map(|keys| keys.name.to_string())
+        };
+        open.or_else(closing).unwrap_or_else(|| row_id.to_string())
     }
 
     /// The id of the row `terminal_id` is a tab of, `None` for an agent's
@@ -2199,11 +2221,13 @@ mod tests {
         engine
             .apply(crate::engine::Command::DeleteTerminal {
                 terminal_id: third.clone(),
+                force: false,
             })
             .expect("close the first tab");
         engine
             .apply(crate::engine::Command::DeleteTerminal {
                 terminal_id: first.clone(),
+                force: false,
             })
             .expect("close the tab that opened the row");
         assert_eq!(
@@ -2219,8 +2243,14 @@ mod tests {
         engine
             .apply(crate::engine::Command::DeleteTerminal {
                 terminal_id: second,
+                force: false,
             })
             .expect("close the last tab");
+        assert!(
+            engine.terminal_rows.get(&row).is_some(),
+            "the row stays while its last tab closes"
+        );
+        reap_every_close(&mut engine);
         assert!(
             engine.terminal_rows.get(&row).is_none(),
             "the row ends with its last tab"
@@ -2273,11 +2303,17 @@ mod tests {
         engine
             .apply(crate::engine::Command::DeleteTerminalRow {
                 row_id: row.clone(),
+                force: false,
             })
             .expect("close the row");
 
         assert!(!engine.companion_terminals.contains_key(&first));
         assert!(!engine.companion_terminals.contains_key(&second));
+        assert!(
+            engine.terminal_rows.get(&row).is_some(),
+            "the row stays while its tabs close"
+        );
+        reap_every_close(&mut engine);
         assert!(engine.terminal_rows.get(&row).is_none());
         assert!(engine.companion_terminals.contains_key(&other));
         assert!(engine.companion_terminals.contains_key(&own));
@@ -2301,6 +2337,16 @@ mod tests {
             crate::pty_owners::RowKey::Agent("s1".to_string())
         );
         assert!(engine.terminal_rows.iter().next().is_none());
+    }
+
+    /// Reap until every closed terminal's `cat` is gone.
+    fn reap_every_close(engine: &mut crate::engine::Engine) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !engine.terminating_ptys.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "never reaped");
+            engine.reap_terminating_ptys();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// An engine with two agents and one project, all on real directories, and

@@ -1,23 +1,41 @@
+import { closingTerminalOf, closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
 import { useDux } from "@/lib/store"
 import { terminalRowOf, terminalRowTabs } from "@/lib/terminals"
-import type { TerminalView } from "@/lib/types"
+import type { ClosingTerminalView, TerminalView } from "@/lib/types"
 
 /// The row a project or standalone terminal is a tab of, with its tabs in screen
-/// order, or null for an agent's own. A tab not yet listed is last, as `unlisted`.
-export function useTerminalRow(
-  terminalId: string,
-): { rowId: string; tabs: TerminalView[]; unlisted: string | null } | null {
+/// order and its closing tabs, or null for an agent's own. A tab not yet listed
+/// is last, as `unlisted`; a closing tab is never taken for one.
+export function useTerminalRow(terminalId: string): {
+  rowId: string
+  tabs: TerminalView[]
+  closing: ClosingTerminalView[]
+  unlisted: string | null
+} | null {
   const { spine, pendingRowTabOrder } = useDux()
   const terminals = spine?.terminals ?? []
-  const rowId = terminals.find((t) => t.id === terminalId)?.row?.id ?? terminalRowOf(terminalId)
+  const closingNow = closingTerminalsOf(spine)
+  const rowId =
+    terminals.find((t) => t.id === terminalId)?.row?.id ??
+    closingTerminalOf(spine, terminalId)?.row?.id ??
+    terminalRowOf(terminalId)
   if (rowId === null) return null
   const tabs = terminalRowTabs(terminals, rowId, pendingRowTabOrder)
-  if (tabs.length === 0 || tabs.some((t) => t.id === terminalId)) {
-    return { rowId, tabs, unlisted: null }
+  const closing = rowClosingTerminals(closingNow, rowId)
+  if (
+    tabs.length === 0 ||
+    tabs.some((t) => t.id === terminalId) ||
+    closing.some((t) => t.id === terminalId)
+  ) {
+    return { rowId, tabs, closing, unlisted: null }
   }
-  return { rowId, tabs: [...tabs, unlistedTab(terminalId, tabs[0])], unlisted: terminalId }
+  return {
+    rowId,
+    tabs: [...tabs, unlistedTab(terminalId, tabs[0])],
+    closing,
+    unlisted: terminalId,
+  }
 }
-
 function unlistedTab(id: string, sibling: TerminalView): TerminalView {
   return {
     id,

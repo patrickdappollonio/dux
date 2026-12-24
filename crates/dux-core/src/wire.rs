@@ -31,7 +31,7 @@ use crate::engine::{
     Command, Engine, EventReaction, FinishDeleteSessionOutcome, ProjectPersistenceView,
     StatusUpdate, WorktreeRemoval,
 };
-use crate::ids::{SessionIdRef, TabId, TabIdRef};
+use crate::ids::{SessionIdRef, TabIdRef};
 use crate::model::{Project, ProjectBranchStatus, ProviderKind};
 use crate::prose::ProseSegment;
 use crate::status_text::StatusText;
@@ -106,12 +106,18 @@ pub enum WireCommand {
     DeleteTerminal {
         /// The terminal to close.
         terminal_id: String,
+        /// Whether a terminal already closing is force-stopped now.
+        #[serde(default)]
+        force: bool,
     },
     /// Close a row of project or standalone terminals, every tab of it, and end
     /// their shells.
     DeleteTerminalRow {
         /// The row to close.
         row_id: String,
+        /// Whether the row's tabs already closing are force-stopped now.
+        #[serde(default)]
+        force: bool,
     },
     /// Delete an agent session, optionally removing its worktree and branch.
     DeleteSession {
@@ -583,6 +589,9 @@ pub enum WireCommand {
         session_id: String,
         /// The tab to close.
         tab_id: String,
+        /// Whether a tab already closing has its program force-stopped now.
+        #[serde(default)]
+        force: bool,
     },
     /// Stop one tab's provider process and keep the tab dormant; the agent
     /// detaches only with its last running tab. A tab not running is a no-op.
@@ -1558,12 +1567,6 @@ pub(crate) fn wire_status_from_reaction(reaction: &EventReaction) -> Option<Wire
     match reaction {
         EventReaction::Status(update) => Some(WireStatus::from_update(update)),
         EventReaction::Multi(items) => items.iter().find_map(wire_status_from_reaction),
-        // Loud: closing a terminal is destructive, and a row quietly leaving a
-        // sidebar is too small to stand in for the confirmation.
-        EventReaction::DeleteTerminalView(view) => view
-            .label
-            .as_ref()
-            .map(|l| WireStatus::new("info", crate::engine::closed_terminal_notice(l))),
         _ => None,
     }
 }
@@ -1744,14 +1747,6 @@ pub fn wire_statuses_from_reaction(reaction: &EventReaction) -> Vec<WireStatus> 
             reason = "named apart from the catch-all so the reason they emit nothing stays with them"
         )]
         EventReaction::AgentLaunchFailedView(_) | EventReaction::AgentLaunchReadyView(_) => vec![],
-        // DeleteTerminal is a one-shot info; no busy precedes it, so it stays unkeyed. Loud,
-        // like its sibling above, because the act is destructive.
-        EventReaction::DeleteTerminalView(view) => view
-            .label
-            .as_ref()
-            .map(|l| WireStatus::new("info", crate::engine::closed_terminal_notice(l)))
-            .into_iter()
-            .collect(),
         EventReaction::OpenConfigReloadFailedModal(message) => {
             vec![
                 WireStatus::new("error", format!("Config reload failed: {message}"))
@@ -2965,7 +2960,18 @@ impl Engine {
     /// agent.
     fn dispatch_agent_tab_command(&mut self, command: WireCommand) -> anyhow::Result<WireDispatch> {
         match command {
-            WireCommand::CloseAgentTab { session_id, tab_id } => {
+            WireCommand::CloseAgentTab {
+                session_id,
+                tab_id,
+                force,
+            } => {
+                if let Some(status) = self.close_closing_tab(&session_id, &tab_id, force.into()) {
+                    // Its program was already shutting down, so this close detaches nothing.
+                    return Ok(WireDispatch::handled(WireCommandOutcome {
+                        detached: Some(false),
+                        ..WireCommandOutcome::with_status(WireStatus::from_update(&status))
+                    }));
+                }
                 let (status, outcome) = self.close_agent_tab_wire(&session_id, &tab_id)?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_close_tab(
                     status, &outcome,
@@ -3867,20 +3873,13 @@ impl Engine {
         }
     }
 
-    /// Close a tab and confirm it, handing back the whole [`CloseTabOutcome`] so the route can
-    /// report both halves. Both names are read before the close, from the strip the user was
-    /// looking at, so the answer cannot contradict the dialog that raised it.
+    /// Close a tab and answer with its busy while its program shuts down, else its
+    /// confirmation, handing back the whole [`CloseTabOutcome`] so the route can report both.
     fn close_agent_tab_wire(
         &mut self,
         session_id: &str,
         tab_id: &str,
     ) -> anyhow::Result<(WireStatus, CloseTabOutcome)> {
-        let sid = SessionIdRef::new(session_id);
-        let closed = self.tab_prose_label(sid, TabIdRef::new(tab_id));
-        let successor = self
-            .successor_slot_tab(sid)
-            .map(|t| TabId::new(t.id.clone()))
-            .and_then(|id| self.tab_prose_label(sid, id.as_ref_id()));
         let outcome = self.close_tab(session_id, tab_id)?;
         self.note_operation(
             None,
@@ -3889,29 +3888,12 @@ impl Engine {
                 ..Default::default()
             },
         );
-        let message = match (&outcome.promoted, closed.as_deref(), successor.as_deref()) {
-            (Some(_), Some(closed), Some(next)) => crate::status_text![
-                "Closed the first tab, ",
-                n(closed),
-                ". ",
-                n(next),
-                " took its place as the agent's first tab."
-            ],
-            (Some(_), None, Some(next)) => crate::status_text![
-                "Closed the agent's first tab. ",
-                n(next),
-                " took its place as the agent's first tab."
-            ],
-            (_, Some(closed), _) => crate::status_text!["Closed the ", n(closed), " tab."],
-            (_, None, _) => "Closed the tab.".into(),
-        };
-        let message = match &outcome.conversation_left {
-            Some(left) => left.after(message),
-            None => message,
-        };
-        let status = WireStatus::new("info", message);
         // Loud: closing a tab deletes it, and a pill leaving a strip is too small to stand in
         // for a destructive act's confirmation. The slot handover is invisible either way.
+        let status = match &outcome.closing {
+            Some(busy) => WireStatus::from_update(&busy.status()),
+            None => WireStatus::new("info", outcome.closed.clone()),
+        };
         Ok((status, outcome))
     }
 
@@ -6373,8 +6355,12 @@ impl Engine {
             WireCommandMapping::Unhandled(command) => command,
         };
         Ok(match command {
-            WireCommand::DeleteTerminal { terminal_id } => Command::DeleteTerminal { terminal_id },
-            WireCommand::DeleteTerminalRow { row_id } => Command::DeleteTerminalRow { row_id },
+            WireCommand::DeleteTerminal { terminal_id, force } => {
+                Command::DeleteTerminal { terminal_id, force }
+            }
+            WireCommand::DeleteTerminalRow { row_id, force } => {
+                Command::DeleteTerminalRow { row_id, force }
+            }
             // Rename, Reconnect, CheckoutProjectDefaultBranch and
             // ChangeAgentProvider are NOT reconstructible into a single
             // `Command`: each needs `&mut self`. `apply_wire` intercepts them
@@ -7294,27 +7280,32 @@ mod tests {
         assert_eq!(
             cmd,
             WireCommand::DeleteTerminal {
-                terminal_id: "term-1".to_string()
+                terminal_id: "term-1".to_string(),
+                force: false,
             }
         );
     }
 
     #[test]
-    fn wire_statuses_reports_closed_terminal() {
-        let r = EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView {
-            terminal_id: "term-1".to_string(),
-            label: Some("Terminal 1".to_string()),
-        }));
+    fn wire_statuses_report_a_terminal_close_by_its_busy_alone() {
+        let busy =
+            StatusUpdate::busy("Closing terminal \"Terminal 1\"…").with_key("close-pty:term-1");
+        let r = EventReaction::Multi(vec![
+            EventReaction::Status(busy),
+            EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView {
+                terminal_id: "term-1".to_string(),
+            })),
+        ]);
         let s = wire_statuses_from_reaction(&r);
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].tone, "info");
-        assert!(s[0].message.contains("Closed terminal \"Terminal 1\""));
+        assert_eq!(s.len(), 1, "the view says nothing of its own: {s:?}");
+        assert_eq!(s[0].tone, "busy");
+        assert_eq!(s[0].key.as_deref(), Some("close-pty:term-1"));
         assert!(
             !s[0].quiet_on.web,
             "closing a terminal is destructive, so the browser is told in words"
         );
         let single = wire_status_from_reaction(&r).expect("the same answer, singly");
-        assert!(!single.quiet_on.web);
+        assert_eq!(single.key.as_deref(), Some("close-pty:term-1"));
     }
 
     #[test]
@@ -9007,6 +8998,7 @@ mod tests {
             .apply_wire(WireCommand::CloseAgentTab {
                 session_id: "s1".to_string(),
                 tab_id: "s1-slot".to_string(),
+                force: false,
             })
             .expect("apply close");
 
@@ -9045,6 +9037,7 @@ mod tests {
             .apply_wire(WireCommand::CloseAgentTab {
                 session_id: "s1".to_string(),
                 tab_id: "t2".to_string(),
+                force: false,
             })
             .expect("apply close");
 
@@ -9605,7 +9598,7 @@ mod tests {
         assert!(engine.pending_detachments.is_empty());
         // No second outcome is owed: the barrier went with the spinner.
         assert!(
-            engine.reap_terminating_ptys().detach_finals.is_empty(),
+            engine.reap_terminating_ptys().finals.is_empty(),
             "an overtaken detach must not also emit its own final"
         );
         assert!(engine.terminating_ptys.is_empty(), "one reap takes it");
@@ -9661,7 +9654,7 @@ mod tests {
         // through the same call the engine actor makes.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let statuses = loop {
-            let finals = engine.reap_terminating_ptys().detach_finals;
+            let finals = engine.reap_terminating_ptys().finals;
             if let Some(outcome) = finals.into_iter().next() {
                 break crate::wire::wire_statuses_from_reaction(&outcome.into_reaction());
             }

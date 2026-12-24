@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::config_effective::effective_new_agent_request_timeout_seconds;
 use crate::engine::Engine;
-use crate::ids::TabIdRef;
+use crate::ids::{SessionIdRef, TabIdRef};
 use crate::model::{AgentSession, Project, ProjectBranchStatus, ProviderKind};
 use crate::worker::{ResourceKind, ResourceStats};
 
@@ -22,8 +22,13 @@ pub struct SpineView {
     /// Every agent session in the workspace.
     pub sessions: Vec<SessionView>,
     /// Every companion terminal in manual `sort_order`. Each carries a tagged
-    /// [`TerminalOwnerView`] so clients handle owner kinds exhaustively.
+    /// [`TerminalOwnerView`] so clients handle owner kinds exhaustively. A
+    /// terminal a person closed is not here but in [`Self::closing_terminals`].
     pub terminals: Vec<TerminalView>,
+    /// Every terminal a person closed whose shell has not exited yet, in the
+    /// same base order as [`Self::terminals`]. Absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closing_terminals: Vec<ClosingTerminalView>,
     /// Core-computed sidebar grouping (projects + sessions, with orphaned
     /// sessions surfaced) so both surfaces render an identical tree without
     /// re-deriving grouping at the interface.
@@ -766,8 +771,13 @@ pub struct SessionView {
     /// launch has no PTY yet has no process to ask anything of.
     pub detachable: bool,
     /// Provider tabs in strip order, the slot tab wherever the user left it. Always
-    /// non-empty; the client shows a strip only with two or more.
+    /// non-empty; the client shows a strip only with two or more. A tab a person
+    /// closed is not here but in [`Self::closing_tabs`].
     pub tabs: Vec<AgentTabView>,
+    /// The agent's tabs a person closed whose program has not exited yet, in
+    /// strip order. Absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closing_tabs: Vec<ClosingTabView>,
     /// Whether the session's PTY has emitted any output yet. The web UI shows a
     /// readiness spinner until this is true.
     pub has_output: bool,
@@ -903,11 +913,97 @@ pub struct TerminalRowPlaceView {
     /// The row's id (`trow-N`), fixed for the row's whole life whichever of its tabs
     /// close, and what a whole-row request names.
     pub id: String,
-    /// This terminal's place among the row's tabs, from 0. The tab at 0 is
+    /// This terminal's place among the row's open tabs, from 0. The tab at 0 is
     /// the one the row is named after.
     pub tab_index: usize,
-    /// How many tabs the row has.
+    /// How many open tabs the row has; its closing ones are not counted.
     pub tab_count: usize,
+}
+
+/// A terminal a person closed whose shell has not exited yet, drawn in its
+/// place until it does: it takes no typing, and closing it again with force
+/// stops its shell at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClosingTerminalView {
+    /// The terminal's id, which a close with force names.
+    pub id: String,
+    /// Who the terminal belonged to.
+    pub owner: TerminalOwnerView,
+    /// Its label as it was when it was closed.
+    pub label: String,
+    /// The manual position it sorts by, as [`TerminalView::sort_order`]: its row's
+    /// while the row is open, else its own as it was when it was closed.
+    pub sort_order: u64,
+    /// Its spawn time, RFC 3339, as [`TerminalView::created_at`].
+    pub created_at: String,
+    /// When it last printed as it was closed, RFC 3339, as
+    /// [`TerminalView::updated_at`].
+    pub updated_at: String,
+    /// The program it ran in the foreground as it was closed, which the list's
+    /// search still matches, as [`TerminalView::foreground_cmd`].
+    pub foreground_cmd: Option<String>,
+    /// The agent its row sits after in the agents list, as
+    /// [`TerminalView::list_after`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_after: Option<String>,
+    /// The row a project or standalone terminal is a tab of, and its place there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<ClosingRowPlaceView>,
+    /// The connection id driving the row it is drawn in, as
+    /// [`TerminalView::input_owner`]: a row whose every tab is closing has no
+    /// open terminal to say who drives it. The engine leaves it `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_owner: Option<String>,
+    /// The raw `User-Agent` behind [`Self::input_owner`], when it sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_owner_device: Option<String>,
+}
+
+/// Where a closing terminal sits in its row, among the open ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClosingRowPlaceView {
+    /// The row's id (`trow-N`).
+    pub id: String,
+    /// How many of the row's open tabs come before it: it is drawn just before
+    /// the open tab whose `tab_index` is this, or last.
+    pub open_tabs_before: usize,
+    /// What the row is named and sorted by while every tab of it is closing;
+    /// absent while any tab of it is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_row: Option<ClosingListRowView>,
+}
+
+/// What a terminal row whose every tab is closing is named and sorted by in
+/// the agents list: what it was named and sorted by just before its last open
+/// tabs closed, as [`crate::engine::Engine::closing_row_keys`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClosingListRowView {
+    /// The name it sorts by.
+    pub name: String,
+    /// When its oldest tab then was spawned, RFC 3339.
+    pub created_at: String,
+    /// When its tabs then last printed, RFC 3339.
+    pub updated_at: String,
+}
+
+/// An agent's tab a person closed whose program has not exited yet, drawn in
+/// its place in the strip until it does. Its stored row is already gone, so it
+/// cannot be started, typed into or moved; closing it again with force stops its
+/// program at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClosingTabView {
+    /// The tab's id, which a close with force names.
+    pub id: String,
+    /// The provider it was running.
+    pub provider: String,
+    /// Its strip label, numbered with the agent's open tabs and its other
+    /// closing ones, as [`Engine::tab_strip_labels`] numbers them.
+    pub label: String,
+    /// When it was created, in milliseconds since the epoch.
+    pub created_at_ms: i64,
+    /// How many of the agent's open tabs come before it in the strip: it is
+    /// drawn just before the open tab whose `order` is this, or last.
+    pub open_tabs_before: usize,
 }
 
 /// The base order of the flat terminal collection: `sort_order`, then a row's tabs
@@ -1540,6 +1636,7 @@ impl Engine {
                 })
                 .collect(),
             terminals: self.terminal_views(),
+            closing_terminals: self.closing_terminal_views(),
             sidebar: crate::sidebar::build_sidebar(
                 &self.projects,
                 &self.sessions,
@@ -1567,10 +1664,17 @@ impl Engine {
             foreground_cmd: t.foreground_cmd.clone(),
             sort_order: row.map_or(t.sort_order, |(_, row)| row.sort_order),
             list_after: row.and_then(|(_, row)| row.list_after.clone()),
-            row: row.map(|(row_id, row)| TerminalRowPlaceView {
-                id: row_id.to_string(),
-                tab_index: row.tabs.iter().position(|tab| tab == id).unwrap_or(0),
-                tab_count: row.tabs.len(),
+            row: row.map(|(row_id, row)| {
+                let open: Vec<&String> = row
+                    .tabs
+                    .iter()
+                    .filter(|tab| self.companion_terminals.contains_key(tab.as_str()))
+                    .collect();
+                TerminalRowPlaceView {
+                    id: row_id.to_string(),
+                    tab_index: open.iter().position(|tab| *tab == id).unwrap_or(0),
+                    tab_count: open.len(),
+                }
             }),
             created_at: t.created_at.to_rfc3339(),
             // The wall clock of the last activity, recorded when it happened so every
@@ -1613,12 +1717,18 @@ impl Engine {
         terminals
     }
 
-    /// The project ids that own at least one live project terminal, so the sidebar
-    /// never sinks a project with one below the "no agents" separator.
+    /// The project ids that own at least one live or closing project terminal, so
+    /// the sidebar never sinks a project with one below the "no agents" separator.
     pub(crate) fn project_ids_with_terminals(&self) -> std::collections::HashSet<String> {
         self.companion_terminals
             .values()
-            .filter_map(|t| match t.owner.as_ref() {
+            .map(|t| &t.owner)
+            .chain(
+                self.closing_terminals()
+                    .into_iter()
+                    .map(|(_, terminal)| &terminal.owner),
+            )
+            .filter_map(|owner| match owner.as_ref() {
                 crate::model::TerminalOwnerRef::Project(pid) => Some(pid.to_string()),
                 // Neither kind keeps a project row above the "no agents" separator: a
                 // session terminal's agent is already listed, and a standalone one has
@@ -1627,6 +1737,103 @@ impl Engine {
                 | crate::model::TerminalOwnerRef::Standalone => None,
             })
             .collect()
+    }
+
+    /// Every terminal a person closed whose shell has not exited yet, in the base
+    /// order of [`Engine::terminal_views`]; one whose agent or project is gone is
+    /// left out.
+    pub fn closing_terminal_views(&self) -> Vec<ClosingTerminalView> {
+        /// Where a terminal sorts: its manual position, its row and place in the
+        /// row, then its id.
+        type Place = (u64, Option<(String, usize)>, String);
+        let mut placed: Vec<(Place, ClosingTerminalView)> = self
+            .closing_terminals()
+            .into_iter()
+            .filter(|(_, terminal)| self.terminal_owner_exists(&terminal.owner))
+            .map(|(id, terminal)| {
+                let spawn_dir = self
+                    .terminating_ptys
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map_or_else(std::path::PathBuf::new, |entry| {
+                        entry.client.spawn_dir().to_path_buf()
+                    });
+                let row = self.terminal_rows.row_of(id);
+                let place = row.map(|(row_id, row)| {
+                    let at = row.tabs.iter().position(|tab| tab == id).unwrap_or(0);
+                    let open_tabs_before = row.tabs[..at]
+                        .iter()
+                        .filter(|tab| self.companion_terminals.contains_key(tab.as_str()))
+                        .count();
+                    (row_id.to_string(), at, open_tabs_before)
+                });
+                let sort_order = row.map_or(terminal.sort_order, |(_, row)| row.sort_order);
+                let view = ClosingTerminalView {
+                    id: id.to_string(),
+                    owner: terminal.owner.to_view(&spawn_dir),
+                    label: terminal.label.clone(),
+                    sort_order,
+                    created_at: terminal.created_at.to_rfc3339(),
+                    updated_at: terminal.updated_at.to_rfc3339(),
+                    foreground_cmd: terminal.foreground_cmd.clone(),
+                    list_after: row.and_then(|(_, row)| row.list_after.clone()),
+                    row: place
+                        .as_ref()
+                        .map(|(row_id, _, open_tabs_before)| ClosingRowPlaceView {
+                            id: row_id.clone(),
+                            open_tabs_before: *open_tabs_before,
+                            list_row: self.closing_row_keys(row_id).map(|keys| {
+                                ClosingListRowView {
+                                    name: keys.name.to_string(),
+                                    created_at: keys.created_at.to_rfc3339(),
+                                    updated_at: keys.updated_at.to_rfc3339(),
+                                }
+                            }),
+                        }),
+                    input_owner: None,
+                    input_owner_device: None,
+                };
+                let key = (
+                    sort_order,
+                    place.map(|(row_id, at, _)| (row_id, at)),
+                    id.to_string(),
+                );
+                (key, view)
+            })
+            .collect();
+        placed.sort_by(|a, b| a.0.cmp(&b.0));
+        placed.into_iter().map(|(_, view)| view).collect()
+    }
+
+    /// Whether the agent or project a terminal belonged to is still here.
+    fn terminal_owner_exists(&self, owner: &crate::model::TerminalOwner) -> bool {
+        match owner.as_ref() {
+            crate::model::TerminalOwnerRef::Session(id) => self.sessions.iter().any(|s| s.id == id),
+            crate::model::TerminalOwnerRef::Project(id) => self.projects.iter().any(|p| p.id == id),
+            crate::model::TerminalOwnerRef::Standalone => true,
+        }
+    }
+
+    /// The tabs of `s` a person closed whose program has not exited yet, in strip
+    /// order, each placed among the open tabs as [`Engine::strip_tab_ids`] places it.
+    fn closing_tab_views(&self, s: &AgentSession) -> Vec<ClosingTabView> {
+        let mut open_tabs_before = 0;
+        let mut views = Vec::new();
+        for (id, label) in self.tab_strip_labels(SessionIdRef::new(&s.id)) {
+            let Some(crate::engine::ClosingShell::Tab(tab)) = self.closing_state(id.as_str())
+            else {
+                open_tabs_before += 1;
+                continue;
+            };
+            views.push(ClosingTabView {
+                id: id.into_string(),
+                provider: tab.provider.as_str().to_string(),
+                label,
+                created_at_ms: tab.created_ms,
+                open_tabs_before,
+            });
+        }
+        views
     }
 
     /// Project a single session into its [`SessionView`] exactly as
@@ -1723,6 +1930,7 @@ impl Engine {
             slot_tab_id: s.slot_tab_id().to_string(),
             detachable: self.is_detachable(&s.id),
             tabs,
+            closing_tabs: self.closing_tab_views(s),
             has_output,
             working: status.working,
             typing,
@@ -2121,7 +2329,6 @@ pub(crate) fn providers_view_of(
 mod tests {
     use super::*;
     use crate::engine::test_support::{sample_project, sample_session, test_engine};
-    use crate::ids::SessionIdRef;
     use crate::ids::TabId;
     use crate::model::PrState;
 
@@ -3159,6 +3366,245 @@ mod tests {
             vec!["tab-b", "tab-c"]
         );
         assert_eq!(session.tabs[0].order, 0);
+    }
+
+    /// Reap until no closed program is left waiting.
+    fn reap_every_close(engine: &mut Engine) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !engine.terminating_ptys.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "never reaped");
+            engine.reap_terminating_ptys();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A closed terminal leaves the live collection at once and is drawn from
+    /// its own collection, in its row's place, until its shell is gone.
+    #[test]
+    fn a_closed_terminal_is_listed_only_as_closing_in_its_rows_place() {
+        let (mut engine, _worktree) = engine_with_spawnable_terminals();
+        let (first, first_label) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine.terminal_row_id(&first).expect("a row").to_string();
+        let (second, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("second tab");
+        let before = engine.spine();
+        assert_eq!(before.closing_terminals, Vec::<ClosingTerminalView>::new());
+        let json = serde_json::to_value(&before).expect("serialize");
+        assert!(
+            json.get("closing_terminals").is_none(),
+            "nothing closing publishes no collection: {json}"
+        );
+        let row_sort_order = before.terminals[0].sort_order;
+        let row_list_after = before.terminals[0].list_after.clone();
+
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: first.clone(),
+                force: false,
+            })
+            .expect("close the first tab");
+
+        let spine = engine.spine();
+        let live: Vec<(&str, usize, usize)> = spine
+            .terminals
+            .iter()
+            .map(|t| {
+                let place = t.row.as_ref().expect("a row tab");
+                (t.id.as_str(), place.tab_index, place.tab_count)
+            })
+            .collect();
+        assert_eq!(live, vec![(second.as_str(), 0, 1)]);
+        assert_eq!(
+            spine.closing_terminals,
+            vec![ClosingTerminalView {
+                id: first.clone(),
+                owner: TerminalOwnerView::Project {
+                    project_id: "p1".to_string()
+                },
+                label: first_label,
+                sort_order: row_sort_order,
+                created_at: spine.closing_terminals[0].created_at.clone(),
+                updated_at: spine.closing_terminals[0].updated_at.clone(),
+                foreground_cmd: None,
+                list_after: row_list_after,
+                row: Some(ClosingRowPlaceView {
+                    id: row.clone(),
+                    open_tabs_before: 0,
+                    list_row: None,
+                }),
+                input_owner: None,
+                input_owner_device: None,
+            }]
+        );
+
+        reap_every_close(&mut engine);
+        assert_eq!(
+            engine.spine().closing_terminals,
+            Vec::<ClosingTerminalView>::new()
+        );
+    }
+
+    /// A row whose tabs closed one by one is named and sorted, once every tab
+    /// is closing, by what it was named and sorted by just before: its last
+    /// open tab, not its first tab.
+    #[test]
+    fn a_row_that_becomes_closing_keeps_the_keys_it_had() {
+        let (mut engine, _worktree) = engine_with_spawnable_terminals();
+        let (first, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine.terminal_row_id(&first).expect("a row").to_string();
+        let (second, second_label) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("second tab");
+        let close = |engine: &mut Engine, terminal_id: &str| {
+            engine
+                .apply(crate::engine::Command::DeleteTerminal {
+                    terminal_id: terminal_id.to_string(),
+                    force: false,
+                })
+                .expect("close");
+        };
+        close(&mut engine, &first);
+        let before = engine
+            .spine()
+            .terminals
+            .into_iter()
+            .find(|t| t.id == second)
+            .expect("the open tab");
+
+        close(&mut engine, &second);
+
+        let spine = engine.spine();
+        let rows: Vec<Option<&ClosingListRowView>> = spine
+            .closing_terminals
+            .iter()
+            .map(|t| t.row.as_ref().and_then(|place| place.list_row.as_ref()))
+            .collect();
+        let kept = ClosingListRowView {
+            name: second_label.clone(),
+            created_at: before.created_at.clone(),
+            updated_at: before.updated_at.clone(),
+        };
+        assert_eq!(rows, vec![Some(&kept), Some(&kept)]);
+        assert_eq!(engine.terminal_row_name(&row), second_label);
+        reap_every_close(&mut engine);
+    }
+
+    /// A project with no agents whose only terminal is closing stays above the
+    /// "no agents" separator, where its terminal row is drawn.
+    #[test]
+    fn a_project_whose_only_terminal_is_closing_keeps_its_place_in_the_sidebar() {
+        let (mut engine, _worktree) = engine_with_spawnable_terminals();
+        let other = tempfile::tempdir().expect("project dir");
+        engine.projects.push(sample_project(
+            "p2",
+            other.path().to_string_lossy().as_ref(),
+        ));
+        engine.config.ui.empty_project_separator_min_projects = 1;
+        let (terminal, _) = engine
+            .create_project_terminal("p2", 24, 80)
+            .expect("project terminal");
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: terminal,
+                force: false,
+            })
+            .expect("close it");
+
+        let sidebar = engine.spine().sidebar;
+        let order: Vec<&str> = sidebar
+            .groups
+            .iter()
+            .map(|g| g.project_id.as_str())
+            .collect();
+        assert_eq!(order, vec!["p1", "p2"]);
+        assert_eq!(sidebar.agentless_start, None, "{sidebar:?}");
+
+        reap_every_close(&mut engine);
+        assert_eq!(engine.spine().sidebar.agentless_start, Some(1));
+    }
+
+    /// A closing terminal whose agent is gone is not drawn anywhere.
+    #[test]
+    fn a_closing_terminal_of_a_gone_agent_is_left_out() {
+        let (mut engine, _worktree) = engine_with_spawnable_terminals();
+        let (terminal, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("agent terminal");
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: terminal.clone(),
+                force: false,
+            })
+            .expect("close it");
+        assert_eq!(engine.spine().closing_terminals[0].id, terminal);
+
+        engine.sessions.clear();
+
+        assert_eq!(
+            engine.spine().closing_terminals,
+            Vec::<ClosingTerminalView>::new()
+        );
+    }
+
+    /// A closed tab leaves the agent's strip at once and is drawn from the
+    /// agent's own closing collection, in its strip place, until its program is
+    /// gone.
+    #[test]
+    fn a_closed_tab_is_listed_only_as_closing_in_its_strip_place() {
+        let (mut engine, worktree) = engine_with_spawnable_terminals();
+        let session = engine.sessions[0].clone();
+        engine.session_store.create_session(&session).unwrap();
+        for (id, order) in [("t2", 1), ("t3", 2)] {
+            let tab = crate::engine::test_support::sample_tab(id, "s1", "claude", order);
+            engine.session_store.insert_agent_tab(&tab).unwrap();
+            engine.agent_tabs.insert(TabId::new(id), tab);
+        }
+        let program =
+            crate::pty::PtyClient::spawn_with_env("cat", &[], worktree.path(), 24, 80, 1000, &[])
+                .expect("spawn");
+        engine.providers.insert(TabId::new("t2"), program);
+        let label = engine
+            .tab_strip_labels(SessionIdRef::new("s1"))
+            .into_iter()
+            .find(|(id, _)| id.as_str() == "t2")
+            .expect("t2 is on the strip")
+            .1;
+        let created_at_ms = engine.agent_tabs[crate::ids::TabIdRef::new("t2")]
+            .created_at
+            .timestamp_millis();
+        let json = serde_json::to_value(&engine.spine().sessions[0]).expect("serialize");
+        assert!(
+            json.get("closing_tabs").is_none(),
+            "nothing closing publishes no collection: {json}"
+        );
+
+        engine.close_tab("s1", "t2").expect("close t2");
+
+        let view = engine.session_view("s1").expect("the agent");
+        let open: Vec<&str> = view.tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(open, vec!["s1-slot", "t3"]);
+        assert_eq!(
+            view.closing_tabs,
+            vec![ClosingTabView {
+                id: "t2".to_string(),
+                provider: "claude".to_string(),
+                label,
+                created_at_ms,
+                open_tabs_before: 1,
+            }]
+        );
+        assert_eq!(engine.spine().sessions[0].closing_tabs, view.closing_tabs);
+
+        reap_every_close(&mut engine);
+        assert_eq!(
+            engine.session_view("s1").unwrap().closing_tabs,
+            Vec::<ClosingTabView>::new()
+        );
     }
 
     #[test]

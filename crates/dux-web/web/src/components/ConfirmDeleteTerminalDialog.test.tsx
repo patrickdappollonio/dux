@@ -250,7 +250,48 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
     vi.mocked(store.deleteTerminalRow).mockResolvedValueOnce({ kind: "went" })
     render(<ConfirmDeleteTerminalRowDialog />)
     fireEvent.click(screen.getByRole("button", { name: "Close 2 tabs" }))
-    expect(vi.mocked(store.deleteTerminalRow)).toHaveBeenCalledWith("trow-1", null)
+    expect(vi.mocked(store.deleteTerminalRow)).toHaveBeenCalledWith("trow-1", null, false)
+  })
+
+  describe("with some of its tabs already closing", () => {
+    function withClosing(closing: number) {
+      seedRow("trow-1", [null, "vim"])
+      Object.assign(mockState.spine!, {
+        closing_terminals: Array.from({ length: closing }, (_, i) => ({
+          id: `cl-${i}`,
+          owner: { kind: "standalone", cwd_label: "~" },
+          label: `Terminal ${i + 7}`,
+          sort_order: 0,
+          created_at: "",
+          updated_at: "",
+          foreground_cmd: null,
+          row: { id: "trow-1", open_tabs_before: 0 },
+        })),
+      })
+    }
+
+    it("counts them among the tabs it closes and says it force-stops them", () => {
+      withClosing(2)
+      render(<ConfirmDeleteTerminalRowDialog />)
+      expect(screen.getByRole("heading").textContent).toBe("Close all 4 tabs of Terminal 1?")
+      const said = screen.getByText(
+        "2 of them are already closing; closing the row force-stops them.",
+      )
+      expect(calloutAround(said)?.tone).toBe("danger")
+      expect(screen.getByRole("button", { name: "Close 4 tabs" })).toBeTruthy()
+    })
+
+    it("says one in words, and sends the close with the force-stop", () => {
+      withClosing(1)
+      vi.mocked(store.deleteTerminalRow).mockClear()
+      vi.mocked(store.deleteTerminalRow).mockResolvedValueOnce({ kind: "went" })
+      render(<ConfirmDeleteTerminalRowDialog />)
+      expect(
+        screen.getByText("One of them is already closing; closing the row force-stops it."),
+      ).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: "Close 3 tabs" }))
+      expect(vi.mocked(store.deleteTerminalRow)).toHaveBeenCalledWith("trow-1", null, true)
+    })
   })
 
   it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {

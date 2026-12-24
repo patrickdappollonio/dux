@@ -52,7 +52,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::theme::Theme;
 use crate::tui_color::{to_ratatui_color, to_ratatui_modifier};
-use dux_core::agent_tabs::{branch_drifted, tab_labels};
+use dux_core::agent_tabs::branch_drifted;
 use dux_core::conversation::ConversationOnClose;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::model::CompanionTerminal;
@@ -721,9 +721,35 @@ pub(super) struct TabStripItem {
     pub(super) glyph_tone: Color,
     /// The agent's first tab while it has two or more: the pill wears the pin.
     pub(super) pinned: bool,
+    /// Whether a person closed it and its program has not exited yet.
+    pub(super) life: PillLife,
+}
+
+/// Whether a pill's terminal or tab runs, or is closing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PillLife {
+    /// It runs, or can be started.
+    Open,
+    /// A person closed it and its program has not exited yet.
+    Closing,
 }
 
 impl TabStripItem {
+    /// The pill of a tab or terminal a person closed whose program has not
+    /// exited yet, under the label it had.
+    pub(super) fn closing(id: &str, label: &str, glyph_tone: Color) -> Self {
+        Self {
+            id: id.to_string(),
+            label: format!("{label} · Closing"),
+            working: false,
+            needs_attention: false,
+            failed: None,
+            glyph_tone,
+            pinned: false,
+            life: PillLife::Closing,
+        }
+    }
+
     /// The one cue this pill carries: attention, then an unseen failure, then working,
     /// as on the agent row; a flagged tab may still be streaming the prompt it wants answered.
     fn cue(&self) -> TabCue {
@@ -875,6 +901,7 @@ pub(crate) fn agent_state_word(
         RowState::Idle => "Idle",
         RowState::Detached => "Detached",
         RowState::Exited => "Exited",
+        RowState::Closing => "Closing",
     }
 }
 
@@ -896,7 +923,8 @@ fn agent_row_mark(
         | RowState::Failed
         | RowState::Idle
         | RowState::Detached
-        | RowState::Exited => AgentRowMark::Steady,
+        | RowState::Exited
+        | RowState::Closing => AgentRowMark::Steady,
     }
 }
 
@@ -3236,17 +3264,25 @@ impl App {
                         .left_terminals
                         .get(*index)
                         .map_or_else(Vec::new, |id| self.terminal_row_tabs(id));
-                    let glyph = if tabs.iter().any(|tab| self.engine.is_typing(tab)) {
+                    let closing = self
+                        .left_terminals
+                        .get(*index)
+                        .is_some_and(|id| self.is_closing(id));
+                    let glyph = if closing {
+                        crate::theme::CLOSING_GLYPH.to_string()
+                    } else if tabs.iter().any(|tab| self.engine.is_typing(tab)) {
                         crate::theme::TYPING_GLYPH.to_string()
                     } else if tabs.iter().any(|tab| self.engine.terminal_is_working(tab)) {
                         crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string()
                     } else {
                         crate::theme::DOT_GLYPH.to_string()
                     };
-                    ListItem::new(Line::from(Span::styled(
-                        glyph,
-                        Style::default().fg(self.theme.session_active),
-                    )))
+                    let tone = if closing {
+                        self.theme.session_detached
+                    } else {
+                        self.theme.session_active
+                    };
+                    ListItem::new(Line::from(Span::styled(glyph, Style::default().fg(tone))))
                 }
                 LeftItem::InactiveToggle => ListItem::new(Line::from(Span::styled(
                     "─",
@@ -3277,40 +3313,78 @@ impl App {
     fn terminal_sidebar_rows(&self, ids: &[String]) -> Vec<TerminalSidebarRow> {
         let all: Vec<(&String, &CompanionTerminal)> =
             self.engine.companion_terminals.iter().collect();
-        ids.iter()
-            .filter_map(|id| self.engine.companion_terminals.get_key_value(id))
-            .map(|(id, terminal)| {
-                let standalone = match terminal.owner.as_ref() {
-                    dux_core::model::TerminalOwnerRef::Standalone => true,
-                    dux_core::model::TerminalOwnerRef::Session(_)
-                    | dux_core::model::TerminalOwnerRef::Project(_) => false,
-                };
-                let display_title = dux_core::terminal_title::terminal_foreground_display(
-                    terminal.foreground_cmd.as_deref(),
-                )
-                .map(|_| {
-                    let siblings = all
-                        .iter()
-                        .filter(|(other_id, other)| {
-                            *other_id != id && other.owner == terminal.owner
-                        })
-                        .map(|(_, other)| other.foreground_cmd.as_deref())
-                        .collect::<Vec<_>>();
-                    dux_core::terminal_title::terminal_title(
-                        &terminal.label,
+        let mut rows: Vec<TerminalSidebarRow> = ids
+            .iter()
+            .filter_map(|id| self.closing_sidebar_row(id))
+            .collect();
+        rows.extend(
+            ids.iter()
+                .filter_map(|id| self.engine.companion_terminals.get_key_value(id))
+                .map(|(id, terminal)| {
+                    let standalone = match terminal.owner.as_ref() {
+                        dux_core::model::TerminalOwnerRef::Standalone => true,
+                        dux_core::model::TerminalOwnerRef::Session(_)
+                        | dux_core::model::TerminalOwnerRef::Project(_) => false,
+                    };
+                    let display_title = dux_core::terminal_title::terminal_foreground_display(
                         terminal.foreground_cmd.as_deref(),
-                        &siblings,
                     )
-                });
-                TerminalSidebarRow {
-                    id: (*id).clone(),
-                    tabs: self.terminal_row_tabs(id),
-                    display_title,
-                    owner_name: self.terminal_owner_label(terminal),
-                    standalone,
-                }
-            })
-            .collect()
+                    .map(|_| {
+                        let siblings = all
+                            .iter()
+                            .filter(|(other_id, other)| {
+                                *other_id != id && other.owner == terminal.owner
+                            })
+                            .map(|(_, other)| other.foreground_cmd.as_deref())
+                            .collect::<Vec<_>>();
+                        dux_core::terminal_title::terminal_title(
+                            &terminal.label,
+                            terminal.foreground_cmd.as_deref(),
+                            &siblings,
+                        )
+                    });
+                    TerminalSidebarRow {
+                        id: (*id).clone(),
+                        tabs: self.terminal_row_tabs(id),
+                        display_title,
+                        owner_name: self.terminal_owner_label(terminal),
+                        standalone,
+                        closing: false,
+                    }
+                }),
+        );
+        rows
+    }
+
+    /// The list row of a terminal row whose every tab is closing, named by its
+    /// first tab `id`; `None` for any other.
+    fn closing_sidebar_row(&self, id: &str) -> Option<TerminalSidebarRow> {
+        let dux_core::engine::ClosingShell::Terminal(terminal) = self.engine.closing_state(id)?
+        else {
+            return None;
+        };
+        // The owner is read the way the list's search reads it.
+        let owner_name = self.closing_owner_label(id, &terminal.owner);
+        let standalone = match &terminal.owner {
+            dux_core::model::TerminalOwner::Standalone => true,
+            dux_core::model::TerminalOwner::Project(_)
+            | dux_core::model::TerminalOwner::Session(_) => false,
+        };
+        // Named as its card and its pane name it, where an idle live row reads
+        // a plain "Terminal".
+        let name = self
+            .engine
+            .terminal_row_id(id)
+            .and_then(|row| self.engine.closing_row_keys(row))
+            .map_or(terminal.label.as_str(), |keys| keys.name);
+        Some(TerminalSidebarRow {
+            id: id.to_string(),
+            tabs: self.terminal_row_strip_tabs(id),
+            display_title: Some(name.to_string()),
+            owner_name,
+            standalone,
+            closing: true,
+        })
     }
 
     fn agent_sidebar_items(
@@ -4353,7 +4427,7 @@ impl App {
             return (area, None);
         };
         let session_id = session.id.clone();
-        let tab_ids = self.session_tab_ids(&session_id);
+        let tab_ids = self.strip_tab_ids(&session_id);
         // One label row above the pane; the pane's own border opens under the
         // active tab.
         if !self.strips_shown() || area.height < 4 || area.width < MIN_FOLDER_STRIP_WIDTH {
@@ -4466,11 +4540,7 @@ impl App {
                 break;
             }
             let is_active = items[i].id == focused_id;
-            let label_style = self.theme.title_style(if is_active {
-                FocusState::Focused
-            } else {
-                FocusState::Unfocused
-            });
+            let label_style = self.pill_label_style(&items[i], focused_id);
             let edge_style = self.theme.border_style(focused);
             let ord_w = seg_ord_w[i];
             let right_edge = x + seg_w[i] - 2;
@@ -4524,6 +4594,20 @@ impl App {
         (regions, opening)
     }
 
+    /// A pill's label style: the title's, focused on the pill of `focused_id`,
+    /// in the detached tone while it is closing.
+    fn pill_label_style(&self, item: &TabStripItem, focused_id: &str) -> Style {
+        let style = self.theme.title_style(if item.id == focused_id {
+            FocusState::Focused
+        } else {
+            FocusState::Unfocused
+        });
+        match item.life {
+            PillLife::Open => style,
+            PillLife::Closing => style.fg(self.theme.session_detached),
+        }
+    }
+
     /// The full-order source and hovered indexes of a drag on `strip`, when a
     /// drop there would move the tab; a scrolled strip still knows the direction.
     fn tab_drag_landing(&self, strip: PillStrip, items: &[TabStripItem]) -> Option<(usize, usize)> {
@@ -4538,38 +4622,47 @@ impl App {
 
     /// One pill's worth of state per tab; each animation predicate carries the same
     /// Active guard `any_row_animating` uses, or an unpolled animation freezes mid-cycle.
-    fn tab_strip_items(&self, session: &AgentSession, tab_ids: &[String]) -> Vec<TabStripItem> {
-        let providers: Vec<String> = tab_ids
+    pub(super) fn tab_strip_items(
+        &self,
+        session: &AgentSession,
+        strip: &[String],
+    ) -> Vec<TabStripItem> {
+        let tab_ids: Vec<&String> = strip.iter().filter(|id| !self.is_closing(id)).collect();
+        let numbered = self.engine.tab_strip_labels(SessionIdRef::new(&session.id));
+        let labels: Vec<String> = strip
             .iter()
-            .map(|id| self.tab_provider_label(session, id))
-            .collect();
-        let keyed: Vec<(&str, i64)> = tab_ids
-            .iter()
-            .zip(&providers)
-            .map(|(id, provider)| {
-                (
-                    provider.as_str(),
-                    self.engine.tab_created_ms(session, TabIdRef::new(id)),
-                )
+            .map(|id| {
+                numbered
+                    .iter()
+                    .find(|(tab_id, _)| tab_id.as_str() == id.as_str())
+                    .map_or_else(
+                        || self.tab_provider_label(session, id),
+                        |(_, label)| label.clone(),
+                    )
             })
             .collect();
-        let labels: Vec<String> = tab_labels(&keyed);
         let session_active = matches!(session.status, crate::model::SessionStatus::Active);
         let attention_on = self.engine.config.ui.attention_indicator && session_active;
         let glyph_tone = self.theme.session_dot(session.status).1;
         let session_ref = SessionIdRef::new(&session.id);
-        tab_ids
+        strip
             .iter()
             .zip(labels)
-            .map(|(id, label)| TabStripItem {
-                working: session_active && self.engine.is_agent_streaming(id),
-                needs_attention: attention_on && self.engine.tab_needs_attention(id),
-                failed: self.engine.tab_status(id).failed.filter(|_| session_active),
-                pinned: tab_ids.len() >= 2
-                    && self.engine.is_slot_tab_of(session_ref, TabIdRef::new(id)),
-                id: id.clone(),
-                label,
-                glyph_tone,
+            .map(|(id, label)| {
+                if self.is_closing(id) {
+                    return TabStripItem::closing(id, &label, glyph_tone);
+                }
+                TabStripItem {
+                    working: session_active && self.engine.is_agent_streaming(id),
+                    needs_attention: attention_on && self.engine.tab_needs_attention(id),
+                    failed: self.engine.tab_status(id).failed.filter(|_| session_active),
+                    pinned: tab_ids.len() >= 2
+                        && self.engine.is_slot_tab_of(session_ref, TabIdRef::new(id)),
+                    id: id.clone(),
+                    label,
+                    glyph_tone,
+                    life: PillLife::Open,
+                }
             })
             .collect()
     }
@@ -4593,6 +4686,11 @@ impl App {
         (blink, spinner_idx): (BlinkPhase, usize),
         label_style: Style,
     ) {
+        if item.life == PillLife::Closing {
+            cell.set_symbol(crate::theme::CLOSING_GLYPH)
+                .set_style(Style::default().fg(self.theme.session_detached));
+            return;
+        }
         match tab_activity_glyph(item.cue(), blink, spinner_idx) {
             TabActivityGlyph::Blank => {
                 cell.set_symbol(" ").set_style(label_style);
@@ -5295,6 +5393,13 @@ impl App {
         cover: CardCover,
         scrollback_offset: usize,
     ) -> Line<'static> {
+        let part = match context.active_surface {
+            SessionSurface::Agent => CenterPart::Main,
+            SessionSurface::Terminal => CenterPart::Dock,
+        };
+        if let Some(id) = self.part_closing_id(part) {
+            return self.closing_hint_line(&id, width);
+        }
         if context.is_input && self.scroll_mode_active() {
             self.scroll_mode_cue_line(width)
         } else if cover == CardCover::Covered {
@@ -5538,6 +5643,8 @@ impl App {
 
         if rendered_content {
             self.welcome_logo.visible = false;
+        } else if let Some(id) = self.part_closing_id(part) {
+            self.render_closing_card(frame, term_area, &id);
         } else {
             self.render_terminal_empty_state(frame, term_area, &context);
         }
@@ -6427,8 +6534,17 @@ impl App {
         let card_key = covered && matches!(ctx, HintContext::Center);
         let plain_folder = self.selected_session_is_plain_folder();
         let standalone = self.selected_session_is_standalone();
+        // A closing terminal or tab shows its card: nothing types into it, shows
+        // it fullscreen or starts it. Beside a stopped agent the reconnect key
+        // still starts the agent.
+        let closing_shown = matches!(ctx, HintContext::Center)
+            && self.part_closing_id(self.focused_part()).is_some();
+        let starts_the_agent = self.selected_agent_stopped_beside_dock();
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
+                || closing_shown
+                    && (matches!(action, Action::FocusAgent | Action::ToggleFullscreen)
+                        || action == Action::ReconnectAgent && !starts_the_agent)
                 || card_key && action == Action::FocusAgent
                 || plain_folder && Self::is_git_only_action(action)
                 || standalone && Self::is_standalone_absent_action(action))
@@ -10209,45 +10325,15 @@ impl App {
         };
     }
 
-    fn render_confirm_delete_terminal_prompt(&mut self, frame: &mut Frame<'_>) {
-        let PromptState::ConfirmDeleteTerminal {
-            terminal_id,
-            terminal_label,
-            foreground_cmd,
-            focus,
-            attached,
-            whole_row,
-        } = &self.prompt
-        else {
-            return;
-        };
-        // A row's tabs are read as they are now, so a tab that closed while the
-        // dialog is up is not counted.
-        let row_tabs = whole_row
-            .as_ref()
-            .map(|row| self.open_terminal_row_tabs(&row.row_id));
-        let several = row_tabs.as_ref().map_or(0, Vec::len) > 1;
-        let label = row_tabs
-            .as_ref()
-            .and_then(|tabs| tabs.first())
-            .and_then(|first| self.engine.companion_terminals.get(first))
-            .map_or_else(|| terminal_label.clone(), |first| first.label.clone());
-        let tab_count = if several {
-            row_tabs.as_ref().map_or(1, Vec::len)
-        } else {
-            1
-        };
-        let (title, act_verb) = if several {
-            ("Close Terminal Tabs", format!("Close {tab_count} tabs"))
-        } else {
-            ("Close Terminal", "Close terminal".to_string())
-        };
-        let mut lines = self.prose_body(&dux_core::terminal_prose::close_terminal_prose(
-            &label, tab_count,
-        ));
-        // Only a foreground program earns a kill warning: closing an idle
-        // terminal ends the bare shell, which is not worth one.
-        let running: Vec<Prose> = match row_tabs.as_ref() {
+    /// What closing kills, a sentence per program running in the foreground:
+    /// closing an idle terminal ends the bare shell, which is not worth one.
+    fn terminal_kill_warnings(
+        &self,
+        row_tabs: Option<&[String]>,
+        terminal_id: &str,
+        foreground_cmd: Option<&str>,
+    ) -> Vec<Prose> {
+        match row_tabs {
             Some(tabs) => tabs
                 .iter()
                 .filter_map(|tab| self.engine.companion_terminals.get(tab))
@@ -10264,14 +10350,70 @@ impl App {
                 self.engine
                     .companion_terminals
                     .get(terminal_id)
-                    .map_or(foreground_cmd.as_deref(), |terminal| {
+                    .map_or(foreground_cmd, |terminal| {
                         terminal.foreground_cmd.as_deref()
                     }),
             )
             .map(|command| dux_core::terminal_prose::terminal_running_prose(&command, None))
             .into_iter()
             .collect(),
+        }
+    }
+
+    fn render_confirm_delete_terminal_prompt(&mut self, frame: &mut Frame<'_>) {
+        let PromptState::ConfirmDeleteTerminal {
+            terminal_id,
+            terminal_label,
+            foreground_cmd,
+            focus,
+            attached,
+            whole_row,
+            on_closing,
+        } = &self.prompt
+        else {
+            return;
         };
+        // The counts the dialog opened with: it closes itself once they change.
+        let row_tabs = whole_row
+            .as_ref()
+            .map(|row| self.open_terminal_row_tabs(&row.row_id));
+        let closing = whole_row.as_ref().map_or(0, |row| row.closing);
+        let live = whole_row.as_ref().map_or(1, |row| row.open);
+        let label = row_tabs
+            .as_ref()
+            .and_then(|tabs| tabs.first())
+            .and_then(|first| self.engine.companion_terminals.get(first))
+            .map_or_else(|| terminal_label.clone(), |first| first.label.clone());
+        let tab_count = if whole_row.is_some() {
+            live + closing
+        } else {
+            1
+        };
+        let force_only = match on_closing {
+            dux_core::engine::OnClosing::ForceStop => true,
+            dux_core::engine::OnClosing::Leave => whole_row.is_some() && live == 0,
+        };
+        let (title, act_verb) = match (force_only, tab_count > 1) {
+            (true, false) => ("Force-Stop Terminal", "Force-stop".to_string()),
+            (true, true) => ("Force-Stop Terminal Tabs", "Force-stop".to_string()),
+            (false, true) => ("Close Terminal Tabs", format!("Close {tab_count} tabs")),
+            (false, false) => ("Close Terminal", "Close terminal".to_string()),
+        };
+        let mut lines = self.prose_body(&if force_only {
+            dux_core::closing_prose::force_stop_terminal_prose(&label, tab_count)
+        } else {
+            dux_core::terminal_prose::close_terminal_prose(&label, tab_count)
+        });
+        let mut running = self.terminal_kill_warnings(
+            row_tabs.as_deref(),
+            terminal_id,
+            foreground_cmd.as_deref(),
+        );
+        if force_only {
+            running.push(dux_core::closing_prose::force_stop_terminal_note());
+        } else if closing > 0 {
+            running.push(dux_core::closing_prose::row_closing_tabs_note(closing));
+        }
         let inner_width = confirm_inner_width(frame.area());
         for warning in &running {
             lines.push(Line::from(""));
@@ -10319,10 +10461,15 @@ impl App {
             on_close,
             focus,
             attached,
+            on_closing,
         } = &self.prompt
         else {
             return;
         };
+        if *on_closing == dux_core::engine::OnClosing::ForceStop {
+            self.render_confirm_force_stop_tab_prompt(frame);
+            return;
+        }
         // Closing the agent's last LIVE tab detaches the agent; count by liveness,
         // not tab count, since a reopened agent can have tabs and no process.
         let live_tabs = self
@@ -10385,6 +10532,62 @@ impl App {
             frame,
             &ConfirmDialog {
                 title: "Close Tab",
+                body: lines,
+                controls_height: 0,
+                cancel,
+                act,
+                reserve_labels: &[],
+            },
+        );
+        self.overlay_layout.active = OverlayMouseLayout::ConfirmCloseTab {
+            cancel_button: layout.cancel,
+            confirm_button: layout.act,
+        };
+    }
+
+    /// The confirmation of a force-stop of a closing tab, in the close dialog's
+    /// frame and buttons.
+    fn render_confirm_force_stop_tab_prompt(&mut self, frame: &mut Frame<'_>) {
+        let PromptState::ConfirmCloseTab {
+            session_id,
+            provider_label,
+            focus,
+            attached,
+            ..
+        } = &self.prompt
+        else {
+            return;
+        };
+        let agent_name = self
+            .engine
+            .session_by_id(session_id)
+            .map_or_else(|| session_id.clone(), AgentSession::display_label);
+        let mut lines = self.prose_body(&dux_core::closing_prose::force_stop_tab_prose(
+            provider_label,
+            &agent_name,
+        ));
+        lines.push(Line::from(""));
+        lines.extend(self.hanging_prose_lines(
+            &dux_core::closing_prose::force_stop_tab_note(),
+            Style::default().fg(self.theme.warning_fg),
+            " ",
+            confirm_inner_width(frame.area()),
+        ));
+        lines.extend(self.attached_section(attached, confirm_inner_width(frame.area())));
+        let confirm_label = guarded_confirm_label("Force-stop", attached);
+        let (cancel, act) = confirm_focus_buttons(
+            *focus,
+            ButtonPressedTarget::ConfirmCloseTabCancel,
+            (
+                &confirm_label,
+                ButtonKind::Danger,
+                ButtonPressedTarget::ConfirmCloseTabConfirm,
+            ),
+        );
+        let layout = self.render_confirm_dialog(
+            frame,
+            &ConfirmDialog {
+                title: "Force-Stop Tab",
                 body: lines,
                 controls_height: 0,
                 cancel,
@@ -15470,7 +15673,11 @@ impl App {
             dux_core::pty_owners::RowKey::Terminal(_)
         );
         TerminalRowContent {
-            facts: dux_core::row_state::TerminalRowFacts { working, typing },
+            facts: dux_core::row_state::TerminalRowFacts {
+                working,
+                typing,
+                closing: row.closing,
+            },
             spinner,
             display_title: row.display_title.as_deref(),
             owner_name: &row.owner_name,
@@ -15998,7 +16205,12 @@ impl App {
                 remote_viewers_segment(self.pty_browser_count(&self.focused_tab_id(&session.id)))
                     .map_or_default(|segment| format!(" · {segment}"));
             let base = format!("{base}{remote}");
-            let count = self.visible_dock_terminal_ids(&session.id).len();
+            // Its terminals that run: a closing one is no longer one of them.
+            let count = self
+                .visible_dock_terminal_ids(&session.id)
+                .iter()
+                .filter(|id| !self.is_closing(id))
+                .count();
             if count > 0 {
                 return format!("{base} (+ {})", count_of(count, "terminal"));
             }
@@ -16272,14 +16484,19 @@ fn terminal_row_lines(
     } = content;
     // The glyph's shape encodes state (typing caret, running spinner, else the
     // steady dot); its color stays the neutral identity color, never the live-state one.
-    let glyph = if facts.typing {
-        crate::theme::TYPING_GLYPH.to_string()
-    } else if facts.working {
-        spinner.to_string()
-    } else {
-        crate::theme::DOT_GLYPH.to_string()
+    let state = dux_core::row_state::terminal_row_state(facts);
+    let glyph = match state {
+        dux_core::row_state::RowState::Closing => crate::theme::CLOSING_GLYPH.to_string(),
+        _ if facts.typing => crate::theme::TYPING_GLYPH.to_string(),
+        _ if facts.working => spinner.to_string(),
+        _ => crate::theme::DOT_GLYPH.to_string(),
     };
-    let base_color = theme.session_active;
+    let closing = state == dux_core::row_state::RowState::Closing;
+    let base_color = if closing {
+        theme.session_detached
+    } else {
+        theme.session_active
+    };
     // A running terminal names the row with its display title; an idle one reads
     // a plain "Terminal", since the owner and row order already tell them apart.
     let primary = match display_title {
@@ -16301,7 +16518,8 @@ fn terminal_row_lines(
     let muted = theme.provider_label_fg;
     // The state word comes from the core's `row_state::terminal_row_state`, twin
     // of the web's `terminalStateWord`; a terminal is "Running" where an agent is "Working".
-    let word = match dux_core::row_state::terminal_row_state(facts) {
+    let word = match state {
+        dux_core::row_state::RowState::Closing => "Closing",
         dux_core::row_state::RowState::Typing => "Typing",
         dux_core::row_state::RowState::Busy => TERMINAL_WORKING_WORD,
         _ => "Idle",
@@ -16316,6 +16534,8 @@ fn terminal_row_lines(
                 dux_core::working_cue::pulse_step(elapsed),
             ),
         )
+    } else if closing {
+        (word.to_string(), theme.session_detached)
     } else if facts.typing {
         (word.to_string(), theme.session_typing)
     } else {
@@ -19073,6 +19293,7 @@ mod tests {
                         facts: dux_core::row_state::TerminalRowFacts {
                             working: true,
                             typing: false,
+                            closing: false,
                         },
                         spinner: '⠇',
                         display_title: Some("cargo test"),
@@ -19154,6 +19375,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: false,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⡆',
                 display_title: None,
@@ -19193,6 +19415,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: true,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⠇',
                 display_title: Some("cargo test"),
@@ -19246,6 +19469,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: true,
                     typing: true,
+                    closing: false,
                 },
                 spinner: '⠋',
                 display_title: Some("vim"),
@@ -19283,6 +19507,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: false,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⡆',
                 display_title: None,
@@ -20861,6 +21086,7 @@ mod tests {
         let session_id = app.engine.sessions[0].id.clone();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
         app.prompt = PromptState::ConfirmCloseTab {
+            on_closing: dux_core::engine::OnClosing::Leave,
             attached: Vec::new(),
             session_id,
             tab_id: slot_tab,
@@ -23028,6 +23254,7 @@ mod tests {
         let spinner = crate::theme::SPINNER_FRAMES[3];
         let glyph = |working: bool, needs_attention: bool, blink: BlinkPhase| {
             let item = TabStripItem {
+                life: PillLife::Open,
                 id: "tab".to_string(),
                 label: "claude".to_string(),
                 working,
@@ -23077,6 +23304,7 @@ mod tests {
     #[test]
     fn a_failed_tab_blinks_its_own_dot_below_needs_you() {
         let item = |working: bool, needs_attention: bool| TabStripItem {
+            life: PillLife::Open,
             id: "tab".to_string(),
             label: "claude".to_string(),
             working,
@@ -25923,6 +26151,7 @@ mod tests {
         fn overlay_text(foreground_cmd: Option<String>) -> String {
             let mut app = test_app(default_bindings());
             app.prompt = PromptState::ConfirmDeleteTerminal {
+                on_closing: dux_core::engine::OnClosing::Leave,
                 attached: Vec::new(),
                 whole_row: None,
                 terminal_id: "term-1".to_string(),
@@ -26902,6 +27131,7 @@ mod tests {
                     facts: dux_core::row_state::TerminalRowFacts {
                         working: false,
                         typing: false,
+                        closing: false,
                     },
                     spinner: '⡆',
                     display_title: None,

@@ -19,6 +19,7 @@ import {
   shouldShowTabStrip,
   slotTabIdOf,
   slotTabTargetId,
+  agentTabNames,
   tabLabels,
   tabProseLabel,
 } from "./agentTabs"
@@ -26,6 +27,7 @@ import { branchDriftOf } from "@/lib/agentWorkspace"
 import type { Spine } from "./workspaceApi"
 import type { SelectedTarget } from "./store"
 import type { AgentTabView, SessionView } from "./types"
+import { TAB_LABEL_CASES, tabLabelSession } from "@/test/closingTabNames"
 
 // A minimal AgentTabView for the pure helpers (only `provider` matters here).
 function tab(provider: string): AgentTabView {
@@ -431,6 +433,34 @@ describe("tabProseLabel", () => {
   it("is undefined for a tab the session does not have", () => {
     expect(tabProseLabel([{ ...tab("codex"), id: "t1" }], "nope")).toBeUndefined()
   })
+
+  it("numbers over the closing tabs too, and names a closing tab", () => {
+    const tabs = [{ ...tab("codex"), id: "t2", created_at_ms: 2 }]
+    const closing = [
+      { id: "t1", provider: "codex", label: "codex", created_at_ms: 1, open_tabs_before: 0 },
+    ]
+    expect(tabProseLabel(tabs, "t2", closing)).toBe("Codex 2")
+    expect(tabProseLabel(tabs, "t1", closing)).toBe("Codex")
+  })
+})
+
+// The other half of the pin in dux-core's `agent_tabs.rs`: the open tabs are
+// numbered by the browser over the strip as drawn, and each closing tab reads
+// the label the server sends for it.
+describe("agentTabNames", () => {
+  it.each(TAB_LABEL_CASES.map((c) => [c.what, c] as const))(
+    "names the strip as the server does where %s",
+    (_what, c) => {
+      const session = tabLabelSession(c)
+      const closing = session.closing_tabs ?? []
+      const names = agentTabNames(session.tabs, closing)
+      const byId = new Map([
+        ...session.tabs.map((t, i) => [t.id, names.open[i]] as const),
+        ...closing.map((t, i) => [t.id, names.closing[i]] as const),
+      ])
+      expect(c.labels.map((_, i) => byId.get(`t${i}`))).toEqual(c.labels)
+    },
+  )
 })
 
 // MIRROR of dux-core `agent_tabs.rs` `ONLY_TAB_CLOSE_REFUSAL`, pinned as a
@@ -613,6 +643,17 @@ describe("slotSuccessorLabel", () => {
     const slot = extraTab("t2", true)
     const session = sessionWithSlot("t2", [extraTab("t1", true), slot, extraTab("t3", true)])
     expect(slotSuccessorLabel(session, slot)).toBe("Codex")
+  })
+
+  it("names the next tab as the strip numbers it while another tab is closing", () => {
+    const slot = { ...extraTab("t2", true), created_at_ms: 2 }
+    const session: SessionView = {
+      ...sessionWithSlot("t2", [slot, { ...extraTab("t3", true), created_at_ms: 3 }]),
+      closing_tabs: [
+        { id: "t1", provider: "codex", label: "codex", created_at_ms: 1, open_tabs_before: 0 },
+      ],
+    }
+    expect(slotSuccessorLabel(session, slot)).toBe("Codex 3")
   })
 
   it("names nobody when an extra tab closes", () => {

@@ -1,4 +1,4 @@
-import { ExternalLink, FileCode2, X } from "lucide-react"
+import { ExternalLink, FileCode2, OctagonX, X } from "lucide-react"
 
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
@@ -15,10 +15,12 @@ import {
   openDeleteTerminal,
   openDeleteTerminalRow,
   openEditor,
+  openForceStopClosing,
   standaloneEditorHash,
   useDux,
 } from "@/lib/store"
 import { ownerSessionId } from "@/lib/terminalOwner"
+import { closingTerminalOf, closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { TerminalOwnerRef } from "@/lib/store"
 
@@ -42,16 +44,57 @@ export function TerminalActionsMenu({
   const editorRoot = editorRootForTarget({ kind: "terminal", terminalId, owner })
   // A terminal just created is on screen before the workspace lists it, and
   // its close confirm has nothing to confirm until then, so Close… waits.
-  const terminals = useDux().spine?.terminals
+  const spine = useDux().spine
+  const terminals = spine?.terminals
   const listed = spineListsTerminal(terminals, terminalId)
-  // Close… closes every tab of a terminal row, through one confirmation.
+  // Close… closes every tab of a terminal row, through one confirmation, its
+  // tabs already closing counted with it.
   const row = terminals?.find((t) => t.id === terminalId)?.row
-  const closeRow = row !== undefined && row.tab_count > 1 ? row.id : null
+  const drawnTabs =
+    row === undefined
+      ? 1
+      : row.tab_count + rowClosingTerminals(closingTerminalsOf(spine), row.id).length
+  const closeRow = row !== undefined && drawnTabs > 1 ? row.id : null
   const sessionId = ownerSessionId(owner)
   const changeReason = usePartChangeReason()(
     sessionId !== null ? { sessionId } : { terminalId },
   )
   const closeReason = useMenuReason(reasonAbove === undefined ? changeReason : null)
+  // A closing terminal has no shell for an editor to find its folder by; what
+  // is left to do to it is to stop it now, as its card offers, or to close its
+  // whole row while the row still has open tabs, which force-stops it too.
+  const closing = closingTerminalOf(spine, terminalId)
+  if (closing !== undefined) {
+    const closingRow = closing.row?.id
+    const openRow =
+      closingRow !== undefined && terminals?.some((t) => t.row?.id === closingRow) === true
+        ? closingRow
+        : null
+    return (
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>{MENU_GROUP_LABELS.terminal}</DropdownMenuLabel>
+        <DropdownMenuItem
+          disabled={changeReason !== null}
+          aria-describedby={closeReason.describedBy ?? reasonAbove?.describedBy}
+          onClick={() => openForceStopClosing({ kind: "terminal", terminalId })}
+        >
+          <OctagonX />
+          Force stop…
+        </DropdownMenuItem>
+        {openRow !== null ? (
+          <DropdownMenuItem
+            disabled={changeReason !== null}
+            aria-describedby={closeReason.describedBy ?? reasonAbove?.describedBy}
+            onClick={() => openDeleteTerminalRow(openRow)}
+          >
+            <X />
+            Close…
+          </DropdownMenuItem>
+        ) : null}
+        <MenuItemReason reason={closeReason} />
+      </DropdownMenuGroup>
+    )
+  }
   return (
     <DropdownMenuGroup>
       {/* Placed inside `DropdownMenuGroup` so the primitive binds the heading

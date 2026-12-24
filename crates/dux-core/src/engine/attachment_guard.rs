@@ -249,7 +249,7 @@ impl Engine {
             Command::BeginDeleteSession { session_id, .. } => self.agent_scope(session_id),
             Command::RemoveProject { project_id, .. }
             | Command::DeleteProject { project_id, .. } => self.project_scope(project_id),
-            Command::DeleteTerminal { terminal_id } => {
+            Command::DeleteTerminal { terminal_id, .. } => {
                 return self
                     .reserve_destruction_judging(
                         &self.pty_row_scope(terminal_id),
@@ -257,7 +257,7 @@ impl Engine {
                     )
                     .map(Some);
             }
-            Command::DeleteTerminalRow { row_id } => self.terminal_row_scope(row_id),
+            Command::DeleteTerminalRow { row_id, .. } => self.terminal_row_scope(row_id),
             Command::DispatchAgentLaunch { request } => {
                 return self.reserve_nonempty(self.launch_conflict_scope(&request.session.id));
             }
@@ -637,6 +637,7 @@ mod tests {
         let outcome = engine
             .apply(crate::engine::Command::DeleteTerminal {
                 terminal_id: terminal_id.to_string(),
+                force: false,
             })
             .map(|_| ())
             .map_err(|refused| refused.to_string());
@@ -710,6 +711,7 @@ mod tests {
         let refused = engine
             .apply(crate::engine::Command::DeleteTerminalRow {
                 row_id: row.clone(),
+                force: false,
             })
             .map(|_| ())
             .expect_err("refused")
@@ -727,11 +729,13 @@ mod tests {
         engine
             .apply(crate::engine::Command::DeleteTerminalRow {
                 row_id: row.clone(),
+                force: false,
             })
             .expect("forced");
         engine.dispatch_policy = None;
-        assert!(engine.terminal_rows.get(&row).is_none());
+        assert!(!engine.companion_terminals.contains_key(&standalone));
         assert!(!engine.companion_terminals.contains_key(&second));
+        assert!(engine.terminal_row_is_closing(&row));
     }
 
     /// Closing or stopping one of an agent's tabs is judged against the whole
@@ -763,6 +767,7 @@ mod tests {
             WireCommand::CloseAgentTab {
                 session_id: "s1".to_string(),
                 tab_id: "s1-tab2".to_string(),
+                force: false,
             },
             WireCommand::StopAgentTab {
                 session_id: "s1".to_string(),

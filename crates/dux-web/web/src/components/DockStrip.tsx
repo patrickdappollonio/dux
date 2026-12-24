@@ -23,17 +23,21 @@ import { layoutControls } from "@/components/stackLayoutControls"
 import {
   createTerminal,
   openDeleteTerminal,
+  openForceStopClosing,
   reorderDock,
   selectTerminal,
 } from "@/lib/store"
 import type { RowBlock } from "@/lib/paneCover"
 import { terminalTitle } from "@/lib/terminals"
-import type { TerminalView } from "@/lib/types"
+import { ClosingTabPill } from "@/components/ClosingTabPill"
+import { drawnDock } from "@/lib/closing"
+import type { ClosingTerminalView, TerminalView } from "@/lib/types"
 
 // An agent's sortable terminal dock strip with per-terminal actions and desktop layout controls.
 export function DockStrip({
   sessionId,
   terminals,
+  closing = [],
   activeTerminal,
   layout,
   onLayoutAction,
@@ -41,6 +45,10 @@ export function DockStrip({
 }: {
   sessionId: string
   terminals: TerminalView[]
+  /** The agent's terminals a person closed whose shell has not exited yet,
+   * drawn where their manual order puts them. */
+  closing?: readonly ClosingTerminalView[]
+  /** The terminal on screen, open or closing. */
   activeTerminal: string | null
   /** A terminal just created that the workspace does not list yet: its pill
    * has no menu until it does, because its close confirm has nothing to show. */
@@ -50,9 +58,11 @@ export function DockStrip({
   onLayoutAction?: (action: LayoutAction) => void
 }) {
   const ids = terminals.map((t) => t.id)
-  const attachStrip = useKeepCueClocks(ids.join("\n"))
+  const drawn = drawnDock(terminals, closing)
+  const attachStrip = useKeepCueClocks(drawn.map((d) => d.item.id).join("\n"))
   const block = useAgentChangeBlockById(sessionId)
   const device = useRowDriverLabel({ sessionId })
+  const changeReason = block === null ? null : agentChangeBlockReason(block, device)
   return (
     <TabStrip
       label="Terminals"
@@ -74,18 +84,31 @@ export function DockStrip({
         onReorder={(next) => reorderDock(sessionId, next)}
         disabled={block !== null}
       >
-        {terminals.map((terminal) => (
-          <TerminalTabPill
-            key={terminal.id}
-            terminal={terminal}
-            label={terminalTitle(terminal, terminals)}
-            active={terminal.id === activeTerminal}
-            onSelect={() => selectTerminal(terminal.id, { kind: "session", sessionId })}
-            onClose={() => openDeleteTerminal(terminal.id)}
-            changeReason={block === null ? null : agentChangeBlockReason(block, device)}
-            withMenu={terminal.id !== unlisted}
-          />
-        ))}
+        {drawn.map(({ kind, item }) =>
+          kind === "closing" ? (
+            <ClosingTabPill
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, { kind: "session", sessionId })}
+              menuLabel="Terminal actions"
+              changeReason={changeReason}
+              onForceStop={() => openForceStopClosing({ kind: "terminal", terminalId: item.id })}
+            />
+          ) : (
+            <TerminalTabPill
+              key={item.id}
+              terminal={item}
+              label={terminalTitle(item, terminals)}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, { kind: "session", sessionId })}
+              onClose={() => openDeleteTerminal(item.id)}
+              changeReason={changeReason}
+              withMenu={item.id !== unlisted}
+            />
+          ),
+        )}
       </SortableStrip>
     </TabStrip>
   )
