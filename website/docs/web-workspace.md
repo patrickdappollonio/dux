@@ -459,7 +459,7 @@ On a device with touch, the terminal pane's menu also has **Select text**. It la
 
 ![A phone showing a terminal with the select-text mode on: two lines are highlighted, and the pane's control strip shows Copy and Done.](/screens/phone-select-text.png)
 
-- **On a phone,** **Copy** and **Done** take the place of the pane's other buttons. If you had folded those buttons away, they show while you select and fold away again after.
+- **On a phone,** **Copy** and **Done** take the place of the pane's other buttons, beside its menu and the switch between the agent and its terminals. If you had folded those buttons away, they show while you select and fold away again after.
 - **On a tablet or a computer with a touch screen,** the two buttons show only in theater, on the floating pill. Otherwise use your device's own **Copy**, and leave from the pane's menu.
 
 While you select:
