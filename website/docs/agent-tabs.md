@@ -291,11 +291,17 @@ back when dux starts again, and a start of it that is still waiting never runs.
 
 Closing a running tab or terminal asks its program to exit, the way closing a terminal
 window does, and most programs are gone at once. One that takes its time, or ignores the
-request, does not disappear while it is still running: its pill stays where it was and
-reads **Closing**, with a dotted circle (`◌`) in the color of a detached agent, until the
-program has exited, and so does the row of a project or standalone terminal in the list
-once every tab of it is closing. This works the same for an agent's tabs, an agent's
-terminals and project and standalone terminals, on both surfaces.
+request, does not disappear while it is still running: it stays where it was and reads
+**Closing**, with a dotted circle (`◌`) in the color of a detached agent, until the
+program has exited. A closing tab's pill reads it, and so does the row of a project or
+standalone terminal in the list once every tab of it is closing. This works the same for
+an agent's tabs, an agent's terminals and project and standalone terminals, on both
+surfaces. The one difference is a terminal whose strip is hidden, such as a terminal with
+no other tab:
+
+- **In the browser** its strip shows while it closes, so its pill reads Closing there too.
+- **In the terminal UI** the strip stays hidden, so its card says it is closing, and a
+  project or standalone terminal's row in the list reads Closing.
 
 ![A standalone terminal with two tabs in the browser: the second tab's pill reads Closing, and its card fills the pane where the terminal screen was, with a Force stop… button.](/screens/web-terminal-closing.png#full)
 
