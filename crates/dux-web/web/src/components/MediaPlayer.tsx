@@ -107,9 +107,12 @@ async function checkMediaFile(src: string): Promise<MediaFileCheck> {
   }
   if (outcome.kind === "no-answer") return { kind: "unreachable" }
   if (outcome.kind === "auth") return { kind: "signedOut" }
+  if (outcome.taken) return { kind: "file", version: outcome.reply.headers?.get("etag") ?? null }
   if (outcome.reason === "unknown") return { kind: "gone" }
   if (outcome.reason === "invalid") return { kind: "refused" }
-  return { kind: "file", version: outcome.taken ? (outcome.reply.headers?.get("etag") ?? null) : null }
+  const body = outcome.body
+  const said = typeof body === "object" && body !== null && "message" in body ? outcome.prose : null
+  return { kind: "unserved", said, retry: outcome.kind === "failed" || outcome.kind === "try-again" }
 }
 
 function PlayerAttempt({
@@ -159,6 +162,12 @@ function PlayerAttempt({
   // Whether the press now under way began while the bar was resting: it only
   // brings the bar back, and does not also play or pause.
   const revealOnly = useRef(false)
+  // What the pointer last pressed down on in the bar, until the click that ends
+  // the press; a click with no press before it came from a screen reader or
+  // voice control.
+  const pressedInBar = useRef<Element | null>(null)
+  // Whether a speed was picked in the speed menu now open.
+  const speedPicked = useRef(false)
   // Why it stopped, once dux has been asked; null until then.
   const [trouble, setTrouble] = useState<PlayerTrouble | null>(null)
   // The version of the file this player opened, to tell a changed file apart.
@@ -327,22 +336,33 @@ function PlayerAttempt({
     else void root.requestFullscreen().catch(() => {})
   }
 
-  // In full screen a control pressed with the pointer hands the focus back to
-  // the player, so nothing out of sight keeps it and the space bar plays and
-  // pauses; a control the keyboard pressed keeps it.
-  function returnFocusAfterPress(event: React.MouseEvent<HTMLDivElement>) {
+  // In full screen the focus goes back to the player, so nothing out of sight
+  // keeps it and the space bar plays and pauses.
+  function handFocusBack() {
     const root = rootRef.current
-    if (root === null || document.fullscreenElement !== root || lastInputKey) return
-    // The speed menu takes the focus when it opens and hands it back when it closes.
-    if (event.target instanceof Element && event.target.closest("[role=menu], [aria-haspopup]") !== null) return
-    root.focus()
+    if (root !== null && document.fullscreenElement === root) root.focus()
   }
 
-  // Where the focus goes when the speed menu closes: to the player when the
-  // pointer picked in full screen, else back to its trigger.
+  // A control pressed with the pointer hands the focus back; one the keyboard,
+  // a screen reader or voice control pressed keeps it.
+  function returnFocusAfterPress(event: React.MouseEvent<HTMLDivElement>) {
+    const pressed = pressedInBar.current
+    pressedInBar.current = null
+    if (pressed === null || !(event.target instanceof Element)) return
+    const control = event.target.closest("button, a, [role=slider]")
+    if (control === null || !control.contains(pressed)) return
+    // The speed menu takes the focus when it opens and hands it back when it closes.
+    if (event.target.closest("[role=menu], [aria-haspopup]") !== null) return
+    handFocusBack()
+  }
+
+  // Where the focus goes when the speed menu closes in full screen: to the
+  // player once a speed is picked or the pointer closed it, else back to its
+  // trigger.
   function speedMenuFinalFocus(closeType: string): HTMLElement | true {
     const root = rootRef.current
-    if (root === null || document.fullscreenElement !== root || closeType === "keyboard") return true
+    if (root === null || document.fullscreenElement !== root) return true
+    if (closeType === "keyboard" && !speedPicked.current) return true
     return root
   }
 
@@ -351,6 +371,13 @@ function PlayerAttempt({
     if (media === null) return
     media.playbackRate = next
     setRate(next)
+  }
+
+  // Every key counts, those the open speed menu keeps for itself included.
+  function onKeyDownCapture() {
+    setLastInputKey(true)
+    pressedInBar.current = null
+    stir()
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -364,8 +391,6 @@ function PlayerAttempt({
       if (fullscreen) event.stopPropagation()
       return
     }
-    setLastInputKey(true)
-    stir()
     if (playerKey(event, target)) return
     if (!fullscreen) return
     // In full screen the app behind is out of sight, so no key reaches it.
@@ -449,11 +474,20 @@ function PlayerAttempt({
         role="group"
         aria-label={`Player for ${name}`}
         tabIndex={0}
+        onKeyDownCapture={onKeyDownCapture}
+        // A menu item that held the focus goes without a blur, so the player
+        // taking the focus is what says it left the bar.
+        onFocus={(event) => {
+          if (event.target === event.currentTarget) setFocusInBar(false)
+        }}
         onKeyDown={onKeyDown}
         onPointerMove={stir}
-        onPointerDownCapture={() => {
+        onPointerDownCapture={(event) => {
           revealOnly.current = resting
           setLastInputKey(false)
+          const target = event.target
+          pressedInBar.current =
+            target instanceof Element && target.closest("[data-part=bar]") !== null ? target : null
           stir()
         }}
         className={cn(
@@ -543,6 +577,7 @@ function PlayerAttempt({
             onPick={(fraction) => {
               if (Number.isFinite(duration)) seekTo(fraction * duration)
             }}
+            onRelease={handFocusBack}
             onKeyDown={(event) => {
               if (event.key === "Home") seekTo(0)
               else if (event.key === "End" && Number.isFinite(duration)) seekTo(duration)
@@ -592,6 +627,7 @@ function PlayerAttempt({
                     valueNow={Math.round((muted ? 0 : volume) * 100)}
                     valueText={`${Math.round((muted ? 0 : volume) * 100)}%`}
                     onPick={changeVolume}
+                    onRelease={handFocusBack}
                     onKeyDown={(event) => {
                       const by =
                         event.key === "ArrowRight" || event.key === "ArrowUp"
@@ -610,8 +646,14 @@ function PlayerAttempt({
               )}
               <SpeedMenu
                 rate={rate}
-                onPick={changeRate}
-                onOpenChange={setMenuOpen}
+                onPick={(next) => {
+                  speedPicked.current = true
+                  changeRate(next)
+                }}
+                onOpenChange={(open) => {
+                  if (open) speedPicked.current = false
+                  setMenuOpen(open)
+                }}
                 finalFocus={speedMenuFinalFocus}
               />
               {canFullscreen && picture && (
@@ -706,6 +748,7 @@ function PlayerRange({
   valueText,
   hoverLabel,
   onPick,
+  onRelease,
   onKeyDown,
   size,
 }: {
@@ -718,6 +761,8 @@ function PlayerRange({
   valueText: string
   hoverLabel?: (fraction: number) => string | null
   onPick: (fraction: number) => void
+  // The pointer let go of the track, wherever it is now.
+  onRelease: () => void
   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void
   size: "scrubber" | "volume"
 }) {
@@ -766,11 +811,15 @@ function PlayerRange({
         if (dragging.current) onPick(fraction)
       }}
       onPointerUp={(event) => {
+        if (!dragging.current) return
         dragging.current = false
         event.currentTarget.releasePointerCapture(event.pointerId)
+        onRelease()
       }}
       onPointerCancel={() => {
+        if (!dragging.current) return
         dragging.current = false
+        onRelease()
       }}
       onPointerLeave={() => setHover(null)}
       className={cn(
@@ -817,7 +866,7 @@ function PlayerRange({
 
 // What the person reads when the player stops, and what they can do next.
 function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
-  switch (trouble) {
+  switch (trouble.kind) {
     case "unplayable":
       return prose`This browser can’t play ${chip(name)}. It may be in a format the browser has no decoder for, or the file may be damaged. You can download it and open it in another program.`
     case "changed":
@@ -825,14 +874,27 @@ function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
     case "gone":
       return prose`${chip(name)} is gone: it was moved or deleted while it was open. Retry once it is back.`
     case "interrupted":
-      return prose`${chip(name)} stopped loading part-way, though dux still has it as it was. Retry to load it again.`
+      return trouble.confirmed
+        ? prose`${chip(name)} stopped loading part-way, though dux still has it as it was. Retry to load it again.`
+        : prose`${chip(name)} stopped loading part-way. Retry to load it again.`
     case "refused":
       return prose`${chip(name)} can’t be read from here: dux serves only the files inside this folder, and this path leads outside it or into its git data.`
+    case "unserved":
+      if (trouble.said === null) return prose`dux could not serve ${chip(name)}.`
+      return prose`dux could not serve ${chip(name)}: ${typeof trouble.said === "string" ? [trouble.said] : trouble.said}`
     case "unreachable":
       return prose`dux could not be reached, so ${chip(name)} stopped loading. Check the connection to dux, then retry.`
     case "signedOut":
       return prose`This browser’s sign-in to dux ended, so ${chip(name)} stopped loading. Sign in again, then retry.`
   }
+}
+
+// Whether another try can help: never for a path dux will not serve from here,
+// nor for a refusal dux gave that another try would meet again.
+function offersRetry(trouble: PlayerTrouble): boolean {
+  if (trouble.kind === "refused") return false
+  if (trouble.kind === "unserved") return trouble.retry
+  return true
 }
 
 function Stopped({
@@ -859,12 +921,12 @@ function Stopped({
     <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
       <p className="max-w-md text-sm text-muted-foreground">{renderProse(stoppedWords(trouble, name))}</p>
       <div className="flex items-center gap-2">
-        {trouble === "unplayable" && (
+        {trouble.kind === "unplayable" && (
           <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
             Download
           </ActionButton>
         )}
-        <RetryButton onRetry={onRetry} />
+        {offersRetry(trouble) && <RetryButton onRetry={onRetry} />}
       </div>
     </div>
   )

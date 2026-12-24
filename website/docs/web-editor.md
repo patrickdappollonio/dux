@@ -473,8 +473,8 @@ the editor. Under the picture sits the control bar:
 - **Full screen**, for a video: the picture fills the screen, fitted without stretching, with
   the same bar under it. The bar fades while the video plays and you leave the mouse alone,
   and comes back as soon as you move it, touch the screen or press a key; it stays put while
-  the video is paused. A control you click in full screen hands the keyboard back to the
-  player, so the space bar still plays and pauses. Press **Exit full screen**, or leave the
+  the video is paused. A control you click in full screen, and a speed you pick, hand the
+  keyboard back to the player, so the keyboard still plays and pauses. Press **Exit full screen**, or leave the
   way your browser always lets you, and the editor is just as you left it.
 
 ![The player on a song: the file's name where a picture would be, part-way through, with the length in the status bar.](/screens/editor-media-player-audio.png)
@@ -500,11 +500,15 @@ once; there is no size limit. Which formats actually play depends on your browse
   there is no picture and **Download** under it. A video file that holds only sound looks
   the same: most browsers do not say which of the two a file is, so dux treats them alike.
 - When the file changes on disk while it is open, is moved or deleted, stops loading
-  part-way while dux still has it unchanged, or dux stops answering (the connection dropped,
-  or the browser's sign-in ended), the player says which of these happened rather than
-  blaming the format, and **Retry** loads the file again.
-- A video or song whose path leads outside the folder, through a link, or into `.git` does
-  not play: the player says it cannot be read from there.
+  part-way, or dux stops answering (the connection dropped, or the browser's sign-in ended),
+  the player says which of these happened rather than blaming the format, and **Retry** loads
+  the file again.
+- A video or song whose path leads outside the folder, including through a link that points
+  outside it, or into `.git` does not play: the player says it cannot be read from there, and
+  offers no **Retry**. A link to a file inside the folder plays like the file itself.
+- When dux refuses the file for another reason (it is not a regular file, its name is not
+  valid UTF-8, or something failed inside dux), the player says dux could not serve it and
+  gives dux's reason; it offers **Retry** only when another try could help.
 
 ## Diffs against HEAD
 

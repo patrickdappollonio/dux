@@ -4,7 +4,8 @@ import type * as React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MediaPlayer } from "./MediaPlayer"
-import { TOUCH_HEIGHT } from "@/components/ui/action-button"
+import { TOUCH_HEIGHT, TOUCH_WIDTH } from "@/components/ui/action-button"
+import { retryAuthGate } from "@/lib/authGate"
 import type { MediaFacts } from "@/lib/editorStatus"
 import type { MediaKind } from "@/lib/mediaKinds"
 
@@ -245,7 +246,7 @@ describe("when the file stops playing", () => {
     ready(media)
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     fail(media, MEDIA_ERR_NETWORK)
-    expect(await screen.findByText(/stopped loading part-way/)).toBeTruthy()
+    expect(await screen.findByText(/stopped loading part-way, though dux still has it as it was/)).toBeTruthy()
     expect(screen.queryByText(/could not be reached/)).toBeNull()
     expect(screen.queryByText(/can.t play/)).toBeNull()
     expect(button("Retry")).toBeTruthy()
@@ -262,17 +263,103 @@ describe("when the file stops playing", () => {
     expect(await screen.findByText(/can.t be read from here/)).toBeTruthy()
     expect(screen.queryByText(/can.t play/)).toBeNull()
     expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   })
 
-  it("says the sign-in ended when dux refuses this browser", async () => {
+  // A refusal as dux's routes write it: the reason in a header and the body,
+  // with the sentence and the names in it.
+  function refusal(status: number, reason: string, message?: string, segments?: unknown[]): Promise<Response> {
+    const body = message === undefined ? "" : JSON.stringify({ error: reason, message, segments })
+    return Promise.resolve(new Response(body, { status, headers: { "x-dux-reason": reason } }))
+  }
+
+  it("says dux could not serve a file it refuses for another reason, with dux's own sentence, and never that its format cannot play", async () => {
+    const { media } = mount("video", "demo/fifo.mp4")
+    emit(media, "loadstart")
+    fileAnswer = () =>
+      refusal(400, "refused", "demo/fifo.mp4 is not a regular file, so dux cannot open it.", [
+        { name: "demo/fifo.mp4", quoted: false },
+        " is not a regular file, so dux cannot open it.",
+      ])
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/could not serve/)
+    expect(said.textContent).toBe(
+      "dux could not serve fifo.mp4: demo/fifo.mp4 is not a regular file, so dux cannot open it.",
+    )
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(screen.queryByText(/can.t be read from here/)).toBeNull()
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  })
+
+  it("says dux could not serve a file when it failed inside, and offers another try", async () => {
     const { media } = mount()
     ready(media)
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-    fileAnswer = () =>
-      Promise.resolve(new Response("{}", { status: 401, headers: { "x-dux-reason": "auth-required" } }))
+    fileAnswer = () => refusal(500, "failed", "dux could not read the file: the task stopped. Try again.")
     fail(media, MEDIA_ERR_NETWORK)
-    expect(await screen.findByText(/sign-in to dux ended/)).toBeTruthy()
+    const said = await screen.findByText(/could not serve/)
+    expect(said.textContent).toBe(
+      "dux could not serve clip.mp4: dux could not read the file: the task stopped. Try again.",
+    )
+    expect(screen.queryByText(/could not be reached/)).toBeNull()
     expect(button("Retry")).toBeTruthy()
+  })
+
+  it("says only that dux could not serve the file when its refusal holds no sentence", async () => {
+    const { media } = mount()
+    ready(media)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    fileAnswer = () => refusal(413, "too-large")
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/could not serve/)
+    expect(said.textContent).toBe("dux could not serve clip.mp4.")
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+  })
+
+  it("never says dux still has the file as it was when dux did not name the version it opened", async () => {
+    fileAnswer = () => Promise.reject(new TypeError("Failed to fetch"))
+    const first = mount()
+    ready(first.media)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    fileAnswer = () => fileVersion('"v1"')
+    fail(first.media, MEDIA_ERR_NETWORK)
+    const said = await screen.findByText(/stopped loading part-way/)
+    expect(said.textContent).toBe("clip.mp4 stopped loading part-way. Retry to load it again.")
+    expect(button("Retry")).toBeTruthy()
+    first.unmount()
+
+    fileAnswer = () =>
+      Promise.resolve(new Response("x", { status: 206, headers: { "content-range": "bytes 0-0/1000" } }))
+    const second = mount()
+    ready(second.media)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    fail(second.media, MEDIA_ERR_NETWORK)
+    expect((await screen.findByText(/stopped loading part-way/)).textContent).not.toMatch(/still has it/)
+  })
+
+  it("says the sign-in ended when dux refuses this browser", async () => {
+    try {
+      const { media } = mount()
+      ready(media)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      fileAnswer = () =>
+        Promise.resolve(new Response("{}", { status: 401, headers: { "x-dux-reason": "auth-required" } }))
+      fail(media, MEDIA_ERR_NETWORK)
+      expect(await screen.findByText(/sign-in to dux ended/)).toBeTruthy()
+      expect(button("Retry")).toBeTruthy()
+    } finally {
+      // The refusal signed this page out, which holds back every request after
+      // it: sign it back in, so the tests after this one reach dux.
+      fileAnswer = () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ required_here: true, signed_in: true, password_set: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        )
+      await retryAuthGate()
+    }
   })
 })
 
@@ -400,9 +487,18 @@ describe("the player's keys", () => {
 describe("where a page cannot set the volume", () => {
   // iOS and iPadOS leave the volume to the device's buttons: the element ignores
   // a page's setting and keeps reading 1.
+  let spies: { mockRestore: () => void }[] = []
   beforeEach(() => {
-    vi.spyOn(HTMLMediaElement.prototype, "volume", "set").mockImplementation(() => {})
-    vi.spyOn(HTMLMediaElement.prototype, "volume", "get").mockReturnValue(1)
+    spies = [
+      vi.spyOn(HTMLMediaElement.prototype, "volume", "set").mockImplementation(() => {}),
+      vi.spyOn(HTMLMediaElement.prototype, "volume", "get").mockReturnValue(1),
+    ]
+  })
+
+  // Both spies stand on one property, so each puts back what it found only
+  // when they are undone in the reverse order.
+  afterEach(() => {
+    for (const spy of spies.reverse()) spy.mockRestore()
   })
 
   it("offers mute alone, and leaves the up and down keys to the page", () => {
@@ -449,7 +545,11 @@ describe("the layout", () => {
         "Full screen",
       ])
       for (const control of buttons) has(control, TOUCH_HEIGHT)
-      for (const slider of within(bar).getAllByRole("slider")) has(slider, "max-md:h-10 pointer-coarse:h-10")
+      // An icon-only button is narrower than it is tall with a mouse.
+      for (const name of ["Play", "Mute", "Full screen"]) has(button(name), TOUCH_WIDTH)
+      const sliders = within(bar).getAllByRole("slider")
+      expect(sliders.map((s) => s.getAttribute("aria-label"))).toEqual(["Seek", "Volume"])
+      for (const slider of sliders) has(slider, "max-md:h-10 pointer-coarse:h-10")
       has(button("Play").closest("[data-part=bar] > div") as Element, "max-md:h-10 pointer-coarse:h-10")
     } finally {
       unstubFullscreen()
@@ -788,6 +888,97 @@ describe("full screen", () => {
       expect(document.activeElement).toBe(button("Unmute"))
       wait(5000)
       expect(resting()).toBe(false)
+    })
+
+    // The menu opens on the frame after the mouse button goes down.
+    async function openSpeedWithPointer() {
+      const trigger = button(/Playback speed/)
+      fireEvent.pointerDown(trigger, { pointerType: "mouse" })
+      fireEvent.mouseDown(trigger)
+      act(() => trigger.focus())
+      fireEvent.pointerUp(trigger, { pointerType: "mouse" })
+      fireEvent.mouseUp(trigger)
+      fireEvent.click(trigger)
+      await vi.waitFor(() => expect(screen.getByRole("menu")).toBeTruthy())
+    }
+
+    it("hands the focus back to the player when a speed is picked with the keys from a menu the pointer opened, and stays up while the keys work in it", async () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      await openSpeedWithPointer()
+      wait(2900)
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" })
+      wait(2900)
+      const item = screen.getByRole("menuitem", { name: /1\.5×/ })
+      act(() => item.focus())
+      fireEvent.keyDown(item, { key: "Enter" })
+      await act(async () => {})
+      expect(screen.queryByRole("menu")).toBeNull()
+      expect(media.playbackRate).toBe(1.5)
+      expect(resting()).toBe(false)
+      expect(document.activeElement).toBe(playerGroup())
+      wait(3100)
+      expect(resting()).toBe(true)
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: " " })
+      expect(pause).toHaveBeenCalledTimes(1)
+    })
+
+    it("stays up with the focus on the speed control when the keys close a menu the pointer opened", async () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      await openSpeedWithPointer()
+      wait(2900)
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+      await act(async () => {})
+      expect(screen.queryByRole("menu")).toBeNull()
+      expect(document.activeElement).toBe(button(/Playback speed/))
+      wait(5000)
+      expect(resting()).toBe(false)
+    })
+
+    // A screen reader or voice control presses a control with a click alone.
+    it("leaves the focus on a control a click pressed with no pointer press, even after the pointer pressed elsewhere", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      act(() => button("Mute").focus())
+      fireEvent.click(button("Mute"))
+      expect(media.muted).toBe(true)
+      expect(document.activeElement).toBe(button("Unmute"))
+
+      fireEvent.pointerDown(document.querySelector("[data-part=stage]") as HTMLElement, { pointerType: "mouse" })
+      act(() => button("Unmute").focus())
+      fireEvent.click(button("Unmute"))
+      expect(media.muted).toBe(false)
+      expect(document.activeElement).toBe(button("Mute"))
+    })
+
+    it("hands the focus back to the player after a drag on a track that ends outside the bar, so it rests", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      const volume = screen.getByRole("slider", { name: "Volume" })
+      volume.getBoundingClientRect = () =>
+        ({ left: 0, width: 100, top: 0, height: 24, right: 100, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      fireEvent.pointerDown(volume, { pointerType: "mouse", button: 0, clientX: 80, pointerId: 1 })
+      act(() => volume.focus())
+      fireEvent.pointerMove(volume, { pointerType: "mouse", clientX: 30, clientY: -400, pointerId: 1 })
+      fireEvent.pointerUp(volume, { pointerType: "mouse", clientX: 30, clientY: -400, pointerId: 1 })
+      fireEvent.click(document.querySelector("[data-part=stage]") as HTMLElement)
+      expect(media.volume).toBe(0.3)
+      expect(document.activeElement).toBe(playerGroup())
+      wait(3100)
+      expect(resting()).toBe(true)
     })
 
     it("is back, with nothing resting, once full screen is left", () => {
