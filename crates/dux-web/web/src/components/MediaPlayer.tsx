@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   Check,
@@ -25,6 +25,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RetryButton } from "@/components/ui/retry-button"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { apiFetch, isAuthInterruption } from "@/lib/apiFetch"
 import type { MediaFacts } from "@/lib/editorStatus"
 import type { MediaKind } from "@/lib/mediaKinds"
 import {
@@ -33,14 +35,18 @@ import {
   formatMediaTime,
   fractionAtPointer,
   loadedFraction,
+  pageCanSetVolume,
   playerKeyAction,
   seekTarget,
   statusAfter,
   stepVolume,
+  troubleAfterError,
+  type MediaFileCheck,
   type PlayerEvent,
   type PlayerStatus,
+  type PlayerTrouble,
 } from "@/lib/mediaPlayer"
-import { chip, prose, renderProse } from "@/lib/prose"
+import { chip, prose, renderProse, type Prose } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 
 interface MediaPlayerProps {
@@ -72,6 +78,23 @@ function baseName(path: string): string {
   return path.split("/").pop() ?? path
 }
 
+// MediaError's code for a download that broke off.
+const MEDIA_ERR_NETWORK = 2
+
+// Asks dux for the file's first byte: whether it is still there, and which
+// version it is now.
+async function checkMediaFile(src: string): Promise<MediaFileCheck> {
+  let resp: Response
+  try {
+    resp = await apiFetch(src, { headers: { Range: "bytes=0-0" }, cache: "no-store" })
+  } catch (e) {
+    return { kind: isAuthInterruption(e) ? "signedOut" : "unreachable" }
+  }
+  if (resp.status === 401) return { kind: "signedOut" }
+  if (resp.status === 404) return { kind: "gone" }
+  return { kind: "file", version: resp.ok ? resp.headers.get("etag") : null }
+}
+
 function PlayerAttempt({
   src,
   path,
@@ -88,10 +111,27 @@ function PlayerAttempt({
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
   const [rate, setRate] = useState(1)
-  // A video file whose metadata shows no picture (an mp4 holding only sound).
+  // A video file whose metadata shows no picture: one that holds only sound, or
+  // one whose picture this browser cannot decode.
   const [noPicture, setNoPicture] = useState(false)
+  const [canSetVolume] = useState(pageCanSetVolume)
+  // Why it stopped, once dux has been asked; null until then.
+  const [trouble, setTrouble] = useState<PlayerTrouble | null>(null)
+  // The version of the file this player opened, to tell a changed file apart.
+  const openedVersion = useRef<string | null>(null)
+  const live = useRef(true)
   const name = baseName(path)
   const picture = kind === "video" && !noPicture
+
+  useEffect(() => {
+    live.current = true
+    void checkMediaFile(src).then((check) => {
+      if (live.current && check.kind === "file") openedVersion.current = check.version
+    })
+    return () => {
+      live.current = false
+    }
+  }, [src])
 
   // Leaving the file stops it, and dropping the source ends the download too.
   useEffect(() => {
@@ -103,6 +143,13 @@ function PlayerAttempt({
       media.load()
     }
   }, [])
+
+  function findTrouble() {
+    const brokeOff = mediaRef.current?.error?.code === MEDIA_ERR_NETWORK
+    void checkMediaFile(src).then((now) => {
+      if (live.current) setTrouble(troubleAfterError(openedVersion.current, now, brokeOff))
+    })
+  }
 
   function follow(event: PlayerEvent) {
     const media = mediaRef.current
@@ -195,9 +242,13 @@ function PlayerAttempt({
     if (event.altKey || event.ctrlKey || event.metaKey) return
     const action = playerKeyAction(event.key)
     if (action === null) return
+    if (action.kind === "volume" && !canSetVolume) return
     // A focused button presses itself on the space bar.
     if (action.kind === "toggle" && target.closest("button, a, [role=menuitem]") !== null) return
+    // A key the player acts on is the player's alone: the editor and the app
+    // around it never act on it too.
     event.preventDefault()
+    event.stopPropagation()
     if (action.kind === "toggle") togglePlay()
     else if (action.kind === "seek") seekBy(action.by)
     else stepVolumeBy(action.by)
@@ -225,7 +276,10 @@ function PlayerAttempt({
       follow("seeked")
     },
     onEnded: () => follow("ended"),
-    onError: () => follow("error"),
+    onError: () => {
+      follow("error")
+      findTrouble()
+    },
     onTimeUpdate: () => {
       const media = mediaRef.current
       if (media !== null) setTime(media.currentTime)
@@ -245,7 +299,7 @@ function PlayerAttempt({
   }
 
   if (status === "failed") {
-    return <CannotPlay src={src} name={name} onRetry={onRetry} />
+    return <Stopped trouble={trouble} src={src} name={name} onRetry={onRetry} />
   }
 
   const waiting =
@@ -287,6 +341,18 @@ function PlayerAttempt({
             <span className="max-w-full truncate text-sm font-medium text-foreground">{name}</span>
           </>
         )}
+        {kind === "video" && noPicture && (
+          <>
+            <p className="max-w-md text-center text-sm text-muted-foreground">
+              {renderProse(
+                prose`This browser plays the sound of ${chip(name)} but shows no picture: the file may hold only sound, or its picture may be in a format this browser has no decoder for. You can download it and open it in another program.`,
+              )}
+            </p>
+            <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
+              Download
+            </ActionButton>
+          </>
+        )}
         {waiting !== null && (
           <span
             className={cn(
@@ -300,6 +366,9 @@ function PlayerAttempt({
         )}
       </div>
       <div data-part="bar" className="flex shrink-0 flex-col gap-1 border-t px-3 pt-1 pb-2">
+        {/* 24px tall with a mouse: its neighbours on that axis are the bar's top
+            border 4px above, past which the picture starts, and the buttons 4px
+            below. Under a finger it is 40px, and so are they. */}
         <PlayerRange
           label="Seek"
           value={Number.isFinite(duration) && duration > 0 ? time / duration : 0}
@@ -322,10 +391,11 @@ function PlayerAttempt({
           }}
           size="scrubber"
         />
-        {/* The buttons are 28px tall on a computer: their neighbours on that
-            axis are the scrubber above, which keeps 4px clear, and the bar's
-            edge below. */}
-        <div className="flex h-7 items-center gap-2 max-md:h-10">
+        {/* The buttons and the volume slider are 28px tall with a mouse: their
+            neighbours on that axis are the scrubber above, which keeps 4px clear,
+            and the bar's edge below. On a phone and under a finger they are all
+            40px, the row with them, so none reaches into the scrubber. */}
+        <div className="flex h-7 items-center gap-2 max-md:h-10 pointer-coarse:h-10">
           <SimpleTooltip content={playLabel(status)}>
             <ActionButton
               iconOnly
@@ -352,29 +422,31 @@ function PlayerAttempt({
                 {muted ? "Unmute" : "Mute"}
               </ActionButton>
             </SimpleTooltip>
-            <div data-part="volume" className="w-24 max-md:hidden">
-              <PlayerRange
-                label="Volume"
-                value={muted ? 0 : volume}
-                valueMax={100}
-                valueNow={Math.round((muted ? 0 : volume) * 100)}
-                valueText={`${Math.round((muted ? 0 : volume) * 100)}%`}
-                onPick={changeVolume}
-                onKeyDown={(event) => {
-                  const by =
-                    event.key === "ArrowRight" || event.key === "ArrowUp"
-                      ? VOLUME_STEP
-                      : event.key === "ArrowLeft" || event.key === "ArrowDown"
-                        ? -VOLUME_STEP
-                        : null
-                  if (by === null) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  stepVolumeBy(by)
-                }}
-                size="volume"
-              />
-            </div>
+            {canSetVolume && (
+              <div data-part="volume" className="w-24">
+                <PlayerRange
+                  label="Volume"
+                  value={muted ? 0 : volume}
+                  valueMax={100}
+                  valueNow={Math.round((muted ? 0 : volume) * 100)}
+                  valueText={`${Math.round((muted ? 0 : volume) * 100)}%`}
+                  onPick={changeVolume}
+                  onKeyDown={(event) => {
+                    const by =
+                      event.key === "ArrowRight" || event.key === "ArrowUp"
+                        ? VOLUME_STEP
+                        : event.key === "ArrowLeft" || event.key === "ArrowDown"
+                          ? -VOLUME_STEP
+                          : null
+                    if (by === null) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    stepVolumeBy(by)
+                  }}
+                  size="volume"
+                />
+              </div>
+            )}
             <SpeedMenu rate={rate} onPick={changeRate} />
           </div>
         </div>
@@ -465,8 +537,23 @@ function PlayerRange({
     return fractionAtPointer(event.clientX, event.currentTarget.getBoundingClientRect())
   }
   const hoverText = hover !== null && hoverLabel ? hoverLabel(hover) : null
-  return (
+  const track = useRef<HTMLDivElement>(null)
+  // The tooltip stands over the point of the track under the pointer.
+  const pointerSpot = useMemo(
+    () => ({
+      getBoundingClientRect: () => {
+        const box = track.current?.getBoundingClientRect()
+        const x = (box?.left ?? 0) + (hover ?? 0) * (box?.width ?? 0)
+        const top = box?.top ?? 0
+        const height = box?.height ?? 0
+        return { x, y: top, left: x, right: x, top, bottom: top + height, width: 0, height, toJSON: () => ({}) }
+      },
+    }),
+    [hover],
+  )
+  const slider = (
     <div
+      ref={track}
       role="slider"
       tabIndex={0}
       aria-label={label}
@@ -496,8 +583,8 @@ function PlayerRange({
       }}
       onPointerLeave={() => setHover(null)}
       className={cn(
-        // 24px tall on a computer, a finger's 40px on a phone and under a finger.
-        "relative flex h-6 w-full cursor-pointer touch-none items-center rounded-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-10 pointer-coarse:h-10",
+        "relative flex w-full cursor-pointer touch-none items-center rounded-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-10 pointer-coarse:h-10",
+        size === "scrubber" ? "h-6" : "h-7",
       )}
     >
       <div className="relative h-1 w-full overflow-hidden rounded-sm bg-muted">
@@ -522,31 +609,66 @@ function PlayerRange({
         )}
         style={{ left: percent(value) }}
       />
-      {hoverText !== null && hover !== null && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-full mb-1 -translate-x-1/2 rounded-md bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground tabular-nums shadow-md ring-1 ring-foreground/10"
-          style={{ left: percent(hover) }}
-        >
-          {hoverText}
-        </span>
-      )}
     </div>
+  )
+  if (hoverLabel === undefined) return slider
+  return (
+    <TooltipProvider delay={0}>
+      <Tooltip open={hoverText !== null}>
+        <TooltipTrigger render={slider} />
+        <TooltipContent anchor={pointerSpot}>
+          <span className="tabular-nums">{hoverText}</span>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
-function CannotPlay({ src, name, onRetry }: { src: string; name: string; onRetry: () => void }) {
+// What the person reads when the player stops, and what they can do next.
+function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
+  switch (trouble) {
+    case "unplayable":
+      return prose`This browser can’t play ${chip(name)}. It may be in a format the browser has no decoder for, or the file may be damaged. You can download it and open it in another program.`
+    case "changed":
+      return prose`${chip(name)} changed on disk while it was open, so it stopped. Retry to load it as it is now.`
+    case "gone":
+      return prose`${chip(name)} is gone: it was moved or deleted while it was open. Retry once it is back.`
+    case "unreachable":
+      return prose`dux could not be reached, so ${chip(name)} stopped loading. Check the connection to dux, then retry.`
+    case "signedOut":
+      return prose`This browser’s sign-in to dux ended, so ${chip(name)} stopped loading. Sign in again, then retry.`
+  }
+}
+
+function Stopped({
+  trouble,
+  src,
+  name,
+  onRetry,
+}: {
+  trouble: PlayerTrouble | null
+  src: string
+  name: string
+  onRetry: () => void
+}) {
+  if (trouble === null) {
+    return (
+      <div className="flex h-full items-center justify-center px-4">
+        <LoadingSentence size="sm" announce>
+          Checking the file…
+        </LoadingSentence>
+      </div>
+    )
+  }
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
-      <p className="max-w-md text-sm text-muted-foreground">
-        {renderProse(
-          prose`This browser can’t play ${chip(name)}. It may be in a format the browser has no decoder for, or the file may be damaged. You can download it and open it in another program.`,
-        )}
-      </p>
+      <p className="max-w-md text-sm text-muted-foreground">{renderProse(stoppedWords(trouble, name))}</p>
       <div className="flex items-center gap-2">
-        <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
-          Download
-        </ActionButton>
+        {trouble === "unplayable" && (
+          <ActionButton purpose="standard" size="md" icon={Download} href={src} download={name}>
+            Download
+          </ActionButton>
+        )}
         <RetryButton onRetry={onRetry} />
       </div>
     </div>

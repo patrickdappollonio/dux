@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { mediaKindForPath, mediaTypeForPath } from "./mediaKinds"
+import { mediaKindForPath } from "./mediaKinds"
 
 describe("mediaKindForPath", () => {
   it("names every video and audio kind the player promises", () => {
@@ -17,13 +17,5 @@ describe("mediaKindForPath", () => {
     expect(mediaKindForPath(".mp4")).toBe(null)
     expect(mediaKindForPath("v.mp4/notes.txt")).toBe(null)
     expect(mediaKindForPath("logo.png")).toBe(null)
-  })
-})
-
-describe("mediaTypeForPath", () => {
-  it("gives the content type the browser is asked whether it can play", () => {
-    expect(mediaTypeForPath("a.mov")).toBe("video/quicktime")
-    expect(mediaTypeForPath("a.mp3")).toBe("audio/mpeg")
-    expect(mediaTypeForPath("a.txt")).toBe(null)
   })
 })

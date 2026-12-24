@@ -131,3 +131,38 @@ export function playerKeyAction(key: string): PlayerKeyAction | null {
 }
 
 export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
+
+// iOS and iPadOS leave a media element's volume to the device's own buttons: the
+// element ignores a page's setting and keeps reading 1. So the element itself is
+// asked, rather than the device guessed: an Android phone sets it, an iPad does not.
+export function pageCanSetVolume(): boolean {
+  if (typeof document === "undefined") return false
+  const probe = document.createElement("audio")
+  probe.volume = 0.5
+  return probe.volume === 0.5
+}
+
+// What dux says about the file when the player asks: still there under a version
+// (the server's ETag, null when it named none), gone, or no answer at all.
+export type MediaFileCheck =
+  | { kind: "file"; version: string | null }
+  | { kind: "gone" }
+  | { kind: "unreachable" }
+  | { kind: "signedOut" }
+
+// Why the player stopped: the browser cannot decode the file, the file changed or
+// went away on disk, or dux could not be reached or no longer lets this browser in.
+export type PlayerTrouble = "unplayable" | "changed" | "gone" | "unreachable" | "signedOut"
+
+// `opened` is the version the player opened, `now` what dux says after the
+// browser gave up, and `brokeOff` whether the browser says the download broke
+// off rather than that the bytes would not decode.
+export function troubleAfterError(
+  opened: string | null,
+  now: MediaFileCheck,
+  brokeOff: boolean,
+): PlayerTrouble {
+  if (now.kind !== "file") return now.kind
+  if (opened !== null && now.version !== null && now.version !== opened) return "changed"
+  return brokeOff ? "unreachable" : "unplayable"
+}
