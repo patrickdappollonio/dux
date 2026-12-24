@@ -619,3 +619,45 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     transition-duration: var(--default-transition-duration, 150ms);
   }
 }
+
+/* Touch select-text overlay: invisible glyphs over the terminal's canvas, so a
+   selection paints only its highlight; above the terminal, below covers (z-20). */
+.dux-select-text {
+  position: absolute;
+  z-index: 10;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  white-space: pre;
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+.dux-select-text > div {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.dux-select-text span {
+  position: absolute;
+  top: 0;
+  display: block;
+  height: 100%;
+  white-space: pre;
+}
+.dux-select-text span[data-kind="glyph"] {
+  text-align: center;
+}
+/* iOS Safari ignores these colours and paints its own system tint. */
+.dux-select-text ::selection {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background: color-mix(in oklab, var(--primary) 45%, transparent);
+}

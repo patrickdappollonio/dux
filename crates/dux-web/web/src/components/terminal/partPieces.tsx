@@ -26,6 +26,11 @@ type TerminalPaneSurfaceProps = {
   cardInStack: boolean
   // True when covered by a take-over card (here or in the stack), making the host inert.
   underCard: boolean
+  // True while the touch select-text mode is on, which makes the host inert too.
+  selecting: boolean
+  // The mode's overlay, a sibling of the host because the terminal's container
+  // refuses touch selection and the callout.
+  selectOverlay: ReactNode
   /// What the take-over card says the device would drive.
   cardKind: TerminalPartProps["kind"]
   // When false, the part stays full-size and invisible rather than collapsing.
@@ -55,6 +60,8 @@ export function TerminalPaneSurface({
   partId,
   cardInStack,
   underCard,
+  selecting,
+  selectOverlay,
   cardKind,
   onScreen,
   onPress,
@@ -127,7 +134,7 @@ export function TerminalPaneSurface({
         <div
           ref={hostRef}
           data-debug-box="xterm-host"
-          inert={underCard}
+          inert={underCard || selecting}
           className={
             viewerOverflow ? "h-full w-full overflow-auto p-2" : "h-full w-full p-2"
           }
@@ -149,6 +156,7 @@ export function TerminalPaneSurface({
             className="h-full w-full [-webkit-touch-callout:none]"
           />
         </div>
+        {selectOverlay}
         {pickerInput}
         <TerminalCover
           cover={cardInStack && cover.kind === "card" ? { kind: "none" } : cover}

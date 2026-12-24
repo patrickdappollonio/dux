@@ -1,4 +1,6 @@
 import {
+  Check,
+  Copy,
   Diff,
   Keyboard,
   KeyboardOff,
@@ -21,6 +23,7 @@ import { phoneSwitch, type PartCue, type PhoneView } from "@/lib/layoutModel"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useAgentRowWatch } from "@/lib/paneCover"
 import { keysToggleLabel, usePaneInputGroup } from "@/lib/paneInputGroup"
+import { usePaneSelectMode, type PaneSelectMode } from "@/lib/paneSelectMode"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { armTheaterToggleFocus } from "@/hooks/use-theater"
 import {
@@ -58,6 +61,10 @@ export function PaneActionCluster({
   // Surface-provided `⋯` menu trigger, shared across docks during the detach transition.
   ellipsis: ReactNode
 }) {
+  const selectMode = usePaneSelectMode([
+    target.kind === "agent" ? target.tabId : target.terminalId,
+  ])
+  if (selectMode?.active) return <SelectModeButtons mode={selectMode} />
   return (
     <>
       <TheaterMorphButton buttonRef={theaterRef} />
@@ -66,6 +73,38 @@ export function PaneActionCluster({
       <KeysToggleButton target={target} />
       <PartSwitchButton target={target} sessionId={sessionId} />
       {ellipsis}
+    </>
+  )
+}
+
+// The select-text mode's Copy and Done, in place of the cluster while it is on.
+function SelectModeButtons({ mode }: { mode: PaneSelectMode }) {
+  return (
+    <>
+      <SimpleTooltip content="Copy selected text">
+        <Button
+          variant="ghost"
+          size="icon"
+          data-testid="pane-select-copy"
+          className={CLUSTER_BUTTON}
+          aria-label="Copy selected text"
+          onClick={mode.copy}
+        >
+          <Copy />
+        </Button>
+      </SimpleTooltip>
+      <SimpleTooltip content="Done selecting text">
+        <Button
+          variant="ghost"
+          size="icon"
+          data-testid="pane-select-done"
+          className={CLUSTER_BUTTON}
+          aria-label="Done selecting text"
+          onClick={mode.done}
+        >
+          <Check />
+        </Button>
+      </SimpleTooltip>
     </>
   )
 }

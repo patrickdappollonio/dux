@@ -1,4 +1,4 @@
-import { Maximize2, Plus, Settings, SquareSlash } from "lucide-react"
+import { Check, Maximize2, Plus, Settings, SquareSlash, TextSelect } from "lucide-react"
 import { useState, type ReactNode, type Ref } from "react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { MENU_GROUP_LABELS } from "@/lib/menuGroupLabels"
 import { useAgentRowWatch } from "@/lib/paneCover"
+import { usePaneSelectMode, type PaneSelectMode } from "@/lib/paneSelectMode"
 import { useDux } from "@/lib/store"
 import { closingTerminalOf } from "@/lib/closing"
 import { spineListsTerminal } from "@/lib/terminals"
@@ -148,6 +149,8 @@ export function PaneMenuBody({
   folded?: FoldedHeaderControls
 } & PaneMenuSettingsDrill) {
   const { theater, spine } = useDux()
+  const ptyIds = paneInputPtyIds(subject, pane)
+  const selectMode = usePaneSelectMode(ptyIds)
   // Under the agent's take-over card nothing names one of its terminals.
   const watched = useAgentRowWatch(
     subject.kind === "agent" ? subject.session.id : null,
@@ -185,8 +188,8 @@ export function PaneMenuBody({
     ) : null
   return (
     <>
-      <PaneInputGroup ptyIds={paneInputPtyIds(subject, pane)} />
-      {folded ? <FoldedHeaderGroup controls={folded} theater={theater} /> : null}
+      <PaneInputGroup ptyIds={ptyIds} />
+      <PaneGroup controls={folded} theater={theater} selectMode={selectMode} />
       {actions}
       {paneActions}
       {theater ? (
@@ -219,22 +222,34 @@ export function PaneMenuBody({
   )
 }
 
-function FoldedHeaderGroup({
-  controls,
+// The pane's own group: the header controls folded into the menu, and the
+// touch select-text mode of the terminal the pane shows.
+function PaneGroup({
+  controls = {},
   theater,
+  selectMode,
 }: {
-  controls: FoldedHeaderControls
+  controls?: FoldedHeaderControls
   theater: boolean
+  selectMode: PaneSelectMode | null
 }) {
   const macrosReason = useMenuReason(controls.macrosBlocked ?? null)
   const newTabReason = useMenuReason(controls.newTabBlocked ?? null)
   const theaterRow = controls.theater && !theater ? controls.theater : null
   // Theater folded alone while the mode is on leaves nothing to head.
-  if (!controls.newTab && !theaterRow && !controls.macros) return null
+  if (!controls.newTab && !theaterRow && !controls.macros && !selectMode) return null
   return (
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel>{MENU_GROUP_LABELS.pane}</DropdownMenuLabel>
+        {selectMode ? (
+          // While the mode is on, a computer's header menu is its way out; a
+          // phone's flap and the pill swap their cluster for Copy and Done.
+          <DropdownMenuItem onClick={selectMode.active ? selectMode.done : selectMode.enter}>
+            {selectMode.active ? <Check /> : <TextSelect />}
+            {selectMode.active ? "Done selecting text" : "Select text"}
+          </DropdownMenuItem>
+        ) : null}
         {controls.newTab ? (
           <>
             <DropdownMenuItem

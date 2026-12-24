@@ -46,7 +46,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - The message box and the terminal key row are independent and every combination of them is valid; the key row carries terminal keys only, never a control that changes a mode.
 - One input area serves an agent and its terminals and sends through the typing target's own connection; an input that completes later lands where it was aimed when it started.
 - Non-owners get no typing surfaces, and every write, macros included, goes through the ownership gate; a refusal never reports that something was sent.
-- In the terminal pane, selecting copies (while `ui.copy_on_select` is on, the default) and right-click pastes with no context menu; clipboard chords are classified by physical key (`ev.code`), never `ev.key`.
+- In the terminal pane, selecting copies (while `ui.copy_on_select` is on, the default) and right-click pastes with no context menu; clipboard chords are classified by physical key (`ev.code`), never `ev.key`. In the select-text mode of a touch device the device's own selection and Copy are used, and selecting does not copy.
 - A touch gesture forwarded to a program is a replayed DOM event that xterm encodes; dux never encodes a mouse report itself.
 - A dropped, pasted or picked file is saved and its path pasted by the browser over its own gated connection; the upload route never writes to a terminal.
 

@@ -33,6 +33,11 @@ import { useTerminalOwnership } from "@/components/terminal/ownership"
 import { useViewerGrid } from "@/components/terminal/viewerGrid"
 import { REPLAY_WAIT_POLL_MS } from "@/components/terminal/constants"
 import { suspendTerminalTabStop } from "@/components/terminal/inputWiring"
+import type { OutputHold } from "@/components/terminal/attachReplay"
+import { useSelectTextMode } from "@/components/terminal/useSelectTextMode"
+import { SelectTextOverlay } from "@/components/terminal/SelectTextOverlay"
+import { hasTouchPoints, registerPaneSelectMode } from "@/lib/paneSelectMode"
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import {
   type PaneDriver,
   paneCoverFor,
@@ -549,6 +554,8 @@ function TerminalPart(props: TerminalPartProps) {
 
   const everReady = useLatched(hasOutput)
   const onScreenChangeRef = useRef<((onScreen: boolean) => void) | null>(null)
+  const outputHoldRef = useRef<OutputHold | null>(null)
+  const hasTouch = useIsCoarsePointer() || hasTouchPoints()
   useTerminalLifecycle(props, {
     hostRef,
     containerRef,
@@ -584,6 +591,7 @@ function TerminalPart(props: TerminalPartProps) {
     isOwnerRendered: isOwner,
     readRowConfirmed,
     onScreenChangeRef,
+    outputHoldRef,
   })
 
   // Coming on screen and going off it, after mount: the socket opened naming
@@ -717,6 +725,28 @@ function TerminalPart(props: TerminalPartProps) {
 
   const takeoverCard = cover.kind === "card" || rowWatched
 
+  const selectOffered = hasTouch && onScreen && cover.kind === "none" && !rowWatched
+  const selectText = useSelectTextMode({
+    id,
+    offered: selectOffered,
+    termRef,
+    hostRef,
+    composeInputRef,
+    outputHoldRef,
+  })
+  const { active: selecting, enter: enterSelect, copy: copySelect, done: doneSelect } =
+    selectText
+  // Layout effect so the menu and the cluster never paint a mode the pane has left.
+  useLayoutEffect(() => {
+    if (!selectOffered) return
+    return registerPaneSelectMode(id, {
+      active: selecting,
+      enter: enterSelect,
+      copy: copySelect,
+      done: doneSelect,
+    })
+  }, [id, selectOffered, selecting, enterSelect, copySelect, doneSelect])
+
   // Suspend xterm's tab stop while the compose box or a full-pane cover is up,
   // or Shift-Tab bounces back and Tab is trapped in the hidden textarea.
   const tabStopSuspended = composeSurfaceLive || coverOwnsPane || rowWatched
@@ -763,6 +793,16 @@ function TerminalPart(props: TerminalPartProps) {
       // lost is not the server's word, so it stays this part's own.
       cardInStack={coverArea !== null && (rowWatched || !connectionLost)}
       underCard={takeoverCard}
+      selecting={selecting}
+      selectOverlay={
+        selectText.snapshot === null ? null : (
+          <SelectTextOverlay
+            snapshot={selectText.snapshot}
+            rootRef={selectText.rootRef}
+            onCopy={selectText.onCopy}
+          />
+        )
+      }
       cardKind={cardKind}
       onScreen={onScreen}
       onPress={() => stack?.chooseTypingTarget(id)}
