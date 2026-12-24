@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import { readFileSync } from "node:fs"
 
@@ -65,6 +65,7 @@ const { registerPaneInputGroup, resetPaneInputGroups } = await import(
   "@/lib/paneInputGroup"
 )
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
+const { registerPaneSelectMode, resetPaneSelectModes } = await import("@/lib/paneSelectMode")
 
 function session(): SessionView {
   return {
@@ -148,6 +149,7 @@ beforeEach(() => {
   switchPhonePartMock.mockReset()
   resetPaneInputGroups()
   resetPaneCovers()
+  resetPaneSelectModes()
   mockState = makeState()
 })
 
@@ -657,6 +659,23 @@ describe("the agent/terminals switch in the docked flap", () => {
     flap()
     fireEvent.click(screen.getByTestId("pane-part-switch"))
     expect(switchPhonePartMock).toHaveBeenCalledExactlyOnceWith("s1")
+  })
+  it("stays, with its signal, beside the menu and the select-text mode's Copy and Done", () => {
+    phone()
+    mockState = withTerminals([term("t1")], { needs_attention: true })
+    flap(dockTarget)
+    const menu = screen.getByLabelText("Session actions")
+    act(() => {
+      registerPaneSelectMode("t1", { active: true, enter() {}, pressCopy() {}, copy() {}, done() {} })
+    })
+    expect(screen.getByTestId("pane-select-copy")).toBeTruthy()
+    expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+    expect(screen.queryByTestId("pane-theater-toggle")).toBeNull()
+    const toggle = screen.getByTestId("pane-part-switch")
+    expect(toggle.getAttribute("aria-label")).toBe("Show the agent, needs you")
+    expect(look()).toContain("motion-safe:animate-attention-pulse")
+    // The same trigger, so a menu that turned the mode on hands focus back to it.
+    expect(screen.getByLabelText("Session actions")).toBe(menu)
   })
 })
 

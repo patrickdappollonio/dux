@@ -317,6 +317,8 @@ type TerminalInputRowsProps = {
   input: InputSurface
   composeInputRef: RefObject<HTMLTextAreaElement | null>
   kind: TerminalPartProps["kind"]
+  /** Runs before every key and send the rows make, and at a press into the message box. */
+  onUse?: () => void
 }
 
 export function TerminalInputRows({
@@ -325,29 +327,37 @@ export function TerminalInputRows({
   input,
   composeInputRef,
   kind,
+  onUse,
 }: TerminalInputRowsProps) {
+  const used =
+    <A extends unknown[], R>(run: (...args: A) => R) =>
+    (...args: A): R => {
+      onUse?.()
+      return run(...args)
+    }
   return (
     <>
       {accessoryBarShown ? (
         <AccessoryBar
-          onEsc={() => input.sendSeq(ESC)}
-          onTab={() => input.sendSeq(TAB)}
-          onNewline={input.sendNewline}
-          onArrow={input.onArrow}
-          onScroll={input.onScroll}
+          onEsc={used(() => input.sendSeq(ESC))}
+          onTab={used(() => input.sendSeq(TAB))}
+          onNewline={used(input.sendNewline)}
+          onArrow={used(input.onArrow)}
+          onScroll={used(input.onScroll)}
           ctrl={input.ctrl}
           alt={input.alt}
-          onToggleCtrl={input.toggleCtrl}
-          onToggleAlt={input.toggleAlt}
+          onToggleCtrl={used(input.toggleCtrl)}
+          onToggleAlt={used(input.toggleAlt)}
         />
       ) : null}
       {composeBarShown ? (
         <ComposeBar
           value={input.composeText}
           onChange={input.setComposeText}
-          onSend={input.sendCompose}
+          onSend={used(input.sendCompose)}
+          onPress={onUse}
           inputRef={composeInputRef}
-          onForwardKey={input.sendSeq}
+          onForwardKey={used(input.sendSeq)}
           placeholder={
             kind === "agent" ? AGENT_PLACEHOLDER : TERMINAL_PLACEHOLDER
           }

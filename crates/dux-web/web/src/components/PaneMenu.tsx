@@ -236,15 +236,16 @@ function PaneGroup({
   const macrosReason = useMenuReason(controls.macrosBlocked ?? null)
   const newTabReason = useMenuReason(controls.newTabBlocked ?? null)
   const theaterRow = controls.theater && !theater ? controls.theater : null
-  // Theater folded alone while the mode is on leaves nothing to head.
+  // A folded theater control while theater is already on has no row, so with
+  // nothing else to show the group renders nothing.
   if (!controls.newTab && !theaterRow && !controls.macros && !selectMode) return null
   return (
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel>{MENU_GROUP_LABELS.pane}</DropdownMenuLabel>
         {selectMode ? (
-          // While the mode is on, a computer's header menu is its way out; a
-          // phone's flap and the pill swap their cluster for Copy and Done.
+          // While the select-text mode is on, every anchor of this menu offers
+          // the way out, beside the Done of the flap's and the pill's cluster.
           <DropdownMenuItem onClick={selectMode.active ? selectMode.done : selectMode.enter}>
             {selectMode.active ? <Check /> : <TextSelect />}
             {selectMode.active ? "Done selecting text" : "Select text"}

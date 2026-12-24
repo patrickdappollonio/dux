@@ -12,6 +12,7 @@ import {
   registerPaneInputGroup,
   resetPaneInputGroups,
 } from "@/lib/paneInputGroup"
+import { registerPaneSelectMode, resetPaneSelectModes } from "@/lib/paneSelectMode"
 
 let mockState: DuxState
 const exitTheaterMock = vi.fn()
@@ -248,6 +249,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetPaneInputGroups()
+  resetPaneSelectModes()
   resetAttachCapabilities()
   vi.unstubAllGlobals()
   Element.prototype.getBoundingClientRect = realRect
@@ -413,6 +415,48 @@ describe("the floating theater pill", () => {
     // because no ARIA role describes a two-axis move handle.
     expect(grip().tagName).toBe("BUTTON")
     expect(grip().getAttribute("aria-label")).toContain("arrow keys")
+  })
+})
+
+describe("the pill while the select-text mode is on", () => {
+  const desktopWidth = window.innerWidth
+  afterEach(() => {
+    Object.defineProperty(window, "innerWidth", { value: desktopWidth, configurable: true })
+  })
+
+  it("carries Copy and Done beside its menu and the part switch, with its signal", () => {
+    Object.defineProperty(window, "innerWidth", { value: 500, configurable: true })
+    const agent = { ...session([tab({ id: "s1" })]), status: "active", needs_attention: true }
+    mockState = {
+      bootstrap: null,
+      theater: true,
+      spine: {
+        projects: [],
+        sessions: [agent],
+        terminals: [
+          { id: "t1", owner: { kind: "session", session_id: "s1" }, label: "t1", sort_order: 0 },
+        ],
+      },
+    } as unknown as DuxState
+    const onTerminal = {
+      kind: "terminal" as const,
+      terminalId: "t1",
+      owner: { kind: "session" as const, sessionId: "s1" },
+    }
+    render(<TheaterPill target={onTerminal} session={agent} />)
+    const menu = screen.getByLabelText("Session actions")
+    act(() => {
+      registerPaneSelectMode("t1", { active: true, enter() {}, pressCopy() {}, copy() {}, done() {} })
+    })
+    expect(screen.getByTestId("pane-select-copy")).toBeTruthy()
+    expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+    expect(screen.queryByTestId("pane-theater-toggle")).toBeNull()
+    const toggle = screen.getByTestId("pane-part-switch")
+    expect(toggle.getAttribute("aria-label")).toBe("Show the agent, needs you")
+    expect(toggle.querySelector("[data-slot='working-glyph']")!.className).toContain(
+      "motion-safe:animate-attention-pulse",
+    )
+    expect(screen.getByLabelText("Session actions")).toBe(menu)
   })
 })
 

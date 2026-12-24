@@ -11,8 +11,10 @@ import {
 import type { Terminal } from "@xterm/xterm"
 
 import { copyToClipboard } from "@/lib/clipboard"
+import { readFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { rowCells, type Cell, type WrappedRow } from "@/lib/termselect"
+import { isTypingSurfaceElement } from "@/lib/theater"
 import {
   cellPitch,
   cellRange,
@@ -42,8 +44,26 @@ export const SELECT_PAUSED_NOTICE =
   "Output is paused while you select text, and catches up as soon as you are done."
 const CAP_NOTICE =
   "So much output arrived while you were selecting text that the terminal caught up and the selection ended. Choose Select text again to keep selecting."
+const NOT_STARTED_NOTICE =
+  "Select text could not start, because this terminal's screen could not be read yet, so the terminal works as before. Choose Select text again in a moment."
 const NOTHING_SELECTED_NOTICE =
   "Nothing is selected yet, so nothing was copied. Select text on the terminal, then choose Copy."
+
+/** How long after the mode starts a change of the pane's size counts as the
+ * page settling (a keyboard going away, a menu closing), not as a resize. */
+export const SELECT_SETTLE_MS = 1000
+
+// Popups that take Escape for themselves.
+const POPUP_LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"]'
+
+/** Whether an Escape is the mode's: no open popup, text field or composition wants it. */
+function escapeLeaves(event: KeyboardEvent): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented) return false
+  if (event.isComposing || event.keyCode === 229) return false
+  const target = event.target as { tagName?: string; isContentEditable?: boolean } | null
+  if (isTypingSurfaceElement(target)) return false
+  return document.querySelector(POPUP_LAYER) === null
+}
 
 function readSnapshot(term: Terminal, host: HTMLElement): SelectSnapshot | null {
   const screen = term.element?.querySelector(".xterm-screen")
@@ -142,7 +162,6 @@ export interface SelectTextModePorts {
   offered: boolean
   termRef: RefObject<Terminal | null>
   hostRef: RefObject<HTMLDivElement | null>
-  composeInputRef: RefObject<HTMLTextAreaElement | null>
   outputHoldRef: RefObject<OutputHold | null>
 }
 
@@ -151,7 +170,6 @@ export function useSelectTextMode({
   offered,
   termRef,
   hostRef,
-  composeInputRef,
   outputHoldRef,
 }: SelectTextModePorts) {
   const [selecting, setSelecting] = useState<{
@@ -163,6 +181,8 @@ export function useSelectTextMode({
   if (selecting !== null && (selecting.id !== id || !offered)) setSelecting(null)
   const active = selecting !== null && selecting.id === id && offered
   const rootRef = useRef<HTMLDivElement | null>(null)
+  // What was selected when the finger went down on Copy.
+  const pressedRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!active) return
@@ -174,55 +194,75 @@ export function useSelectTextMode({
       ended = true
       setSelecting(null)
     }
-    hold?.onEnded((reason) => {
+    const fail = () => {
+      leave()
+      notifyError(NOT_STARTED_NOTICE)
+    }
+    if (!hold || !term || !host) {
+      fail()
+      return
+    }
+    hold.onEnded((reason) => {
       leave()
       if (reason === "cap") notifyInfo(CAP_NOTICE)
     })
     // xterm parses writes later, so the screen is read once every byte that
     // came before the hold has landed, a reconnect's replay in flight included.
-    const readScreen = () => {
-      if (ended || !term) return
-      const snapshot = host ? readSnapshot(term, host) : null
-      if (snapshot === null) leave()
-      else setSelecting((now) => (now?.id === id ? { id, snapshot } : now))
-    }
-    if (hold) hold.hold(readScreen)
-    else term?.write("", readScreen)
+    hold.hold(() => {
+      if (ended) return
+      const snapshot = readSnapshot(term, host)
+      if (snapshot === null) {
+        fail()
+        return
+      }
+      setSelecting((now) => (now?.id === id ? { id, snapshot } : now))
+      notifyInfo(SELECT_PAUSED_NOTICE)
+    })
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (!escapeLeaves(event)) return
       // Spent here, so the same press does not also leave theater.
       event.preventDefault()
       leave()
     }
-    const onFocusIn = (event: FocusEvent) => {
-      if (event.target !== null && event.target === composeInputRef.current) leave()
-    }
     const onVisibility = () => {
       if (document.visibilityState === "hidden") leave()
     }
-    const width = host?.clientWidth
-    const height = host?.clientHeight
+    // A size change soon after the start is the page settling: it moves the
+    // size a later change is measured against. Output and the grid are held,
+    // so the overlay still lies on the cells it was drawn for.
+    const started = performance.now()
+    let width = host.clientWidth
+    let height = host.clientHeight
     const observer =
-      host && typeof ResizeObserver !== "undefined"
+      typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
-            if (host.clientWidth !== width || host.clientHeight !== height) leave()
+            if (host.clientWidth === width && host.clientHeight === height) return
+            if (performance.now() - started >= SELECT_SETTLE_MS) {
+              leave()
+              return
+            }
+            width = host.clientWidth
+            height = host.clientHeight
           })
         : null
-    observer?.observe(host!)
+    observer?.observe(host)
+    // Folding the flap would hide Copy and Done, so it leaves the mode instead.
+    const stopFlapWatch = subscribeFlapHidden(() => {
+      if (readFlapHidden()) leave()
+    })
     document.addEventListener("keydown", onKeyDown, true)
-    document.addEventListener("focusin", onFocusIn, true)
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
       ended = true
       observer?.disconnect()
+      stopFlapWatch()
       document.removeEventListener("keydown", onKeyDown, true)
-      document.removeEventListener("focusin", onFocusIn, true)
       document.removeEventListener("visibilitychange", onVisibility)
-      hold?.onEnded(() => {})
-      hold?.release()
+      hold.onEnded(() => {})
+      hold.release()
     }
-  }, [active, id, termRef, hostRef, composeInputRef, outputHoldRef])
+  }, [active, id, termRef, hostRef, outputHoldRef])
 
   const selectedText = useCallback((): string | null => {
     const root = rootRef.current
@@ -237,14 +277,19 @@ export function useSelectTextMode({
   }, [termRef])
 
   const enter = useCallback(() => {
+    pressedRef.current = null
     setSelecting({ id, snapshot: null })
-    notifyInfo(SELECT_PAUSED_NOTICE)
   }, [id])
 
   const done = useCallback(() => setSelecting(null), [])
 
+  const pressCopy = useCallback(() => {
+    pressedRef.current = selectedText()
+  }, [selectedText])
+
   const copy = useCallback(() => {
-    const text = selectedText()
+    const text = pressedRef.current ?? selectedText()
+    pressedRef.current = null
     if (text === null) {
       notifyInfo(NOTHING_SELECTED_NOTICE)
       return
@@ -277,6 +322,7 @@ export function useSelectTextMode({
     snapshot: active ? (selecting?.snapshot ?? null) : null,
     rootRef,
     enter,
+    pressCopy,
     copy,
     done,
     onCopy,

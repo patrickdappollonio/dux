@@ -731,21 +731,26 @@ function TerminalPart(props: TerminalPartProps) {
     offered: selectOffered,
     termRef,
     hostRef,
-    composeInputRef,
     outputHoldRef,
   })
-  const { active: selecting, enter: enterSelect, copy: copySelect, done: doneSelect } =
-    selectText
+  const {
+    active: selecting,
+    enter: enterSelect,
+    pressCopy: pressCopySelect,
+    copy: copySelect,
+    done: doneSelect,
+  } = selectText
   // Layout effect so the menu and the cluster never paint a mode the pane has left.
   useLayoutEffect(() => {
     if (!selectOffered) return
     return registerPaneSelectMode(id, {
       active: selecting,
       enter: enterSelect,
+      pressCopy: pressCopySelect,
       copy: copySelect,
       done: doneSelect,
     })
-  }, [id, selectOffered, selecting, enterSelect, copySelect, doneSelect])
+  }, [id, selectOffered, selecting, enterSelect, pressCopySelect, copySelect, doneSelect])
 
   // Suspend xterm's tab stop while the compose box or a full-pane cover is up,
   // or Shift-Tab bounces back and Tab is trapped in the hidden textarea.
@@ -835,6 +840,8 @@ function TerminalPart(props: TerminalPartProps) {
         input={input}
         composeInputRef={composeInputRef}
         kind={kind}
+        // Output is paused while selecting, so a key or a send would look dead.
+        onUse={selecting ? doneSelect : undefined}
       />
     ) : null
   const area = stack?.inputArea ?? null

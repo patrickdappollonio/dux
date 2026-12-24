@@ -12,6 +12,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
@@ -56,6 +57,9 @@ function stubLine(line: StubLine) {
 
 class TermStub {
   static instances: TermStub[] = []
+  /// While set, write callbacks wait for `pumpWrites`, the way xterm parses later.
+  static deferWrites = false
+  private pending: (() => void)[] = []
   options: Record<string, unknown>
   constructor(options?: Record<string, unknown>) {
     this.options = { ...options }
@@ -118,7 +122,17 @@ class TermStub {
   write(data: string | Uint8Array, cb?: () => void) {
     const text = typeof data === "string" ? data : new TextDecoder().decode(data)
     if (text !== "") this.writes.push(text)
-    cb?.()
+    if (!cb) return
+    if (TermStub.deferWrites) this.pending.push(cb)
+    else cb()
+  }
+  pumpWrites() {
+    const due = this.pending
+    this.pending = []
+    due.forEach((cb) => cb())
+  }
+  hasSelection() {
+    return false
   }
   dispose() {}
 }
@@ -338,6 +352,9 @@ installStubs()
 const { TerminalPane } = await import("./TerminalPane")
 const { PaneMenu, PANE_MENU_AGENT_LABEL } = await import("./PaneMenu")
 const { MobileActionFlap } = await import("./MobileActionFlap")
+const { TheaterPill } = await import("./TheaterPill")
+const { setFlapHidden, resetFlapHiddenForTests } = await import("@/lib/flapHidden")
+const { SELECT_SETTLE_MS } = await import("./terminal/useSelectTextMode")
 const { resetPaneSelectModes } = await import("@/lib/paneSelectMode")
 const { OUTPUT_HOLD_CAP_BYTES } = await import("./terminal/attachReplay")
 
@@ -402,9 +419,9 @@ function makeState(): DuxState {
 
 const target = { kind: "agent" as const, sessionId: "s1", tabId: "s1" }
 
-/// The pane with its header menu and the phone's flap beside it, the way the
-/// app draws them, attached and drawing its first screen.
-function renderPane(id = "s1") {
+/// The pane with its header menu and the phone's flap (or, in theater, the
+/// pill) beside it, the way the app draws them, attached and drawing its first screen.
+function renderPane(id = "s1", cluster: "flap" | "pill" = "flap") {
   const session = mockState.spine!.sessions[0]
   const view = (paneId: string) => (
     <>
@@ -415,11 +432,15 @@ function renderPane(id = "s1") {
         appearance="header"
         settingsDrill={false}
       />
-      <MobileActionFlap
-        target={{ ...target, tabId: paneId }}
-        subject={{ kind: "agent", session }}
-        band="plain"
-      />
+      {cluster === "flap" ? (
+        <MobileActionFlap
+          target={{ ...target, tabId: paneId }}
+          subject={{ kind: "agent", session }}
+          band="plain"
+        />
+      ) : (
+        <TheaterPill target={{ ...target, tabId: paneId }} session={session} />
+      )}
     </>
   )
   const result = render(view(id))
@@ -437,9 +458,10 @@ function landScreen() {
   act(() => pty().bytesCb?.(new TextEncoder().encode("screen")))
 }
 
-async function openMenu() {
-  // The header's menu, the first of the two anchors drawn.
-  fireEvent.click(screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[0])
+/// Opens the header's menu, the first of the two anchors drawn, or the
+/// cluster's, the second.
+async function openMenu(anchor: "header" | "cluster" = "header") {
+  fireEvent.click(screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[anchor === "header" ? 0 : 1])
   await screen.findByRole("menu")
 }
 
@@ -450,6 +472,31 @@ function menuItem(name: string) {
 async function enterSelectMode() {
   await openMenu()
   fireEvent.click(menuItem("Select text")!)
+}
+
+const messageBox = () => screen.getByRole("textbox", { name: "Message" })
+
+/// Lets a closing menu finish and hand focus back.
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+}
+
+/// A touch on `el` as a browser delivers it: an inert subtree is not hit, so
+/// the touch lands on what lies under it.
+function touchAt(el: Element) {
+  const inertRoot = el.closest("[inert]")
+  const hit = inertRoot ? inertRoot.parentElement! : el
+  const point = { clientX: 10, clientY: 10 }
+  fireEvent.touchStart(hit, { touches: [point] })
+  fireEvent.touchEnd(hit, { touches: [], changedTouches: [point] })
+}
+
+const desktopWidth = window.innerWidth
+function phone() {
+  Object.defineProperty(window, "innerWidth", { value: 500, configurable: true })
 }
 
 const overlay = () => document.querySelector<HTMLElement>("[data-testid='select-text-overlay']")
@@ -492,6 +539,8 @@ beforeEach(() => {
   observers.length = 0
   touch = true
   fits = true
+  TermStub.deferWrites = false
+  resetFlapHiddenForTests()
   mockState = makeState()
   installStubs()
   resetPtyOwnerEpochs()
@@ -505,9 +554,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  Object.defineProperty(window, "innerWidth", { value: desktopWidth, configurable: true })
   window.getSelection()?.removeAllRanges()
   if (spanRect) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", spanRect)
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe("the way in", () => {
@@ -552,7 +603,7 @@ describe("entering", () => {
     renderPane()
     await enterSelectMode()
 
-    expect(toasts.some((t) => t.startsWith("Output is paused"))).toBe(true)
+    expect(toasts.filter((t) => t.startsWith("Output is paused"))).toHaveLength(1)
     output("later")
     expect(term().writes).not.toContain("later")
 
@@ -600,14 +651,63 @@ describe("entering", () => {
   it("forwards nothing to a program that tracks the mouse", async () => {
     renderPane()
     term().modes.mouseTrackingMode = "any"
+    // The press dux replays at xterm, which xterm would encode for the program.
+    const replayed: string[] = []
+    term().element.addEventListener("mousedown", () => replayed.push("mousedown"))
+    // Out of the mode, a tap on the terminal reaches the program.
+    touchAt(screen.getByTestId("terminal-container"))
+    expect(replayed).toEqual(["mousedown"])
+    replayed.length = 0
+
     await enterSelectMode()
-    const run = overlay()!.querySelector("[data-row='0'] [data-col='0']")!
-    fireEvent.pointerDown(run, { pointerType: "touch" })
-    fireEvent.mouseDown(run)
-    fireEvent.mouseUp(run)
-    fireEvent.click(run)
-    expect(pty().sendInput).not.toHaveBeenCalled()
+    // The overlay covers the screen; the padding around it is the terminal's.
+    touchAt(screen.getByTestId("terminal-container"))
+    touchAt(overlay()!.querySelector("[data-row='0'] [data-col='0']")!)
+    expect(replayed).toEqual([])
   })
+
+  it("shows the paused notice only once the screen is read", async () => {
+    renderPane()
+    TermStub.deferWrites = true
+    await enterSelectMode()
+    expect(overlay()).toBeNull()
+    expect(toasts.some((t) => t.startsWith("Output is paused"))).toBe(false)
+    act(() => term().pumpWrites())
+    expect(overlay()).not.toBeNull()
+    expect(toasts.filter((t) => t.startsWith("Output is paused"))).toHaveLength(1)
+  })
+
+  it("is off again, and says so, when the screen cannot be read", async () => {
+    renderPane()
+    term().element.querySelector(".xterm-screen")!.remove()
+    await enterSelectMode()
+    expect(overlay()).toBeNull()
+    expect(host().hasAttribute("inert")).toBe(false)
+    expect(toasts.some((t) => t.startsWith("Output is paused"))).toBe(false)
+    expect(toasts.some((t) => t.startsWith("Select text could not start"))).toBe(true)
+    output("later")
+    expect(term().writes).toContain("later")
+  })
+})
+
+describe("entering on a phone", () => {
+  it.each(["flap", "pill"] as const)(
+    "stays on when the %s's menu turns it on, wherever focus is handed back",
+    async (cluster) => {
+      phone()
+      mockState.theater = cluster === "pill"
+      renderPane("s1", cluster)
+      // dux puts focus in the message box on attach.
+      act(() => messageBox().focus())
+      await openMenu("cluster")
+      fireEvent.click(menuItem("Select text")!)
+      await settle()
+      expect(overlay()).not.toBeNull()
+      act(() => messageBox().focus())
+      expect(overlay()).not.toBeNull()
+      expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+    },
+  )
 })
 
 describe("copying", () => {
@@ -634,6 +734,19 @@ describe("copying", () => {
     expect(toasts.some((t) => t.startsWith("Copied the selected text"))).toBe(true)
   })
 
+  it("copies what was selected when the finger went down on Copy", async () => {
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [0, 0, 5])
+    const control = screen.getByTestId("pane-select-copy")
+    fireEvent.pointerDown(control, { pointerType: "touch" })
+    // The phone collapses the page's selection before the click.
+    window.getSelection()!.removeAllRanges()
+    fireEvent.click(control)
+    expect(copied).toEqual(["cde"])
+    expect(overlay()).toBeNull()
+  })
+
   it("stays in the mode and says why when nothing is selected", async () => {
     renderPane()
     await enterSelectMode()
@@ -643,13 +756,15 @@ describe("copying", () => {
     expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(true)
   })
 
-  it("swaps the cluster for Copy and Done while it is on", async () => {
+  it("puts Copy and Done in the cluster in place of its other controls, beside its menu", async () => {
     renderPane()
     expect(screen.queryByTestId("pane-select-done")).toBeNull()
     expect(screen.getByTestId("pane-theater-toggle")).toBeTruthy()
+    const clusterMenu = screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[1]
     await enterSelectMode()
     expect(screen.getByTestId("pane-select-done")).toBeTruthy()
     expect(screen.queryByTestId("pane-theater-toggle")).toBeNull()
+    expect(screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[1]).toBe(clusterMenu)
   })
 })
 
@@ -681,10 +796,30 @@ describe("leaving", () => {
     expectLeft("later")
   })
 
-  it("on focusing the message box", async () => {
+  it("on a press into the message box", async () => {
     await entered()
-    const messageBox = screen.getAllByRole("textbox").find((el) => el !== term().textarea)!
-    act(() => messageBox.focus())
+    fireEvent.pointerDown(messageBox(), { pointerType: "touch" })
+    expectLeft("later")
+  })
+
+  it("on a key of the terminal key row, which still reaches the program", async () => {
+    await entered()
+    fireEvent.click(screen.getByRole("button", { name: "Tab" }))
+    expectLeft("later")
+    expect(pty().sendInput).toHaveBeenCalled()
+  })
+
+  it("on the message box's Send, which still sends", async () => {
+    await entered()
+    fireEvent.change(messageBox(), { target: { value: "hi" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }), { detail: 0 })
+    expectLeft("later")
+    expect(pty().sendInput).toHaveBeenCalled()
+  })
+
+  it("on folding the flap", async () => {
+    await entered()
+    act(() => setFlapHidden(true))
     expectLeft("later")
   })
 
@@ -721,9 +856,11 @@ describe("leaving", () => {
     }
   })
 
-  it("on the pane's box changing size", async () => {
+  it("on the pane's box changing size once the page has settled", async () => {
     await entered()
     const watching = observers.filter((o) => o.targets.includes(host()))
+    const now = performance.now()
+    vi.spyOn(performance, "now").mockReturnValue(now + SELECT_SETTLE_MS)
     Object.defineProperty(host(), "clientHeight", { value: 200, configurable: true })
     act(() => watching.forEach((o) => o.cb()))
     expectLeft("later")
@@ -735,6 +872,65 @@ describe("leaving", () => {
     expect(overlay()).toBeNull()
     expect(host().hasAttribute("inert")).toBe(false)
     expect(toasts.some((t) => t.startsWith("So much output arrived"))).toBe(true)
+  })
+})
+
+describe("staying in the mode", () => {
+  async function entered() {
+    renderPane()
+    await enterSelectMode()
+    expect(overlay()).not.toBeNull()
+  }
+
+  it("through a size change while the page settles, measuring later changes from where it settled", async () => {
+    await entered()
+    const watching = observers.filter((o) => o.targets.includes(host()))
+    // The keyboard that was up goes away and the pane grows.
+    Object.defineProperty(host(), "clientHeight", { value: 300, configurable: true })
+    act(() => watching.forEach((o) => o.cb()))
+    expect(overlay()).not.toBeNull()
+    const now = performance.now()
+    vi.spyOn(performance, "now").mockReturnValue(now + SELECT_SETTLE_MS)
+    act(() => watching.forEach((o) => o.cb()))
+    expect(overlay()).not.toBeNull()
+    Object.defineProperty(host(), "clientHeight", { value: 200, configurable: true })
+    act(() => watching.forEach((o) => o.cb()))
+    expect(overlay()).toBeNull()
+  })
+
+  it("while Escape closes a menu, then leaves on the next", async () => {
+    await entered()
+    await openMenu()
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+    await settle()
+    expect(overlay()).not.toBeNull()
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    expect(overlay()).toBeNull()
+  })
+
+  it("while Escape goes to a text field", async () => {
+    await entered()
+    const field = document.createElement("input")
+    document.body.appendChild(field)
+    try {
+      fireEvent.keyDown(field, { key: "Escape" })
+      expect(overlay()).not.toBeNull()
+    } finally {
+      field.remove()
+    }
+  })
+
+  it("while Escape ends a composition", async () => {
+    await entered()
+    fireEvent.keyDown(document.body, { key: "Escape", isComposing: true })
+    fireEvent.keyDown(document.body, { key: "Escape", keyCode: 229 })
+    expect(overlay()).not.toBeNull()
+  })
+
+  it("when focus lands in the message box with no press", async () => {
+    await entered()
+    act(() => messageBox().focus())
+    expect(overlay()).not.toBeNull()
   })
 })
 

@@ -15,6 +15,8 @@ interface ComposeBarProps {
   // Delivers the buffer (empty string means a bare Enter). Return true to
   // clear the buffer, or false to keep it for retry.
   onSend: (text: string) => boolean
+  // A press into the box: its frame or the field itself.
+  onPress?: () => void
   inputRef?: React.RefObject<HTMLTextAreaElement | null>
   placeholder?: string
   // Receives PTY byte sequences for intercepted hardware keys (Escape, F1-F12).
@@ -54,6 +56,7 @@ export function ComposeBar({
   value,
   onChange,
   onSend,
+  onPress,
   inputRef,
   onForwardKey,
   placeholder = TERMINAL_PLACEHOLDER,
@@ -96,6 +99,7 @@ export function ComposeBar({
 
   // Redirect taps on the frame's padding into the textarea so the soft keyboard stays open.
   const onFramePointerDown = (event: React.PointerEvent) => {
+    onPress?.()
     if (event.target === taRef.current) return
     event.preventDefault()
     taRef.current?.focus()

@@ -64,20 +64,24 @@ export function PaneActionCluster({
   const selectMode = usePaneSelectMode([
     target.kind === "agent" ? target.tabId : target.terminalId,
   ])
-  if (selectMode?.active) return <SelectModeButtons mode={selectMode} />
+  const selecting = selectMode?.active ? selectMode : null
+  // Every control keeps its slot, so the part switch and the menu stay mounted
+  // across the mode and a menu that turned it on hands focus back to its trigger.
   return (
     <>
-      <TheaterMorphButton buttonRef={theaterRef} />
-      <MacroPopover variant="pill" target={target} />
-      <ChangesCountButton sessionId={sessionId} />
-      <KeysToggleButton target={target} />
+      {selecting ? null : <TheaterMorphButton buttonRef={theaterRef} />}
+      {selecting ? null : <MacroPopover variant="pill" target={target} />}
+      {selecting ? null : <ChangesCountButton sessionId={sessionId} />}
+      {selecting ? null : <KeysToggleButton target={target} />}
+      {selecting ? <SelectModeButtons mode={selecting} /> : null}
       <PartSwitchButton target={target} sessionId={sessionId} />
       {ellipsis}
     </>
   )
 }
 
-// The select-text mode's Copy and Done, in place of the cluster while it is on.
+// The select-text mode's Copy and Done, in place of the cluster's other
+// controls while it is on.
 function SelectModeButtons({ mode }: { mode: PaneSelectMode }) {
   return (
     <>
@@ -88,6 +92,8 @@ function SelectModeButtons({ mode }: { mode: PaneSelectMode }) {
           data-testid="pane-select-copy"
           className={CLUSTER_BUTTON}
           aria-label="Copy selected text"
+          // The press reads the selection, which a phone may clear before the click.
+          onPointerDown={mode.pressCopy}
           onClick={mode.copy}
         >
           <Copy />
