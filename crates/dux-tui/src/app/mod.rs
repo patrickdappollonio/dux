@@ -8196,27 +8196,14 @@ impl App {
     /// when its oldest tab opened, its latest output, and whether any of its tabs is busy.
     pub(crate) fn list_terminal_facts<'a>(
         &'a self,
-        terminal_ids: &[String],
+        terminal_ids: &'a [String],
     ) -> Vec<dux_core::flat_list::TerminalRowFacts<'a>> {
         terminal_ids
             .iter()
-            .filter_map(|id| {
-                if self.is_closing(id) {
-                    // A row whose every tab is closing sorts by what it sorted
-                    // by just before its last open tabs closed.
-                    let keys = self
-                        .engine
-                        .terminal_row_id(id)
-                        .and_then(|row| self.engine.closing_row_keys(row))?;
-                    return Some(dux_core::flat_list::TerminalRowFacts {
-                        name: keys.name,
-                        created_at: keys.created_at,
-                        updated_at: keys.updated_at,
-                        busy: false,
-                        after_agent: self.engine.terminal_list_after(id),
-                    });
-                }
-                let (id, first) = self.engine.companion_terminals.get_key_value(id)?;
+            .map(|id| {
+                let Some((id, first)) = self.engine.companion_terminals.get_key_value(id) else {
+                    return self.closing_terminal_row_facts(id);
+                };
                 let tabs: Vec<(&String, &CompanionTerminal)> = self
                     .terminal_row_tabs(id)
                     .iter()
@@ -8234,7 +8221,7 @@ impl App {
                             chrono::Utc::now() - ago
                         })
                 };
-                Some(dux_core::flat_list::TerminalRowFacts {
+                dux_core::flat_list::TerminalRowFacts {
                     name: &first.label,
                     created_at: tabs
                         .iter()
@@ -8246,9 +8233,40 @@ impl App {
                         self.engine.terminal_is_working(tab) || self.engine.is_typing(tab)
                     }),
                     after_agent: self.engine.terminal_list_after(id),
-                })
+                }
             })
             .collect()
+    }
+
+    /// [`Self::list_terminal_facts`] for a row none of whose tabs runs, led by
+    /// closing terminal `id`: what the row sorted by just before its last open
+    /// tabs closed, else what `id` itself was.
+    fn closing_terminal_row_facts<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dux_core::flat_list::TerminalRowFacts<'a> {
+        let row_keys = self
+            .engine
+            .terminal_row_id(id)
+            .and_then(|row| self.engine.closing_row_keys(row));
+        let (name, created_at, updated_at) = match (row_keys, self.engine.closing_state(id)) {
+            (Some(keys), _) => (keys.name, keys.created_at, keys.updated_at),
+            (None, Some(dux_core::engine::ClosingShell::Terminal(terminal))) => (
+                terminal.label.as_str(),
+                terminal.created_at,
+                terminal.updated_at,
+            ),
+            (None, Some(dux_core::engine::ClosingShell::Tab(_)) | None) => {
+                (id, chrono::DateTime::default(), chrono::DateTime::default())
+            }
+        };
+        dux_core::flat_list::TerminalRowFacts {
+            name,
+            created_at,
+            updated_at,
+            busy: false,
+            after_agent: self.engine.terminal_list_after(id),
+        }
     }
 
     /// How each session, by index, matches the live agent-list filter through the shared core rule;

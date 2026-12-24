@@ -127,7 +127,6 @@ impl App {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),
             Action::PrevTab => self.focus_tab_relative(FocusStep::Backward),
             Action::NewTab => self.open_new_tab_provider_prompt()?,
-            Action::CloseTab => self.close_focused_tab_prompt(),
             Action::StopTab => self.stop_focused_tab_prompt(),
             Action::StartNewConversation => self.start_new_conversation_in_focused_tab(),
             Action::MakeTabFirst => self.make_focused_tab_first(),

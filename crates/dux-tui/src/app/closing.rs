@@ -194,8 +194,8 @@ impl App {
         }
     }
 
-    /// Whether `close-tab`, and the close-tab key in the center pane, would
-    /// act on closing `id` with the focus as it is.
+    /// Whether running `close-tab` would act on closing `id` with the focus as
+    /// it is.
     fn close_tab_command_reaches(&self, id: &str) -> bool {
         if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
             return self.focused_terminal_to_close().as_deref() == Some(id);
@@ -1392,6 +1392,41 @@ mod tests {
             .collect();
 
         assert_eq!(after, before, "one closing row, keyed as it was");
+    }
+
+    /// A row whose tabs are a closing one and one that is neither open nor
+    /// closing, such as a shell gone before it left its row, keeps its place
+    /// in the list under its closing tab's name.
+    #[test]
+    fn a_closing_row_with_a_tab_neither_open_nor_closing_keeps_its_place() {
+        let (mut app, row) = stubborn_row_app(2);
+        let tabs = app
+            .engine
+            .terminal_rows
+            .get(&row)
+            .expect("the row")
+            .tabs
+            .clone();
+        let name = app.engine.companion_terminals[&tabs[0]].label.clone();
+        app.engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: tabs[0].clone(),
+                force: false,
+            })
+            .expect("closed");
+        app.engine
+            .companion_terminals
+            .remove(&tabs[1])
+            .expect("the second tab");
+        app.rebuild_left_items();
+
+        let listed = app.list_terminal_ids();
+        let facts = app.list_terminal_facts(&listed);
+
+        assert_eq!(listed, [tabs[0].clone()]);
+        let names: Vec<&str> = facts.iter().map(|facts| facts.name).collect();
+        assert_eq!(names, [name.as_str()], "one row, named by its closing tab");
+        assert_eq!(terminal_items(&app).len(), 1, "the row keeps its place");
     }
 
     #[test]

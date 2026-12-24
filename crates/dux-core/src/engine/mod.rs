@@ -9013,8 +9013,10 @@ impl Engine {
                 [tab_id.to_string()],
                 closing::ClosedThing::Tab {
                     session_id: session_id.to_string(),
+                    tab_id: tab_id.to_string(),
                     label: closed_label.unwrap_or_else(|| tab_id.to_string()),
-                    closed: closed.clone(),
+                    promoted: promoted.clone(),
+                    conversation_left: conversation_left.clone(),
                     after,
                 },
             )
@@ -9301,7 +9303,7 @@ pub struct CloseTabOutcome {
 }
 
 /// The sentence that confirms a tab's close, from its strip label and that of
-/// the tab that took the first place, both read before the close.
+/// the tab that took the first place.
 fn closed_tab_sentence(
     promoted: Option<&TabId>,
     closed: Option<&str>,
