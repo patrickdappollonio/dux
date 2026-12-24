@@ -3979,7 +3979,7 @@ impl App {
                 let mut spans: Vec<Span<'static>> = vec![Span::styled(before.clone(), desc_style)];
                 spans.extend(
                     self.theme
-                        .dim_key_badge_default(key)
+                        .dim_key_badge_in(key, desc_style)
                         .into_iter()
                         .map(|span| Span::styled(span.content.into_owned(), span.style)),
                 );
@@ -35187,6 +35187,29 @@ mod tests {
                 assert_eq!(last.bg, app.theme.scroll_indicator_bg);
             }
         }
+    }
+
+    /// With Nerd icons on, a pane card's keycap is filled as a name chip in the
+    /// hint's words would be.
+    #[test]
+    fn a_pane_card_s_keycap_is_filled_like_a_chip_in_its_words() {
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        let lines = app.card_source(&crate::app::components::PaneCardBlock::new(
+            0,
+            CardContent::KeyHint {
+                before: "Press ".to_string(),
+                key: "Ctrl-x".to_string(),
+                after: " to stop it.".to_string(),
+            },
+        ));
+        let spans = &lines[0].spans;
+        let words = spans[0].style;
+        let fill = app.theme.name_style_in(words).bg;
+        assert_eq!(spans[1].content, "\u{E0B6}");
+        assert_eq!(spans[1].style.fg, fill, "the end");
+        assert_eq!(spans[2].content, "Ctrl-x");
+        assert_eq!(spans[2].style.bg, fill, "the key");
     }
 
     /// A modal's dimming over a chip, the lines-below badge and the idle

@@ -1157,24 +1157,30 @@ impl Theme {
     pub(crate) fn key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
         match self.round_ends() {
             None => badge_spans(key, self.hint_bracket_fg, self.hint_key_fg),
-            Some(ends) => self.keycap_spans(key, ends, self.hint_desc_fg),
+            Some(ends) => self.keycap_spans(key, ends, Style::default().fg(self.hint_desc_fg)),
         }
     }
 
     /// [`Self::key_badge_default`] in the dimmed hint colors a pane's hint row
     /// uses.
     pub(crate) fn dim_key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
+        self.dim_key_badge_in(key, Style::default().fg(self.hint_dim_desc_fg))
+    }
+
+    /// The dimmed key badge inside words drawn in `words`, outside a hint line;
+    /// with rounded ends it is a keycap filled as a name chip in those words is.
+    pub(crate) fn dim_key_badge_in<'a>(&self, key: &'a str, words: Style) -> Vec<Span<'a>> {
         match self.round_ends() {
             None => badge_spans(key, self.hint_dim_bracket_fg, self.hint_dim_key_fg),
-            Some(ends) => self.keycap_spans(key, ends, self.hint_dim_desc_fg),
+            Some(ends) => self.keycap_spans(key, ends, words),
         }
     }
 
     /// A keycap as wide as the badge: the key bold, filled as a name chip in
-    /// hint words of `words` is, between rounded ends in the cells of the
+    /// words drawn in `words` is, between rounded ends in the cells of the
     /// brackets. It is not a name chip, so it carries no chip marker.
-    fn keycap_spans(&self, key: &str, ends: RoundEnds, words: Color) -> Vec<Span<'static>> {
-        let chip = self.name_style_in(Style::default().fg(words));
+    fn keycap_spans(&self, key: &str, ends: RoundEnds, words: Style) -> Vec<Span<'static>> {
+        let chip = self.name_style_in(words);
         let fill = Style {
             fg: chip.fg,
             bg: chip.bg,
