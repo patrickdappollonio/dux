@@ -23,7 +23,10 @@ agent with several tabs shows the highest state among its tabs, in this order:
 | **Idle** | Nothing is running and nothing waits for you. |
 
 Failed sits just under Needs you until you have looked at it, and under Working after you
-have. A stopped agent reads **Detached** or **Exited** instead.
+have. A stopped agent reads **Detached** or **Exited** instead, and so does one whose last
+running tab you closed while its program is still exiting. That tab's pill, and a terminal
+in the same spot, read **Closing** until the program is gone; see
+[A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
 
 ## Where each shows
 

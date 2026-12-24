@@ -354,7 +354,9 @@ a tab on the default provider or a new terminal, whether or not the strip is sho
 - **Reorder** by dragging a pill along the strip, or with a press and hold on a touch
   screen. New tabs join at the right-hand end, and the order is kept across restarts.
 - **Retarget or close** from a pill's `⋯` menu. Closing the tab you are looking at lands
-  you on the tab to its right, or the one to its left when it was the last.
+  you on the tab to its right, or the one to its left when it was the last. A tab whose
+  program does not exit at once stays as **Closing** until it has; see
+  [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
 - **Make first tab** from the `⋯` menu of any tab that is not already first moves the pin
   to it. Nothing restarts, and a stopped tab on screen keeps its **Start session** card;
   after that it starts like any first tab, when you click its pill or the agent opens on it.
@@ -445,8 +447,10 @@ move keyboard focus onto it, or tap it to read the whole name.
 - Everything it stops, it stops **immediately**, with no shutdown wait, and each
   confirmation says so: it is the surface you reach for when the machine is already in
   trouble. **Detach agent…** is the polite alternative.
-- **Force stop** on an agent's first row ends the agent and every tab it is running; on an
-  extra tab it closes the tab; on a terminal it destroys the terminal.
+- **Force stop** on an agent's first row ends the agent and every tab it is running, the
+  tabs you already closed that are still closing included; on an extra tab it closes the
+  tab; on a terminal it destroys the terminal. A tab or terminal that is closing is not
+  listed (see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)).
 - **Force stop everything…** does the same to every agent and terminal in one go, except
   the ones whose own **Force stop** is disabled on this device: another device is driving
   them, their take-over card is up on this device, or this device is still connecting to
@@ -663,7 +667,8 @@ has stopped:
   with `&`, or a `nohup`ed or disowned command.
 
 Each is asked to exit, given the same shutdown grace as a quit (`shutdown_timeout_seconds`),
-and killed if it is still there. The agent leaves the list at once; the removal finishes in
+and killed if it is still there. A tab or terminal you had already closed that is still
+closing is force-stopped at once, and so it is when you delete the agent without its worktree. The agent leaves the list at once; the removal finishes in
 the background and reports when it is done.
 
 It also waits for dux's own work in that worktree: a pull, a push, a commit, a branch rename,

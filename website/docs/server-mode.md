@@ -618,7 +618,10 @@ The details:
 | `release_notes_max_concurrency` | `2` | How many release-notes fetches run at once. |
 
 - **`shutdown_timeout_seconds`**: after SIGTERM, dux waits this long before force-killing
-  whatever is left. `0` force-kills at once; anything above 600 is treated as 600. A
+  whatever is left, tabs and terminals you closed that are still closing included. `0`
+  force-kills at once; anything above 600 is treated as 600. Closing one tab or terminal
+  while dux runs waits the top-level `shutdown_timeout_seconds` instead (see
+  [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)). A
   second `Ctrl-c` in `dux server`, or a second press of the quit key in the flip, during the
   wait stops it, kills what is still running and exits.
 - **The connection caps** refuse a new connection with a `503` when you go over, until a slot frees. A cap of

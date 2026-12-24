@@ -508,8 +508,8 @@ Open the terminal and a strip above the terminal shows one pill per tab, the sam
 - **The +** at the strip's end opens another shell in this terminal, where a new terminal of its kind opens: the project's root, or your home directory. It is off once the terminal has as many tabs as an agent may (`agent_tabs_max`); the button says so. **New standalone terminal** and a project's **New terminal at the project root** still make a new terminal.
 - **Pick a tab** by clicking its pill. Its glyph pulses and bounces while something runs in it. Clicking the terminal in the list opens the tab you last had on screen in it on that browser.
 - **Drag a pill** along the strip, with the main mouse button, to reorder the tabs; the order lasts until dux restarts, and the terminal is named after whichever tab is first.
-- **Close a tab** from its pill's `⋯` with **Close terminal…**, or by middle-clicking its pill. Both ask first. The tab beside it takes its place on screen, and closing the last tab closes the terminal.
-- **Close the terminal with all its tabs** with **Close…**, from its `⋯` in the list or from the `⋯` of the terminal on screen (on a phone, the flap's `⋯`). When the terminal has two or more tabs, **Close…** closes all of them, whichever tab is on screen: it asks once and says how many tabs will close. To close just one tab, use its pill.
+- **Close a tab** from its pill's `⋯` with **Close terminal…**, or by middle-clicking its pill. Both ask first. The tab beside it takes its place on screen, and closing the last tab closes the terminal. A tab whose shell does not exit at once keeps its pill, reading **Closing**, until it has; see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close).
+- **Close the terminal with all its tabs** with **Close…**, from its `⋯` in the list or from the `⋯` of the terminal on screen (on a phone, the flap's `⋯`). When the terminal has two or more tabs, **Close…** closes all of them, whichever tab is on screen: it asks once and says how many tabs will close, and force-stops any tab already closing. To close just one tab, use its pill.
 
 One device drives the whole terminal, every tab of it: taking over one tab takes them all, and while another device drives the terminal, the strip's +, its reordering and every close are off, as they are on an agent's strips. Picking another tab to watch still works.
 
@@ -521,7 +521,7 @@ When an agent has a terminal of its own, the center pane splits: the agent and i
 
 ![An agent on top of the center pane and its two terminals docked below it, each terminal with its own pill in the dock's strip, and the layout buttons at the strip's right end.](/screens/web-terminal-dock.png#full)
 
-- **Pick a terminal** by clicking its pill. Its glyph pulses and bounces while something runs in it, like a tab pill's. Drag a pill along the strip to reorder the dock; the order lasts until dux restarts. A pill's `⋯` closes that terminal. When the terminal in front ends, the dock shows the one to its right, or to its left when it was the last; with none left the dock goes and the agent shows alone.
+- **Pick a terminal** by clicking its pill. Its glyph pulses and bounces while something runs in it, like a tab pill's. Drag a pill along the strip to reorder the dock; the order lasts until dux restarts. A pill's `⋯` closes that terminal; one whose shell is slow to exit keeps its pill as **Closing** until it has (see [A tab or terminal that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close)). When the terminal in front ends, the dock shows the one to its right, or to its left when it was the last; with none left the dock goes and the agent shows alone.
 - **Type into either part** by clicking into it. The part you are not typing in turns grey and fades, so you can always tell where your keystrokes go; its strip stays as it is.
 - **Three layouts.** The dock strip's right end carries **Hide terminals** and **Maximize terminal**. Either one gives the whole height to one part and leaves the other its strip, with a button to bring the split back. Dragging the divider past a part's minimum folds that part away the same way. Each agent reopens in the layout you last left it in on that browser, and an agent you open with its terminal in front opens at least in the split.
 - **Strips show together.** Both strips appear once the agent has two tabs or two terminals, or while **Always show tab strip** is on. Otherwise neither does: the divider is a thin line with a grip in its middle, and a small floating control on its right end carries the layout buttons, and **New tab…** in the header asks whether you want a new agent tab (on the agent's default provider; pick another from the agent's `⋯`) or a new terminal. With the terminal maximized, a dot beside the control shows what the agent is doing: green and pulsing while it works, cyan and blinking when it needs you, red and blinking after a failed turn.
@@ -551,6 +551,13 @@ only over a device that has that terminal, or another tab of it, open.
 Removing a project closes that project's terminals and deleting an agent closes that
 agent's; neither touches a standalone one. It ends when its shell exits, when you close it, or
 when dux shuts down.
+
+A terminal you close whose shell does not exit at once stays in place as **Closing**, with a
+card instead of its screen, until the shell has exited or dux force-stops it at the end of the
+wait. **Force stop…** on its card or in its `⋯` stops it now, after asking. [A tab or terminal
+that is slow to close](/docs/agent-tabs#a-tab-or-terminal-that-is-slow-to-close) has the whole story.
+
+![The Force-stop confirmation for a terminal tab that is already closing, with Cancel focused beside a red Force-stop button.](/screens/web-force-stop-closing.png)
 
 ## Messages
 
