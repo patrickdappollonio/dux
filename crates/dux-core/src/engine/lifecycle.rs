@@ -1651,6 +1651,8 @@ impl Engine {
                 entry.deadline = now;
             }
         }
+        // Its closed tabs are no longer in the tab table, so they are found apart.
+        overtaken += self.force_stop_closing_tabs_of(session_id);
         self.pending_detachments.retain(|detach| {
             let mine = detach.session_id == session_id;
             if mine {
@@ -1935,6 +1937,15 @@ impl Engine {
             terminals: self.companion_terminals.len(),
         };
         if totals.is_empty() {
+            // Closing programs share the quit's wait but not its summary.
+            if self
+                .terminating_ptys
+                .iter()
+                .any(|entry| entry.closing.is_some())
+            {
+                self.wait_for_shutdown_ptys(Instant::now(), grace, abort, &mut on_wait);
+                self.force_stop_closing_programs();
+            }
             return totals.report(ShutdownTally::default(), Duration::ZERO);
         }
 
@@ -1947,6 +1958,7 @@ impl Engine {
 
         let start = Instant::now();
         self.wait_for_shutdown_ptys(start, grace, abort, &mut on_wait);
+        self.force_stop_closing_programs();
         let tally = self.force_shutdown_survivors();
         let report = totals.report(tally, start.elapsed());
         // After the report's clock stops: the report times how long the
@@ -1999,7 +2011,24 @@ impl Engine {
             .companion_terminals
             .values_mut()
             .all(|terminal| pty_has_exited(&mut terminal.client));
-        agents_exited && terminals_exited
+        let closing_exited = self
+            .terminating_ptys
+            .iter_mut()
+            .filter(|entry| entry.closing.is_some())
+            .all(|entry| pty_has_exited(&mut entry.client));
+        agents_exited && terminals_exited && closing_exited
+    }
+
+    /// Force-stop every program a person closed that is still running, at the
+    /// end of the quit's wait, leaving each for the reaper, due now.
+    fn force_stop_closing_programs(&mut self) {
+        let now = Instant::now();
+        for entry in &mut self.terminating_ptys {
+            if entry.closing.is_some() && !pty_has_exited(&mut entry.client) {
+                entry.client.force_terminate();
+                entry.deadline = now;
+            }
+        }
     }
 
     fn force_shutdown_survivors(&mut self) -> ShutdownTally {
@@ -3837,6 +3866,11 @@ mod recreate_tests {
             engine.terminating_ptys.len(),
             2,
             "both asked to go, politely"
+        );
+        assert_eq!(
+            engine.closing_tabs_of("s1").len(),
+            0,
+            "a restart is not a person's close"
         );
         for untouched in ["tab-c", "tab-d"] {
             assert!(engine.providers.contains_key(TabIdRef::new(untouched)));

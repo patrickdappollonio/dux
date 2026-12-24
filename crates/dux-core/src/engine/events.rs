@@ -3686,6 +3686,8 @@ impl Engine {
         session_id: &str,
     ) -> Option<FinishDeleteSessionOutcome> {
         let session = self.sessions.iter().find(|s| s.id == session_id).cloned()?;
+        // Its tabs and terminals a person closed go with it now, not after their wait.
+        self.force_stop_closing_of(session_id);
         self.stop_agent_restarts(
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentDeleted,
@@ -4019,6 +4021,8 @@ impl Engine {
         session: &AgentSession,
         worktree_removal: Option<super::DeferredWorktreeRemoval>,
     ) {
+        // Its tabs and terminals a person closed go with it now, not after their wait.
+        self.force_stop_closing_of(&session.id);
         let live_tabs: Vec<TabId> = self
             .tab_ids_for_session(&session.id)
             .into_iter()

@@ -2327,6 +2327,7 @@ impl Engine {
             project_id.to_string(),
         ));
         self.begin_close_project_terminals(project_id);
+        self.let_closing_terminals_of_project_go(project_id);
         self.forget_repository_of(project_id);
         self.projects.retain(|project| project.id != project_id);
         self.sync_missing_provider_warning();
