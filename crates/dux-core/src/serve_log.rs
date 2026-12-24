@@ -37,7 +37,7 @@ pub enum LogTone {
 
 impl LogTone {
     /// The glyph the rich spelling uses.
-    pub fn glyph(self) -> &'static str {
+    pub const fn glyph(self) -> &'static str {
         match self {
             LogTone::Info => "\u{279c}",  // ➜
             LogTone::Ok => "\u{2713}",    // ✓

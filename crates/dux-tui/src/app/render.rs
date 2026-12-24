@@ -209,10 +209,11 @@ enum TabActivityGlyph {
     /// This tab's provider is producing output: the shared spinner
     /// frame for this instant, drawn in the pill's own title style.
     Working(char),
-    /// This tab wants the user: the shared attention dot, drawn in the theme's
-    /// attention accent, exactly as the agent row draws it.
+    /// This tab wants the user: the glyph set's attention mark, drawn in the
+    /// theme's attention accent, exactly as the agent row draws it.
     Attention,
-    /// This tab's failed turn wants the user: the same dot in the error color.
+    /// This tab's failed turn wants the user: the glyph set's failed mark in
+    /// the error color.
     Failed,
 }
 
@@ -2216,7 +2217,14 @@ impl App {
         state: CheckboxState,
         hint: Option<Line<'static>>,
     ) -> (Rect, u16) {
-        self.render_overlay_checkbox_widget(frame, area, Checkbox::new(label), mark, state, hint)
+        self.render_overlay_checkbox_widget(
+            frame,
+            area,
+            Checkbox::new(label, self.glyphs()),
+            mark,
+            state,
+            hint,
+        )
     }
 
     /// A prose dialog's body: a blank row, then `prose` with a one-cell margin and
@@ -2315,7 +2323,7 @@ impl App {
         state: CheckboxState,
         hint: Option<Line<'static>>,
     ) -> (Rect, u16) {
-        let checkbox = Checkbox::with_prose(label, &self.theme);
+        let checkbox = Checkbox::with_prose(label, &self.theme, self.glyphs());
         self.render_overlay_checkbox_widget(frame, area, checkbox, mark, state, hint)
     }
 
@@ -2404,7 +2412,7 @@ impl App {
     fn render_pass(&mut self, frame: &mut Frame<'_>) {
         // Every frame, so a toggle, a config reload or a theme change shows at
         // once in what the theme alone draws (name chips, key badges).
-        self.theme.icons = self.icon_set();
+        self.theme.icons = crate::theme::IconSet::from_ui(&self.engine.config.ui);
         // The panes this frame draws are the terminals this surface is
         // attached to (see `attachment_presence`).
         self.drawn_ptys.clear();
@@ -2650,16 +2658,7 @@ impl App {
     /// The icon set the live `[ui] nerd_font_icons` value selects, read on every call
     /// so a palette toggle or config reload takes effect on the next frame.
     pub(crate) fn glyphs(&self) -> &'static crate::theme::Glyphs {
-        crate::theme::Glyphs::for_config(self.icon_set())
-    }
-
-    /// The icon set the live `[ui] nerd_font_icons` value selects.
-    fn icon_set(&self) -> crate::theme::IconSet {
-        if self.engine.config.ui.nerd_font_icons {
-            crate::theme::IconSet::Nerd
-        } else {
-            crate::theme::IconSet::Plain
-        }
+        crate::theme::Glyphs::for_config(crate::theme::IconSet::from_ui(&self.engine.config.ui))
     }
 
     fn agent_row_cues(&self, session: &AgentSession) -> AgentRowCues {
@@ -2682,12 +2681,11 @@ impl App {
 
     fn agent_row_glyph(&self, cues: AgentRowCues, steady_dot: &str) -> String {
         match cues.mark {
-            AgentRowMark::NeedsYou | AgentRowMark::Failed => if self.attention_blink_on() {
-                crate::theme::ATTENTION_GLYPH
-            } else {
-                " "
+            AgentRowMark::NeedsYou | AgentRowMark::Failed if !self.attention_blink_on() => {
+                " ".to_string()
             }
-            .to_string(),
+            AgentRowMark::NeedsYou => self.glyphs().attention.to_string(),
+            AgentRowMark::Failed => self.glyphs().failed.to_string(),
             AgentRowMark::Typing => crate::theme::TYPING_GLYPH.to_string(),
             AgentRowMark::Working => {
                 crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string()
@@ -4707,11 +4705,11 @@ impl App {
                     .set_style(Style::default().fg(item.glyph_tone));
             }
             TabActivityGlyph::Attention => {
-                cell.set_symbol(crate::theme::ATTENTION_GLYPH)
+                cell.set_symbol(self.glyphs().attention)
                     .set_style(Style::default().fg(self.theme.session_attention));
             }
             TabActivityGlyph::Failed => {
-                cell.set_symbol(crate::theme::ATTENTION_GLYPH)
+                cell.set_symbol(self.glyphs().failed)
                     .set_style(Style::default().fg(self.theme.status_error_fg));
             }
         }
@@ -6444,7 +6442,7 @@ impl App {
             false,
             dux_core::status_text::StatusText::default(),
         ));
-        let (dot, dot_color) = self.theme.status_dot(tone);
+        let (dot, dot_color) = self.theme.status_dot(tone, self.glyphs());
         let (msg_color, status_bg) = match tone {
             StatusTone::Info => (self.theme.status_info_fg, self.theme.status_info_bg),
             StatusTone::Busy => (self.theme.status_busy_fg, self.theme.status_busy_bg),
@@ -8677,7 +8675,7 @@ impl App {
         let checkbox_label = delete_agent_branch_checkbox_prose(&branches);
         let checkbox_state = CheckboxState::of(prompt.focus, DeleteWorktreeFocus::Checkbox);
         let checkbox_height = if has_checkbox {
-            Checkbox::with_prose(&checkbox_label, &self.theme)
+            Checkbox::with_prose(&checkbox_label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(prompt.delete_branches))
                 .state(checkbox_state)
                 .height_at(inner_width)
@@ -8808,7 +8806,7 @@ impl App {
         let checkbox_label = delete_worktree_checkbox_prose(prompt.branch.as_deref());
         let checkbox_height = if has_checkbox {
             let state = CheckboxState::of(prompt.focus, DeleteWorktreeFocus::Checkbox);
-            let checkbox = Checkbox::with_prose(&checkbox_label, &self.theme)
+            let checkbox = Checkbox::with_prose(&checkbox_label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(prompt.delete_branch))
                 .state(state);
             checkbox.height_at(inner_width)
@@ -10113,7 +10111,7 @@ impl App {
         let checkbox_label = "Recover last working config";
         let checkbox_state = CheckboxState::of(*focus, ConfigReloadFailedFocus::Checkbox);
         let recover_mark = CheckMark::from(*recover_old_config);
-        let checkbox = Checkbox::new(checkbox_label)
+        let checkbox = Checkbox::new(checkbox_label, self.glyphs())
             .checked(recover_mark)
             .state(checkbox_state);
         let checkbox_height = checkbox.height_at(inner_width);
@@ -10798,7 +10796,7 @@ impl App {
         let checkbox_state = CheckboxState::of(*focus, RecreateWorkingCopyFocus::RestartCheckbox);
         let restart_tabs = CheckMark::from(*restart_tabs);
         let checkbox_height = checkbox_label.as_ref().map_or(0, |label| {
-            let checkbox = Checkbox::with_prose(label, &self.theme)
+            let checkbox = Checkbox::with_prose(label, &self.theme, self.glyphs())
                 .checked(restart_tabs)
                 .state(checkbox_state);
             checkbox.height_at(inner_width)
@@ -11489,7 +11487,7 @@ impl App {
         let checkbox_height = if let Some(default_branch) = known_default {
             let state = CheckboxState::of(*focus, ConfirmNonDefaultBranchFocus::Checkbox);
             let label = checkout_default_label(default_branch);
-            let checkbox = Checkbox::with_prose(&label, &self.theme)
+            let checkbox = Checkbox::with_prose(&label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(*checkout_default))
                 .state(state);
             checkbox.height_at(inner_width)
@@ -11674,7 +11672,7 @@ impl App {
             return;
         };
         let checkbox_state = CheckboxState::of(*focus, RenameSessionFocus::RenameBranchCheckbox);
-        let checkbox = Checkbox::new("Also rename the git branch")
+        let checkbox = Checkbox::new("Also rename the git branch", self.glyphs())
             .checked(CheckMark::from(*rename_branch))
             .state(checkbox_state);
         let dialog_width = 62.min(frame.area().width.max(1));
@@ -11899,7 +11897,7 @@ impl App {
         let checkbox_label = PET_NAME_LABEL;
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
-        let checkbox = Checkbox::new(checkbox_label)
+        let checkbox = Checkbox::new(checkbox_label, self.glyphs())
             .checked(CheckMark::from(*randomize_name))
             .state(checkbox_state);
         let hint_rows =
@@ -12206,7 +12204,7 @@ impl App {
             PrReviewQuestion::None => (Vec::new(), false),
         };
         let review_checkbox_height = if has_box {
-            let checkbox = Checkbox::new(review_label);
+            let checkbox = Checkbox::new(review_label, self.glyphs());
             checkbox.height_at(inner_width)
         } else {
             0
@@ -13803,7 +13801,7 @@ impl App {
             .iter()
             .filter_map(|index| prompt.runtimes.get(*index))
             .map(|runtime| {
-                let checkbox = Checkbox::new("")
+                let checkbox = Checkbox::new("", self.glyphs())
                     .checked(CheckMark::from(prompt.selected_ids.contains(&runtime.id)))
                     .state(CheckboxState::Normal);
                 let label_padded = fit_to_width(&runtime.label, label_col);
@@ -14044,13 +14042,17 @@ impl App {
         };
         let prose_box = |label: Option<&Prose>, checked: bool, stop: DeleteAgentFocus| {
             label.map_or(0, |label| {
-                measure(Checkbox::with_prose(label, &self.theme), checked, stop)
+                measure(
+                    Checkbox::with_prose(label, &self.theme, self.glyphs()),
+                    checked,
+                    stop,
+                )
             })
         };
         [
             worktree.map_or(0, |ticked| {
                 measure(
-                    Checkbox::new(DELETE_AGENT_WORKTREE_LABEL),
+                    Checkbox::new(DELETE_AGENT_WORKTREE_LABEL, self.glyphs()),
                     ticked,
                     DeleteAgentFocus::WorktreeCheckbox,
                 )
@@ -14497,7 +14499,7 @@ impl App {
         let copy_checkbox_height = if show_copy_checkbox {
             let hint = self.copy_changes_hint_lines(inner_width);
             let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
-            Checkbox::new(&self.copy_changes_label())
+            Checkbox::new(&self.copy_changes_label(), self.glyphs())
                 .height_at(inner_width)
                 .saturating_add(hint_rows)
         } else {
@@ -14514,7 +14516,7 @@ impl App {
             )
         });
         let review_checkbox_height = if review_warning.is_some() {
-            let checkbox = Checkbox::new(NAME_NEW_AGENT_REVIEW_LABEL);
+            let checkbox = Checkbox::new(NAME_NEW_AGENT_REVIEW_LABEL, self.glyphs());
             checkbox.height_at(inner_width)
         } else {
             0
@@ -14580,7 +14582,7 @@ impl App {
     /// a dialog may put above it.
     fn pet_name_checkbox_height(&self, width: u16) -> u16 {
         let hint = u16::try_from(self.pet_name_hint_lines(width).len()).unwrap_or(u16::MAX);
-        Checkbox::new(PET_NAME_LABEL)
+        Checkbox::new(PET_NAME_LABEL, self.glyphs())
             .height_at(width)
             .saturating_add(hint)
     }
@@ -14948,7 +14950,7 @@ impl App {
         let label = dux_core::delete_agent_prose::folder_box_label_prose(&folder_label);
         let mark = CheckMark::from(folder_box.delete);
         let state = CheckboxState::of(focus, DeleteAgentFocus::FolderCheckbox);
-        let checkbox_height = Checkbox::with_prose(&label, &self.theme)
+        let checkbox_height = Checkbox::with_prose(&label, &self.theme, self.glyphs())
             .checked(mark)
             .state(state)
             .height_at(inner_width);
@@ -15413,7 +15415,13 @@ impl App {
                 cursor_x += usize_to_u16_wrapping(GAP.chars().count());
             }
             let selected = *variant == state.surface;
-            let bullet = if selected { "● " } else { "○ " };
+            let glyphs = self.glyphs();
+            let mark = if selected {
+                glyphs.radio_selected
+            } else {
+                glyphs.radio_unselected
+            };
+            let bullet = format!("{mark} ");
             let style = if state.focus == MacroEditFocus::Surface {
                 Style::default()
                     .fg(self.theme.button_active_fg)
@@ -15423,9 +15431,9 @@ impl App {
             } else {
                 Style::default().fg(self.theme.hint_desc_fg)
             };
+            let width = usize_to_u16_wrapping(bullet.chars().count() + label.chars().count());
             spans.push(Span::styled(bullet, style));
             spans.push(Span::styled(*label, style));
-            let width = usize_to_u16_wrapping(bullet.chars().count() + label.chars().count());
             option_areas[index] = Rect::new(cursor_x, area.y, width, 1);
             cursor_x += width;
         }
@@ -22185,7 +22193,7 @@ mod tests {
             "no tab may be painted in fullscreen; got:\n{painted}"
         );
         assert!(
-            !painted.contains(crate::theme::ATTENTION_GLYPH),
+            !painted.contains(crate::theme::Glyphs::PLAIN.attention),
             "no strip means no attention dot in fullscreen"
         );
         assert!(
@@ -22655,6 +22663,57 @@ mod tests {
             usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
             "the pin sits inside the first tab (rect {first:?}): {pins:?}"
         );
+    }
+
+    /// The pin on the first tab is the chosen set's, drawn inside that tab
+    /// whichever set is on.
+    #[test]
+    fn the_first_tab_wears_the_pin_of_the_set_in_use() {
+        for (nerd, pin, other) in [
+            (
+                false,
+                crate::theme::Glyphs::PLAIN.pin,
+                crate::theme::Glyphs::NERD.pin,
+            ),
+            (
+                true,
+                crate::theme::Glyphs::NERD.pin,
+                crate::theme::Glyphs::PLAIN.pin,
+            ),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            let session_id = app.engine.sessions[0].id.clone();
+            seed_render_tab(&mut app, &session_id, "tab-claude", "claude", 1);
+            app.set_focused_tab(&session_id, &session_id);
+            let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+            let (label, _) = folder_strip_focus_cells(&mut app, 80, FocusState::Focused);
+            let at = |glyph: &str| -> Vec<usize> {
+                label
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (symbol, _, _))| symbol == glyph)
+                    .map(|(x, _)| x)
+                    .collect()
+            };
+            assert!(
+                at(other).is_empty(),
+                "nerd={nerd}: the other set's pin is drawn"
+            );
+            let pins = at(pin);
+            assert_eq!(pins.len(), 1, "nerd={nerd}: one pin expected: {label:?}");
+            let first = app
+                .agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == &slot_id)
+                .map(|(_, rect)| *rect)
+                .expect("the first tab is drawn");
+            assert!(
+                usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
+                "nerd={nerd}: the pin sits inside the first tab (rect {first:?}): {pins:?}"
+            );
+        }
     }
 
     /// A squeezed first tab still shows its pin: the pin slot is part of the
@@ -23303,11 +23362,14 @@ mod tests {
     #[test]
     fn every_tab_activity_glyph_is_one_display_column() {
         assert_eq!(
-            crate::theme::ATTENTION_GLYPH.cell_width(),
+            crate::theme::Glyphs::PLAIN.attention.cell_width(),
             1,
             "the attention dot must fit the pill's one-column slot"
         );
-        assert_eq!(crate::theme::ATTENTION_GLYPH, crate::theme::DOT_GLYPH);
+        assert_eq!(
+            crate::theme::Glyphs::PLAIN.attention,
+            crate::theme::DOT_GLYPH
+        );
         for frame in crate::theme::SPINNER_FRAMES {
             assert_eq!(
                 frame.to_string().as_str().cell_width(),
@@ -23651,7 +23713,7 @@ mod tests {
             .expect("render row");
         let buf = terminal.backend().buffer();
 
-        assert_eq!(buf[(0, 0)].symbol(), crate::theme::ATTENTION_GLYPH);
+        assert_eq!(buf[(0, 0)].symbol(), crate::theme::Glyphs::PLAIN.attention);
         for cell in [&buf[(0, 0)], &buf[(2, 0)]] {
             assert_eq!(cell.fg, app.theme.session_deleting);
             assert!(cell.modifier.contains(Modifier::ITALIC));
@@ -23766,7 +23828,7 @@ mod tests {
         let flagged = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
         assert_eq!(
             flagged.0,
-            crate::theme::ATTENTION_GLYPH,
+            crate::theme::Glyphs::PLAIN.attention,
             "the flagged tab must carry the attention dot"
         );
         assert_eq!(
@@ -23911,7 +23973,7 @@ mod tests {
     /// is hidden, never the spinner.
     #[test]
     fn a_working_and_flagged_pill_never_falls_back_to_the_spinner() {
-        for (elapsed, expected) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+        for (elapsed, expected) in [(800u64, crate::theme::Glyphs::PLAIN.attention), (650, " ")] {
             let (mut app, _session_id, _slot_tab) = tab_activity_app(elapsed);
             app.engine
                 .pty_activity
@@ -23974,15 +24036,23 @@ mod tests {
             .to_string()
     }
 
-    /// A failed turn nobody has looked at blinks the error-colored dot on the
-    /// agent row, the collapsed rail and the tab's pill, and the hidden half of
-    /// the blink is blank, never the spinner.
+    /// A failed turn nobody has looked at blinks the glyph set's failed mark
+    /// (the dot in the plain set, a cross in the Nerd one) in the error color
+    /// on the agent row, the collapsed rail and the tab's pill, and the hidden
+    /// half of the blink is blank, never the spinner.
     #[test]
     fn an_unseen_failure_blinks_on_the_row_the_rail_and_the_tab() {
         use crate::app::test_support::report_a_failed_turn;
+        use crate::theme::Glyphs;
         use dux_core::engine::tab_status::TurnFailure;
-        for (elapsed, glyph) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+        for (nerd, elapsed, glyph) in [
+            (false, 800u64, crate::theme::DOT_GLYPH),
+            (false, 650, " "),
+            (true, 800, Glyphs::NERD.failed),
+            (true, 650, " "),
+        ] {
             let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            app.engine.config.ui.nerd_font_icons = nerd;
             report_a_failed_turn(&mut app, &slot_tab, TurnFailure::Unseen);
             // A failed agent that is also streaming still shows the dot, not the spinner.
             app.engine
@@ -24001,6 +24071,44 @@ mod tests {
             assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
             if glyph != " " {
                 assert_eq!(pill.1, error);
+            }
+
+            assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
+        }
+    }
+
+    /// An agent that needs the person blinks the glyph set's attention mark
+    /// (the dot in the plain set, a bell in the Nerd one) in the attention
+    /// color on the agent row, the collapsed rail and the tab's pill.
+    #[test]
+    fn a_needs_you_blinks_the_sets_mark_on_the_row_the_rail_and_the_tab() {
+        use crate::theme::Glyphs;
+        for (nerd, elapsed, glyph) in [
+            (false, 800u64, crate::theme::DOT_GLYPH),
+            (false, 650, " "),
+            (true, 800, Glyphs::NERD.attention),
+            (true, 650, " "),
+        ] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.engine
+                .needs_attention
+                .insert(TabId::new(slot_tab.clone()));
+            let attention = app.theme.session_attention;
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), glyph, "row at {elapsed}ms");
+            assert_eq!(
+                app.agent_row_colors(session.status, cues, Color::Reset).1,
+                attention
+            );
+
+            let cells = tab_strip_label_row(&mut app, 80);
+            let pill = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
+            assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
+            if glyph != " " {
+                assert_eq!(pill.1, attention);
             }
 
             assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
@@ -24090,7 +24198,7 @@ mod tests {
 
         let row = agent_row_text(&app, 60);
         assert!(
-            !row.contains(crate::theme::ATTENTION_GLYPH),
+            !row.contains(crate::theme::Glyphs::PLAIN.attention),
             "the agent row of the same flagged exited agent must not blink either: {row:?}"
         );
         assert!(
@@ -25943,55 +26051,68 @@ mod tests {
         );
     }
 
+    /// The surface choices are radios in the glyph set's marks: `●` and `○` in
+    /// the plain set, the Nerd circle-dot and ring in the Nerd one.
     #[test]
     fn new_macro_editor_titles_and_marks_the_both_surface() {
-        let mut app = test_app(default_bindings());
-        app.open_edit_macros();
-        let new_key = app
-            .bindings
-            .first_key_reaching(Action::NewMacro, |_| true)
-            .expect("new macro binding");
-        app.handle_key(press(new_key)).expect("open new macro");
-        match &mut app.prompt {
-            PromptState::EditMacros {
-                editing: Some(state),
-                ..
-            } => {
-                state.surface = MacroSurface::Both;
-                state.focus = MacroEditFocus::Surface;
+        use crate::theme::Glyphs;
+        for (nerd, selected, unselected) in [
+            (false, "●", "○"),
+            (
+                true,
+                Glyphs::NERD.radio_selected,
+                Glyphs::NERD.radio_unselected,
+            ),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.open_edit_macros();
+            let new_key = app
+                .bindings
+                .first_key_reaching(Action::NewMacro, |_| true)
+                .expect("new macro binding");
+            app.handle_key(press(new_key)).expect("open new macro");
+            match &mut app.prompt {
+                PromptState::EditMacros {
+                    editing: Some(state),
+                    ..
+                } => {
+                    state.surface = MacroSurface::Both;
+                    state.focus = MacroEditFocus::Surface;
+                }
+                other => panic!("expected a new macro editor, got {other:?}"),
             }
-            other => panic!("expected a new macro editor, got {other:?}"),
+
+            let buf = draw(&mut app);
+            let title = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("New Macro"))
+                .expect("new editor title");
+            assert!(!title.contains("Edit Macro:"));
+
+            let OverlayMouseLayout::EditMacros {
+                surface_options, ..
+            } = app.overlay_layout.active
+            else {
+                panic!("expected macro editor layout");
+            };
+            assert_eq!(
+                buf[(surface_options[0].x, surface_options[0].y)].symbol(),
+                unselected
+            );
+            assert_eq!(
+                buf[(surface_options[1].x, surface_options[1].y)].symbol(),
+                unselected
+            );
+            assert_eq!(
+                buf[(surface_options[2].x, surface_options[2].y)].symbol(),
+                selected
+            );
         }
-
-        let buf = draw(&mut app);
-        let title = (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .find(|row| row.contains("New Macro"))
-            .expect("new editor title");
-        assert!(!title.contains("Edit Macro:"));
-
-        let OverlayMouseLayout::EditMacros {
-            surface_options, ..
-        } = app.overlay_layout.active
-        else {
-            panic!("expected macro editor layout");
-        };
-        assert_eq!(
-            buf[(surface_options[0].x, surface_options[0].y)].symbol(),
-            "○"
-        );
-        assert_eq!(
-            buf[(surface_options[1].x, surface_options[1].y)].symbol(),
-            "○"
-        );
-        assert_eq!(
-            buf[(surface_options[2].x, surface_options[2].y)].symbol(),
-            "●"
-        );
     }
 
     #[test]
@@ -26272,6 +26393,33 @@ mod tests {
         );
     }
 
+    /// The status line leads with the glyph set's mark for its tone: the one
+    /// dot in the plain set, an info, warning or error icon in the Nerd one;
+    /// busy keeps the dot in both, since its spinner follows it.
+    #[test]
+    fn the_status_line_marks_each_tone_with_the_sets_glyph() {
+        use crate::theme::Glyphs;
+        let dot = crate::theme::DOT_GLYPH;
+        for (nerd, tone, mark) in [
+            (false, StatusTone::Info, dot),
+            (false, StatusTone::Warning, dot),
+            (false, StatusTone::Error, dot),
+            (true, StatusTone::Info, Glyphs::NERD.status_info),
+            (true, StatusTone::Warning, Glyphs::NERD.status_warning),
+            (true, StatusTone::Error, Glyphs::NERD.status_error),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.status.set(Instant::now(), None, tone, "message");
+            let (rows, _) = app.footer_status_rows(Rect::new(0, 0, 40, 1));
+            assert_eq!(rows[0].spans[0].content, format!(" {mark} "), "{tone:?}");
+        }
+        let theme = crate::theme::Theme::default_dark();
+        for glyphs in [&Glyphs::PLAIN, &Glyphs::NERD] {
+            assert_eq!(theme.status_dot(StatusTone::Busy, glyphs).0, dot);
+        }
+    }
+
     #[test]
     fn footer_marks_hint_overflow_and_preserves_warning_tone() {
         use ratatui::Terminal;
@@ -26297,7 +26445,7 @@ mod tests {
             "overflow marker missing: {hint_row:?}"
         );
 
-        let (dot, dot_color) = app.theme.status_dot(StatusTone::Warning);
+        let (dot, dot_color) = app.theme.status_dot(StatusTone::Warning, app.glyphs());
         assert_eq!(buf[(1, 1)].symbol(), dot);
         assert_eq!(buf[(1, 1)].fg, dot_color);
         assert_eq!(buf[(0, 1)].bg, app.theme.status_info_bg);
@@ -27841,6 +27989,54 @@ mod tests {
             rendered.contains("rust-analyzer"),
             "the real subprocess must render in the breakdown: {rendered}"
         );
+    }
+
+    /// A resource row with a breakdown starts with its set's disclosure mark,
+    /// a space and its label, collapsed or expanded, whichever set is on.
+    #[test]
+    fn resource_monitor_rows_start_with_the_sets_disclosure_mark() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for (nerd, glyphs) in [
+            (false, &crate::theme::Glyphs::PLAIN),
+            (true, &crate::theme::Glyphs::NERD),
+        ] {
+            for (open, mark, other) in [
+                (false, glyphs.monitor_collapsed, glyphs.monitor_expanded),
+                (true, glyphs.monitor_expanded, glyphs.monitor_collapsed),
+            ] {
+                let mut app = test_app(default_bindings());
+                app.engine.config.ui.nerd_font_icons = nerd;
+                let mut expanded = HashSet::new();
+                if open {
+                    expanded.insert(200u32);
+                }
+                let rows = [tree_row()];
+                let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+                terminal
+                    .draw(|frame| {
+                        app.render_resource_monitor(frame, &rows, 0, 0, &expanded, CpuWindow::Full);
+                    })
+                    .expect("render frame");
+                let buf = terminal.backend().buffer();
+                let lines: Vec<String> = (0..buf.area.height)
+                    .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                    .collect();
+                let row = lines
+                    .iter()
+                    .find(|line| line.contains("Agent (claude): tree-branch"))
+                    .expect("the row is drawn");
+                assert!(
+                    row.contains(&format!("{mark} Agent (claude): tree-branch")),
+                    "nerd={nerd} open={open}: {row:?}"
+                );
+                assert!(
+                    !lines.iter().any(|line| line.contains(other)),
+                    "nerd={nerd} open={open}: the other state's mark is drawn"
+                );
+            }
+        }
     }
 
     /// The root is in its own breakdown so the rows sum to the parent total.
@@ -32616,7 +32812,8 @@ mod tests {
         else {
             panic!("the dialog publishes its pet-name box");
         };
-        let box_height = Checkbox::new(PET_NAME_LABEL).height_at(checkbox.rect.width);
+        let box_height = Checkbox::new(PET_NAME_LABEL, &crate::theme::Glyphs::PLAIN)
+            .height_at(checkbox.rect.width);
         let hint_row = checkbox.rect.y + box_height;
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

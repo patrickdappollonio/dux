@@ -537,7 +537,7 @@ export const SETTINGS: SettingDescriptor[] = [
     key: "ui.nerd_font_icons",
     label: "Nerd Font icons",
     description:
-      "In the terminal app, draw icons (the project mark, the standalone star, the pull-request mark, warnings, the header chips) from a Nerd Font instead of plain Unicode. It also rounds the ends of the terminal app's filled labels: highlighted names, key hints (drawn as keycaps), the pull-request banner, the badge counting the lines below a scrolled terminal, the welcome screen's buttons and step numbers, and the idle screen's tip label. Off by default. It needs a Nerd Font set as your terminal's font, or the icons show as empty boxes. The web UI draws its own icons and is unaffected.",
+      "In the terminal app, draw icons (the project mark, the standalone star, the pull-request mark, warnings, the header chips) from a Nerd Font instead of plain Unicode. It also draws the first tab's pin, a bell on an agent that needs you and a cross on one that failed, an icon for each kind of status line message, Nerd checkboxes and radio choices, and the markers on the server screen's log lines (what `dux server` prints to a terminal or a log file stays plain). With it on, the terminal app's filled labels get rounded ends: highlighted names, key hints (drawn as keycaps), the pull-request banner, the badge counting the lines below a scrolled terminal, the welcome screen's buttons and step numbers, and the idle screen's tip label. Off by default. It needs a Nerd Font set as your terminal's font, or the icons and the rounded ends show as empty boxes. The web UI draws its own icons and is unaffected.",
     surface: "tui",
     topic: "tui",
     control: { kind: "bool" },

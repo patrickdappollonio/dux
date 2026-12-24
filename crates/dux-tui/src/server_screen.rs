@@ -23,7 +23,7 @@ use crate::app::components::{
     Hint, HintTone, fitted_hint_spans, render_scroll_indicator, wrap_styled_lines,
 };
 use crate::keybindings::{Action, BindingScope, RuntimeBindings};
-use crate::theme::Theme;
+use crate::theme::{Glyphs, Theme};
 use dux_core::activity::ActivityRing;
 use dux_core::config::{DuxPaths, KeysConfig};
 use dux_core::serve_log::{LogLine, LogRole, LogTone};
@@ -163,6 +163,8 @@ struct LogView {
     /// The pinned startup lines (warnings and banner) and their rows.
     pinned: Vec<LogLine>,
     pinned_rows: Vec<Line<'static>>,
+    /// The icon set the lines' markers are drawn in.
+    glyphs: &'static Glyphs,
     /// Lines wrapped so far, so a test can see that a sync wraps only what is
     /// new.
     #[cfg(test)]
@@ -185,7 +187,7 @@ enum PinnedRows {
     Scrolling,
 }
 impl LogView {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, glyphs: &'static Glyphs) -> Self {
         Self {
             capacity: capacity.max(1),
             width: 0,
@@ -196,6 +198,7 @@ impl LogView {
             rows: VecDeque::new(),
             pinned: Vec::new(),
             pinned_rows: Vec::new(),
+            glyphs,
             #[cfg(test)]
             wrapped: 0,
         }
@@ -209,7 +212,7 @@ impl LogView {
         if self.width == 0 {
             return Vec::new();
         }
-        wrap_styled_lines(&[log_line(line, theme)], self.width)
+        wrap_styled_lines(&[log_line(line, theme, self.glyphs)], self.width)
     }
 
     /// Bring the copy up to date with `ring`, copying only what arrived; a
@@ -422,6 +425,7 @@ impl ServerStatusScreen {
         theme_name: &str,
         paths: &DuxPaths,
         keys: &KeysConfig,
+        icons: crate::theme::IconSet,
         activity: ActivityRing,
     ) -> Result<Self> {
         // The status screen has no status line and the TUI already surfaces the
@@ -441,7 +445,7 @@ impl ServerStatusScreen {
             urls_version: 0,
             started: Instant::now(),
             last_drawn_secs: 0,
-            view: LogView::new(activity.capacity()),
+            view: log_view(&activity, icons),
             activity,
             browsers: 0,
             scroll: LogScroll::default(),
@@ -1178,8 +1182,9 @@ fn header_urls(live: &[String], captured: &[String]) -> Vec<String> {
 }
 
 /// Draw one server log line from its segments, each segment's text exactly as
-/// `dux server` prints it and styled through the theme.
-fn log_line(line: &LogLine, theme: &Theme) -> Line<'static> {
+/// `dux server` prints it and styled through the theme, but for a marker,
+/// which is the one `glyphs` holds for its tone.
+fn log_line(line: &LogLine, theme: &Theme, glyphs: &Glyphs) -> Line<'static> {
     let spans: Vec<Span<'static>> = line
         .segments
         .iter()
@@ -1209,17 +1214,39 @@ fn log_line(line: &LogLine, theme: &Theme) -> Line<'static> {
                     _ => theme.text_fg,
                 }),
             };
-            Span::styled(segment.text.clone(), style)
+            let text = match segment.role {
+                LogRole::Marker(tone) => log_marker(glyphs, tone).to_string(),
+                _ => segment.text.clone(),
+            };
+            Span::styled(text, style)
         })
         .collect();
     Line::from(spans)
+}
+
+/// The log viewer the screen draws, with the glyphs of `icons`.
+fn log_view(activity: &ActivityRing, icons: crate::theme::IconSet) -> LogView {
+    LogView::new(activity.capacity(), Glyphs::for_config(icons))
+}
+
+/// The marker `glyphs` holds for a line of `tone`.
+fn log_marker(glyphs: &Glyphs, tone: LogTone) -> &'static str {
+    match tone {
+        LogTone::Info => glyphs.log_info,
+        LogTone::Ok => glyphs.log_ok,
+        LogTone::Warn => glyphs.log_warn,
+        LogTone::Error => glyphs.log_error,
+    }
 }
 
 /// Every log line drawn and wrapped to `width`, one entry per screen row; kept
 /// for the tests and benchmark that compare against the viewer.
 #[cfg(test)]
 fn wrapped_log_rows(lines: &[LogLine], theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let drawn: Vec<Line<'static>> = lines.iter().map(|line| log_line(line, theme)).collect();
+    let drawn: Vec<Line<'static>> = lines
+        .iter()
+        .map(|line| log_line(line, theme, &Glyphs::PLAIN))
+        .collect();
     wrap_styled_lines(&drawn, width)
 }
 
@@ -1277,7 +1304,7 @@ impl ServerLogViewer {
             ));
         }
         Self {
-            view: LogView::new(ring.capacity()),
+            view: LogView::new(ring.capacity(), &Glyphs::PLAIN),
             ring,
             scroll: LogScroll::default(),
             log_rows: 0,
@@ -1462,7 +1489,7 @@ mod tests {
             .iter()
             .find(|line| line.text().contains('█'))
             .expect("a row with modules on it");
-        let drawn = log_line(row, &theme);
+        let drawn = log_line(row, &theme, &Glyphs::PLAIN);
         let code = drawn
             .spans
             .iter()
@@ -1843,7 +1870,7 @@ mod tests {
     fn a_sync_wraps_only_the_lines_that_arrived() {
         let theme = Theme::default_dark();
         let ring = ActivityRing::new(100);
-        let mut view = LogView::new(ring.capacity());
+        let mut view = LogView::new(ring.capacity(), &Glyphs::PLAIN);
         view.set_width(40, &theme);
         for n in 0..50 {
             ring.push(event(&format!("line {n}")));
@@ -1866,7 +1893,7 @@ mod tests {
     fn a_line_leaving_the_buffer_takes_its_rows_with_it() {
         let theme = Theme::default_dark();
         let ring = ActivityRing::new(3);
-        let mut view = LogView::new(ring.capacity());
+        let mut view = LogView::new(ring.capacity(), &Glyphs::PLAIN);
         view.set_width(80, &theme);
         for n in 0..5 {
             ring.push(event(&format!("line {n}")));
@@ -1886,7 +1913,7 @@ mod tests {
     fn a_new_width_wraps_everything_again() {
         let theme = Theme::default_dark();
         let ring = ActivityRing::new(10);
-        let mut view = LogView::new(ring.capacity());
+        let mut view = LogView::new(ring.capacity(), &Glyphs::PLAIN);
         view.set_width(200, &theme);
         ring.push(event(&"word ".repeat(30)));
         view.sync(&ring, &theme);
@@ -1901,7 +1928,7 @@ mod tests {
     fn the_pinned_startup_stays_on_top_of_a_full_buffer() {
         let theme = Theme::default_dark();
         let ring = ActivityRing::new(2);
-        let mut view = LogView::new(ring.capacity());
+        let mut view = LogView::new(ring.capacity(), &Glyphs::PLAIN);
         view.set_width(80, &theme);
         ring.pin_startup(vec![event("banner")]);
         for n in 0..10 {
@@ -2094,7 +2121,7 @@ mod tests {
                         / f64::from(u32::try_from(frames).expect("50 frames fit in a u32")),
                 );
 
-                let mut view = LogView::new(ring.capacity());
+                let mut view = LogView::new(ring.capacity(), &Glyphs::PLAIN);
                 view.set_width(width, &theme);
                 view.sync(&ring, &theme);
                 let started = Instant::now();
@@ -2134,7 +2161,7 @@ mod tests {
     fn a_log_line_is_drawn_word_for_word_with_its_glyph() {
         let theme = Theme::default_dark();
         let line = LogLine::event("12:00:00", LogTone::Warn, "the Tailscale leg stopped");
-        let drawn = log_line(&line, &theme);
+        let drawn = log_line(&line, &theme, &Glyphs::PLAIN);
         assert_eq!(line_text(&drawn), line.text());
         let marker = drawn
             .spans
@@ -2147,10 +2174,118 @@ mod tests {
         assert_eq!(stamp.style.fg, Some(theme.provider_label_fg));
     }
 
+    /// Each tone's marker on the screen is the glyph set's: the plain set's is
+    /// the glyph `dux server` prints, so the plain screen reads word for word
+    /// as the console, and the Nerd set swaps in its icon while the line's
+    /// text, which stdout and the log file print, keeps its own glyph.
+    #[test]
+    fn a_line_s_marker_is_the_glyph_set_s_and_only_on_the_screen() {
+        let theme = Theme::default_dark();
+        for (tone, nerd) in [
+            (LogTone::Info, "\u{F061}"),
+            (LogTone::Ok, "\u{F00C}"),
+            (LogTone::Warn, "\u{F071}"),
+            (LogTone::Error, "\u{F467}"),
+        ] {
+            let line = LogLine::event("12:00:00", tone, "message");
+            assert_eq!(
+                line_text(&log_line(&line, &theme, &Glyphs::PLAIN)),
+                line.text()
+            );
+            let drawn = log_line(&line, &theme, &Glyphs::NERD);
+            assert_eq!(
+                line_text(&drawn),
+                line.text().replacen(tone.glyph(), nerd, 1),
+                "{tone:?}"
+            );
+            assert!(line.text().contains(tone.glyph()), "{tone:?}");
+        }
+    }
+
+    /// The screen's log panel, drawn the way the status screen draws it, shows
+    /// the Nerd markers when the option is on and the plain ones when it is off.
+    #[test]
+    fn the_screen_s_log_panel_draws_its_markers_by_the_option() {
+        let theme = Theme::default_dark();
+        let bindings = RuntimeBindings::from_keys_config(&KeysConfig::default());
+        for (nerd_font_icons, markers) in [
+            (true, ["\u{F061}", "\u{F00C}", "\u{F071}", "\u{F467}"]),
+            (false, ["\u{279c}", "\u{2713}", "\u{26a0}", "\u{2717}"]),
+        ] {
+            let ring = ActivityRing::new(10);
+            for tone in [LogTone::Info, LogTone::Ok, LogTone::Warn, LogTone::Error] {
+                ring.push(LogLine::event("12:00:00", tone, "message"));
+            }
+            let ui = dux_core::config::UiConfig {
+                nerd_font_icons,
+                ..dux_core::config::UiConfig::default()
+            };
+            let mut view = log_view(&ring, crate::theme::IconSet::from_ui(&ui));
+            view.sync(&ring, &theme);
+            let mut scroll = LogScroll::default();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_log_panel(
+                        frame,
+                        frame.area(),
+                        &theme,
+                        &bindings,
+                        &mut view,
+                        &mut scroll,
+                        PanelTitles {
+                            left: "Log",
+                            right: String::new(),
+                        },
+                    );
+                })
+                .unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(40)
+                .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+                .collect();
+            for marker in markers {
+                assert!(
+                    rows.iter().any(|row| row.contains(marker)),
+                    "option {nerd_font_icons}: {marker:?} missing from {rows:?}"
+                );
+            }
+            let other = if nerd_font_icons {
+                [
+                    Glyphs::PLAIN.log_info,
+                    Glyphs::PLAIN.log_ok,
+                    Glyphs::PLAIN.log_warn,
+                    Glyphs::PLAIN.log_error,
+                ]
+            } else {
+                [
+                    Glyphs::NERD.log_info,
+                    Glyphs::NERD.log_ok,
+                    Glyphs::NERD.log_warn,
+                    Glyphs::NERD.log_error,
+                ]
+            };
+            for marker in other {
+                assert!(
+                    !rows.iter().any(|row| row.contains(marker)),
+                    "option {nerd_font_icons}: the other set's {marker:?} is drawn in {rows:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn an_ok_line_reads_in_the_themes_success_color() {
         let theme = Theme::default_dark();
-        let drawn = log_line(&LogLine::event("t", LogTone::Ok, "fine"), &theme);
+        let drawn = log_line(
+            &LogLine::event("t", LogTone::Ok, "fine"),
+            &theme,
+            &Glyphs::PLAIN,
+        );
         let marker = drawn
             .spans
             .iter()
@@ -2169,7 +2304,7 @@ mod tests {
             (502, theme.status_error_fg),
         ] {
             let line = LogLine::access("12:00:00", "GET", "/x", code, 1);
-            let drawn = log_line(&line, &theme);
+            let drawn = log_line(&line, &theme, &Glyphs::PLAIN);
             assert_eq!(line_text(&drawn), line.text());
             let status = drawn
                 .spans

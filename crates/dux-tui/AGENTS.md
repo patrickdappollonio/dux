@@ -9,7 +9,7 @@
 ## Look
 
 - Every color and style comes from `Theme` in `src/theme.rs`, never a raw `Color::*` other than `Color::Reset`, which is the terminal's own default; reuse a semantic field that matches, or add one and wire it through every theme in the same change.
-- Icons come from `theme::Glyphs`: `PLAIN` by default, `NERD` when `[ui] nerd_font_icons` is on; a Nerd Font glyph is never in the retired U+F500 to U+FD46 range.
+- Icons come from `theme::Glyphs`: `PLAIN` by default, `NERD` when `[ui] nerd_font_icons` is on; a Nerd Font glyph is never in U+F500 to U+FD46 (other icons in fonts patched before Nerd Fonts 3) nor in the Material Design range from U+F0001 (missing from those fonts).
 - Shared pieces live in `src/app/components/` and `src/app/modal.rs` (modal chrome, pane card, focus ring, key ladder, click routing, hint bar, `name_chip`, text input); reuse them and never write a second copy.
 - A frame is drawn only when something it renders changed or an animation frame advanced: a new source of change calls `mark_frame_dirty` where it mutates, and a new animation joins the redraw gate at its own frame interval.
 - The embedded PTY's caret is the host terminal's hardware cursor, never a painted cell, because IME composition popups anchor to it.
