@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 
 use super::{Engine, StatusUpdate};
 use crate::closing_prose::ClosingKind;
+use crate::ids::{SessionIdRef, TabId, TabIdRef};
 use crate::model::{ProviderKind, TerminalOwner};
 use crate::status_text::StatusText;
 use crate::statusline::StatusScope;
@@ -27,6 +28,24 @@ pub struct ClosingTerminal {
     /// When it last printed as it was closed, or when it was spawned when it
     /// never printed; the list sorts a closing row by it.
     pub updated_at: DateTime<Utc>,
+    /// The program it was running in the foreground as it was closed, which
+    /// the list's search still matches.
+    pub foreground_cmd: Option<String>,
+    /// Which person's close closed it, counting up; a whole row's close closes
+    /// its open tabs under one.
+    pub close_seq: u64,
+}
+
+/// What a terminal row whose every tab is closing is named and sorted by: what
+/// it was named and sorted by just before its last open tabs closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosingRowKeys<'a> {
+    /// The label of the first of those tabs.
+    pub name: &'a str,
+    /// When the oldest of those tabs was spawned.
+    pub created_at: DateTime<Utc>,
+    /// When the latest of those tabs last printed.
+    pub updated_at: DateTime<Utc>,
 }
 
 /// An agent's tab a person closed, as the agent's strip draws it until its
@@ -35,8 +54,6 @@ pub struct ClosingTerminal {
 pub struct ClosingTab {
     /// The agent the tab belonged to.
     pub session_id: String,
-    /// Its strip label as it read when it was closed.
-    pub label: String,
     /// Its position in the strip, in the order `AgentTab::sort_order` sorts by.
     pub position: i64,
     /// The provider it was running.
@@ -102,18 +119,24 @@ pub(crate) enum ClosedThing {
         tabs: usize,
     },
     Tab {
+        /// The agent the tab belonged to.
+        session_id: String,
+        /// The tab's name, as [`Engine::tab_prose_label`] gives it.
         label: String,
         /// The sentence that confirms the close once its program is gone.
         closed: StatusText,
-        /// What the close did to the tab's agent, said last.
-        after: StatusText,
+        /// What the close did to the tab's agent, said last while it still holds.
+        after: super::ClosedTabEffect,
     },
 }
 
 /// Whether a person closed a terminal, or its owner's end took it along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedBy {
-    Person,
+    /// A person's close, numbered as [`Engine::next_close_seq`] numbers it.
+    Person {
+        close_seq: u64,
+    },
     Owner,
 }
 
@@ -196,20 +219,16 @@ fn terminal_forced_text(label: &str, grace_seconds: u64) -> StatusText {
 }
 
 impl ClosedThing {
-    /// What a close of the closing `shell` alone closed.
-    fn of(shell: &ClosingShell) -> Self {
+    /// What a close of the closing `shell` alone, named `label`, closed.
+    fn of(shell: &ClosingShell, label: String) -> Self {
         match shell {
-            ClosingShell::Terminal(terminal) => Self::Terminal {
-                label: terminal.label.clone(),
+            ClosingShell::Terminal(_) => Self::Terminal { label },
+            ClosingShell::Tab(tab) => Self::Tab {
+                session_id: tab.session_id.clone(),
+                closed: crate::status_text!["Closed the ", n(label), " tab."],
+                after: super::ClosedTabEffect::Nothing,
+                label,
             },
-            ClosingShell::Tab(tab) => {
-                let label = crate::agent_tabs::prose_tab_label(&tab.label);
-                Self::Tab {
-                    closed: crate::status_text!["Closed the ", n(label), " tab."],
-                    after: StatusText::default(),
-                    label,
-                }
-            }
         }
     }
 
@@ -251,18 +270,19 @@ impl ClosedThing {
         }
     }
 
-    fn clean_final(&self) -> super::Final {
+    fn clean_final(&self, tail: StatusText) -> super::Final {
         super::Final::info(match self {
             Self::Terminal { label } => super::closed_terminal_notice(label),
             Self::TerminalRow { name, tabs } => super::closed_terminal_row_notice(name, *tabs),
-            Self::Tab { closed, after, .. } => followed_by(closed, [after.clone()]),
+            Self::Tab { closed, .. } => followed_by(closed, [tail]),
         })
     }
 
     /// The final when `forced` of this close's programs did not exit within
-    /// the wait.
-    fn forced_final(&self, grace_seconds: u64, forced: usize) -> super::Final {
-        super::Final::warning(match self {
+    /// the wait. Info like the others: the person asked for a close and got
+    /// one, and the sentence says what the force-stop took.
+    fn forced_final(&self, grace_seconds: u64, forced: usize, tail: StatusText) -> super::Final {
+        super::Final::info(match self {
             Self::Terminal { label } => terminal_forced_text(label, grace_seconds),
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
                 None => terminal_forced_text(name, grace_seconds),
@@ -285,7 +305,7 @@ impl ClosedThing {
                     )
                 ],
             },
-            Self::Tab { closed, after, .. } => followed_by(
+            Self::Tab { closed, .. } => followed_by(
                 closed,
                 [
                     format!(
@@ -293,16 +313,17 @@ impl ClosedThing {
                          force-stopped it."
                     )
                     .into(),
-                    after.clone(),
+                    tail,
                 ],
             ),
         })
     }
 
     /// The final when `forced` of this close's programs were force-stopped and
-    /// a person asked for at least one of them.
-    fn forced_on_request_final(&self, forced: usize) -> super::Final {
-        super::Final::warning(match self {
+    /// a person asked for at least one of them; info, since that is what they
+    /// asked for.
+    fn forced_on_request_final(&self, forced: usize, tail: StatusText) -> super::Final {
+        super::Final::info(match self {
             Self::Terminal { label } => crate::status_text![
                 "Force-stopped terminal ",
                 q(label),
@@ -328,10 +349,9 @@ impl ClosedThing {
                     format!(" and {others}. Anything that was running in them is gone.")
                 ],
             },
-            Self::Tab { closed, after, .. } => followed_by(
-                closed,
-                [" dux force-stopped its program.".into(), after.clone()],
-            ),
+            Self::Tab { closed, .. } => {
+                followed_by(closed, [" dux force-stopped its program.".into(), tail])
+            }
         })
     }
 }
@@ -342,43 +362,31 @@ impl PendingClose {
         !self.forced_on_request.is_empty()
     }
 
-    /// The final the reaper emits once the last program of this close is gone.
-    pub(crate) fn resolved(&self) -> super::ResolvedFinal {
+    /// The final the reaper emits once the last program of this close is gone,
+    /// with what the close did to a tab's agent as `engine` says it is now.
+    pub(crate) fn resolved(&self, engine: &Engine) -> super::ResolvedFinal {
         if self.outcome_said {
             return super::ResolvedFinal::new(self.key.clone(), super::Final::clear())
                 .with_scope(self.scope.clone());
         }
+        let tail = match &self.closed {
+            ClosedThing::Tab {
+                session_id, after, ..
+            } => engine.closed_tab_tail(session_id, *after),
+            ClosedThing::Terminal { .. } | ClosedThing::TerminalRow { .. } => StatusText::default(),
+        };
         let forced = self
             .forced_on_request
             .union(&self.forced_at_deadline)
             .count();
         let outcome = if !self.forced_on_request.is_empty() {
-            self.closed.forced_on_request_final(forced)
+            self.closed.forced_on_request_final(forced, tail)
         } else if forced > 0 {
-            self.closed.forced_final(self.grace_seconds, forced)
+            self.closed.forced_final(self.grace_seconds, forced, tail)
         } else {
-            self.closed.clean_final()
+            self.closed.clean_final(tail)
         };
         super::ResolvedFinal::new(self.key.clone(), outcome).with_scope(self.scope.clone())
-    }
-}
-
-impl ClosingShell {
-    /// What kind of thing is closing, and the label its sentences name it by.
-    pub fn prose_parts(&self) -> (ClosingKind, String) {
-        match self {
-            Self::Terminal(terminal) => (ClosingKind::Terminal, terminal.label.clone()),
-            Self::Tab(tab) => (
-                ClosingKind::Tab,
-                crate::agent_tabs::prose_tab_label(&tab.label),
-            ),
-        }
-    }
-
-    /// What a person hears when they ask anything of it but its force-stop.
-    pub fn already_closing(&self) -> StatusText {
-        let (kind, label) = self.prose_parts();
-        crate::closing_prose::already_closing_prose(kind, &label).into()
     }
 }
 
@@ -459,6 +467,78 @@ impl Engine {
             .and_then(|entry| entry.closing.as_ref())
     }
 
+    /// Agent `session_id`'s tabs as its strip draws them: its open tabs in
+    /// strip order, and each closing one in the place it was closed from.
+    pub fn strip_tab_ids(&self, session_id: &SessionIdRef) -> Vec<TabId> {
+        let mut ids = self.ordered_tab_ids_for_session(session_id);
+        let slot_position = self
+            .slot_tab_positions
+            .get(session_id.as_str())
+            .copied()
+            .unwrap_or(0);
+        let position = |id: &TabId| {
+            self.agent_tabs
+                .get(id.as_ref_id())
+                .map_or(slot_position, |tab| tab.sort_order)
+        };
+        for (id, tab) in self.closing_tabs_of(session_id.as_str()) {
+            let at = ids
+                .iter()
+                .position(|open| position(open) > tab.position)
+                .unwrap_or(ids.len());
+            ids.insert(at, TabId::new(id));
+        }
+        ids
+    }
+
+    /// What kind of thing closing `id` is, and the name its sentences give it:
+    /// a terminal's label, or a tab's number on its agent's strip.
+    pub fn closing_prose_parts(&self, id: &str) -> Option<(ClosingKind, String)> {
+        Some(match self.closing_state(id)? {
+            ClosingShell::Terminal(terminal) => (ClosingKind::Terminal, terminal.label.clone()),
+            ClosingShell::Tab(tab) => (
+                ClosingKind::Tab,
+                self.tab_prose_label(SessionIdRef::new(&tab.session_id), TabIdRef::new(id))
+                    .unwrap_or_else(|| id.to_string()),
+            ),
+        })
+    }
+
+    /// What a person hears when they ask anything of closing `id` but its
+    /// force-stop, on every surface: a warning, since what they asked did
+    /// nothing, and the terminal UI shows a warning at once where it queues an
+    /// info behind the close's own busy.
+    pub fn already_closing_status(&self, id: &str) -> Option<StatusUpdate> {
+        let (kind, label) = self.closing_prose_parts(id)?;
+        Some(StatusUpdate::warning(StatusText::from(
+            crate::closing_prose::already_closing_prose(kind, &label),
+        )))
+    }
+
+    /// What a tab's close did to agent `session_id`, said last in its final,
+    /// when it still holds: nothing when the agent is gone or being deleted,
+    /// or when it was reopened, or its other tabs stopped, since the close.
+    pub(crate) fn closed_tab_tail(
+        &self,
+        session_id: &str,
+        effect: super::ClosedTabEffect,
+    ) -> StatusText {
+        let gone = self.session_by_id(session_id).is_none()
+            || self.closing_sessions.contains(session_id)
+            || self.pending_deletions.contains(session_id);
+        let holds = !gone
+            && match effect {
+                super::ClosedTabEffect::Detached => !self.any_tab_active(session_id),
+                super::ClosedTabEffect::OthersRunning => self.any_tab_active(session_id),
+                super::ClosedTabEffect::Nothing => false,
+            };
+        if holds {
+            effect.sentence()
+        } else {
+            StatusText::default()
+        }
+    }
+
     /// The folder closing terminal or tab `id` was started in, which a
     /// standalone terminal's row names; `None` for anything else.
     pub fn closing_spawn_dir(&self, id: &str) -> Option<&std::path::Path> {
@@ -466,6 +546,39 @@ impl Engine {
             .iter()
             .find(|entry| entry.id == id && entry.closing.is_some())
             .map(|entry| entry.client.spawn_dir())
+    }
+
+    /// The number the next person's close of terminals closes them under.
+    pub(crate) fn next_close_seq(&self) -> u64 {
+        self.closing_terminals()
+            .into_iter()
+            .map(|(_, terminal)| terminal.close_seq)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// What terminal row `row_id` is named and sorted by while every tab of
+    /// it is closing: the tabs the last close took were its open tabs then;
+    /// `None` while any tab of it is open.
+    pub fn closing_row_keys(&self, row_id: &str) -> Option<ClosingRowKeys<'_>> {
+        let row = self.terminal_rows.get(row_id)?;
+        let tabs: Vec<&ClosingTerminal> = row
+            .tabs
+            .iter()
+            .map(|tab| match self.closing_state(tab) {
+                Some(ClosingShell::Terminal(terminal)) => Some(terminal),
+                Some(ClosingShell::Tab(_)) | None => None,
+            })
+            .collect::<Option<_>>()?;
+        let last = tabs.iter().map(|tab| tab.close_seq).max()?;
+        let closed_last: Vec<&&ClosingTerminal> =
+            tabs.iter().filter(|tab| tab.close_seq == last).collect();
+        Some(ClosingRowKeys {
+            name: &closed_last.first()?.label,
+            created_at: closed_last.iter().map(|tab| tab.created_at).min()?,
+            updated_at: closed_last.iter().map(|tab| tab.updated_at).max()?,
+        })
     }
 
     /// Whether every tab of terminal row `row_id` is closing, which is when the
@@ -509,7 +622,7 @@ impl Engine {
     pub(crate) fn close_closing(&mut self, id: &str, on: OnClosing) -> Option<StatusUpdate> {
         let shell = self.closing_state(id)?.clone();
         if on == OnClosing::Leave {
-            return Some(StatusUpdate::info(shell.already_closing()));
+            return self.already_closing_status(id);
         }
         Some(self.force_stop_closing(id, &shell).0)
     }
@@ -519,6 +632,9 @@ impl Engine {
     /// reaper still says how it ended. A program that already exited by itself
     /// is not force-stopped, and the answer's `bool` says whether this one was.
     fn force_stop_closing(&mut self, id: &str, shell: &ClosingShell) -> (StatusUpdate, bool) {
+        let label = self
+            .closing_prose_parts(id)
+            .map_or_else(|| id.to_string(), |(_, label)| label);
         let found = self
             .pending_closes
             .iter()
@@ -527,12 +643,17 @@ impl Engine {
             self.begin_pending_close(
                 close_pty_status_key(id),
                 [id.to_string()],
-                ClosedThing::of(shell),
+                ClosedThing::of(shell, label.clone()),
             );
             self.pending_closes.len() - 1
         });
         let forced = self.force_stop_terminating(id);
         let close = &mut self.pending_closes[index];
+        // A tab is named by its number now, which a tab that left since the
+        // close may have changed.
+        if let ClosedThing::Tab { label: named, .. } = &mut close.closed {
+            *named = label;
+        }
         let busy = if forced {
             close.forced_on_request.insert(id.to_string());
             close.closed.force_busy(close.forced_on_request.len())
@@ -611,7 +732,8 @@ impl Engine {
     }
 
     /// Force-stop every tab and terminal of agent `session_id` that is closing,
-    /// as deleting it does.
+    /// as deleting it does. The closes it force-stops end without a sentence
+    /// of their own: the delete says how it ended.
     pub(crate) fn force_stop_closing_of(&mut self, session_id: &str) {
         let closing: Vec<(String, ClosingShell)> = self
             .terminating_ptys
@@ -621,9 +743,7 @@ impl Engine {
                 (shell.session_id() == Some(session_id)).then(|| (entry.id.clone(), shell.clone()))
             })
             .collect();
-        for (id, shell) in &closing {
-            self.force_stop_closing(id, shell);
-        }
+        self.force_stop_closing_unsaid(&closing);
     }
 
     /// Force-stop every tab of agent `session_id` that is closing, as the
@@ -636,8 +756,15 @@ impl Engine {
             .into_iter()
             .map(|(id, tab)| (id.to_string(), ClosingShell::Tab(tab.clone())))
             .collect();
+        self.force_stop_closing_unsaid(&closing)
+    }
+
+    /// Force-stop each of `closing` that has not exited, for an action that
+    /// says how it ended itself, so the closes of the ones it force-stopped
+    /// end without a sentence; how many it force-stopped.
+    fn force_stop_closing_unsaid(&mut self, closing: &[(String, ClosingShell)]) -> usize {
         let mut forced = 0;
-        for (id, shell) in &closing {
+        for (id, shell) in closing {
             if !self.force_stop_closing(id, shell).1 {
                 continue;
             }
@@ -704,6 +831,6 @@ impl Engine {
                 .into_iter()
                 .partition(|close| close.pending_ids.is_empty());
         self.pending_closes = waiting;
-        done.iter().map(PendingClose::resolved).collect()
+        done.iter().map(|close| close.resolved(self)).collect()
     }
 }

@@ -249,6 +249,7 @@ impl App {
         dux_core::background_serve::DrainedMaintenance {
             pruned: reported_prunes,
             foregrounds_changed,
+            closing_left: false,
         }
     }
 
@@ -534,8 +535,15 @@ impl App {
     pub(crate) fn apply_reaped_terminations(&mut self) {
         let closing = self.closing_ids();
         let reaped = self.engine.reap_terminating_ptys();
-        // The list and the strips drew what was closing; what left goes from them.
+        // The list and the strips drew what was closing; what left goes from them,
+        // and from the browsers a background server serves.
         self.after_closing_left(&closing);
+        if reaped.closing_left {
+            self.note_companion_maintenance(&dux_core::background_serve::DrainedMaintenance {
+                closing_left: true,
+                ..Default::default()
+            });
+        }
         for removal in reaped.removals {
             self.mark_frame_dirty();
             let _busy = self.engine.dispatch_deferred_worktree_removal(removal);

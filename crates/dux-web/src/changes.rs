@@ -2494,7 +2494,7 @@ mod tests {
 
     async fn is_worktree_missing(engine: &EngineHandle, id: &str) -> bool {
         match engine.session(id.to_string()).await {
-            Ok(Some((session, _))) => match session.workspace {
+            Ok(Some(read)) => match read.session.workspace {
                 dux_core::viewmodel::AgentWorkspaceView::Managed {
                     worktree_missing, ..
                 } => worktree_missing,
@@ -2507,7 +2507,7 @@ mod tests {
 
     async fn folder_repo_status_wire(engine: &EngineHandle, id: &str) -> Option<String> {
         match engine.session(id.to_string()).await {
-            Ok(Some((session, _))) => match session.workspace {
+            Ok(Some(read)) => match read.session.workspace {
                 dux_core::viewmodel::AgentWorkspaceView::Folder { repo_status, .. } => {
                     Some(repo_status)
                 }

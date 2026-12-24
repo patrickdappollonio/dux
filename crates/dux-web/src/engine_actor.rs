@@ -440,15 +440,7 @@ pub(crate) enum EngineRequest {
     SpineJson(oneshot::Sender<String>),
     /// One session with its terminals for `GET /api/v1/sessions/:id`; the inner
     /// `None` means an unknown id, which the handler turns into a 404.
-    Session(
-        String,
-        oneshot::Sender<
-            Option<(
-                dux_core::viewmodel::SessionView,
-                Vec<dux_core::viewmodel::TerminalView>,
-            )>,
-        >,
-    ),
+    Session(String, oneshot::Sender<Option<SessionRead>>),
     /// Pin a pull request to a session from a raw typed reference; the reply
     /// carries the record that follows it, `None` when that record cannot be
     /// found, and the outcome rides the status stream.
@@ -2334,16 +2326,7 @@ impl EngineHandle {
 
     /// The session with `id` and the terminals it owns, `None` for an unknown
     /// session id.
-    pub(crate) async fn session(
-        &self,
-        id: String,
-    ) -> Result<
-        Option<(
-            dux_core::viewmodel::SessionView,
-            Vec<dux_core::viewmodel::TerminalView>,
-        )>,
-        Unanswered,
-    > {
+    pub(crate) async fn session(&self, id: String) -> Result<Option<SessionRead>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::Session(id, tx), rx).await
     }
@@ -3618,12 +3601,19 @@ impl EngineService {
         }
         // A detach's or a close's spinner is retired by what happened to the child, not
         // by a timer: only the reaper knows whether it went on its own or was forced.
-        for outcome in reaped.finals {
+        // A closing row that left, its close over or not, is a change to the document,
+        // which goes out ahead of the finals so no final names a row still drawn.
+        if reaped.closing_left || !reaped.finals.is_empty() {
             self.note_mutation();
-            for status in dux_core::wire::wire_statuses_from_reaction(&outcome.into_reaction()) {
-                let _ = self.status.send(status);
-            }
         }
+        let finals: Vec<WireStatus> = reaped
+            .finals
+            .into_iter()
+            .flat_map(|outcome| {
+                dux_core::wire::wire_statuses_from_reaction(&outcome.into_reaction())
+            })
+            .collect();
+        self.send_statuses(engine, finals);
         // Tabs a recreate stopped start again once the reaper has seen the last of them
         // go, through the same launch followup path as the resume fallbacks below.
         let restarts = engine.sweep_recreate_restarts((24, 80));
@@ -3676,7 +3666,7 @@ impl EngineService {
         &mut self,
         maintenance: &dux_core::background_serve::DrainedMaintenance,
     ) {
-        if maintenance.foregrounds_changed {
+        if maintenance.foregrounds_changed || maintenance.closing_left {
             self.note_mutation();
         }
         if maintenance.pruned.is_empty() {
@@ -5961,21 +5951,41 @@ fn project_path(engine: &Engine, project_id: &str) -> Option<String> {
 
 /// One session's view with the same input-owner overlay as the spine, plus the
 /// terminals it owns.
+/// One agent as `GET /api/v1/sessions/:id` reads it.
+pub(crate) struct SessionRead {
+    pub(crate) session: dux_core::viewmodel::SessionView,
+    pub(crate) terminals: Vec<dux_core::viewmodel::TerminalView>,
+    /// Its terminals a person closed whose shell has not exited yet.
+    pub(crate) closing_terminals: Vec<dux_core::viewmodel::ClosingTerminalView>,
+}
+
 fn session_with_terminals(
     engine: &Engine,
     input_owners: &PtySizeOwners,
     id: &str,
-) -> Option<(
-    dux_core::viewmodel::SessionView,
-    Vec<dux_core::viewmodel::TerminalView>,
-)> {
+) -> Option<SessionRead> {
     engine.session_view(id).map(|mut session| {
         let (owners, _) = input_owners.input_owner_records_snapshot();
         overlay_session_input_owners(&mut session, &owners);
         let mut terminals =
             engine.terminal_views_for_owner(dux_core::model::TerminalOwnerRef::Session(id));
         overlay_terminal_input_owners(&mut terminals, &owners);
-        (session, terminals)
+        let mut closing_terminals: Vec<dux_core::viewmodel::ClosingTerminalView> = engine
+            .closing_terminal_views()
+            .into_iter()
+            .filter(|terminal| {
+                matches!(
+                    &terminal.owner,
+                    dux_core::viewmodel::TerminalOwnerView::Session { session_id } if session_id == id
+                )
+            })
+            .collect();
+        overlay_closing_terminal_input_owners(&mut closing_terminals, &owners);
+        SessionRead {
+            session,
+            terminals,
+            closing_terminals,
+        }
     })
 }
 
@@ -7461,7 +7471,7 @@ mod tests {
         let before = svc.mutation_version;
         svc.note_drained_maintenance(&dux_core::background_serve::DrainedMaintenance {
             pruned: vec![pruned_agent("my-agent")],
-            foregrounds_changed: false,
+            ..Default::default()
         });
 
         let emitted = statuses
@@ -7489,18 +7499,15 @@ mod tests {
         let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
 
         let before = svc.mutation_version;
-        svc.note_drained_maintenance(&dux_core::background_serve::DrainedMaintenance {
-            pruned: Vec::new(),
-            foregrounds_changed: false,
-        });
+        svc.note_drained_maintenance(&dux_core::background_serve::DrainedMaintenance::default());
         assert_eq!(
             svc.mutation_version, before,
             "a throttled or unchanged refresh must not reopen the gate every interval"
         );
 
         svc.note_drained_maintenance(&dux_core::background_serve::DrainedMaintenance {
-            pruned: Vec::new(),
             foregrounds_changed: true,
+            ..Default::default()
         });
         assert_ne!(
             svc.mutation_version, before,
@@ -10629,8 +10636,9 @@ mod tests {
             .claim("term-1", 42)
             .expect("an unowned pty is claimed");
 
-        let (_session, terminals) =
-            session_with_terminals(&engine, &owners, "s1").expect("the session");
+        let terminals = session_with_terminals(&engine, &owners, "s1")
+            .expect("the session")
+            .terminals;
         assert_eq!(terminals.len(), 1, "the session's terminal: {terminals:?}");
         assert_eq!(
             terminals[0].input_owner.as_deref(),
@@ -10954,10 +10962,13 @@ mod tests {
             label: "Terminal 2".to_string(),
             sort_order: 0,
             created_at: String::new(),
+            updated_at: String::new(),
+            foreground_cmd: None,
             list_after: None,
             row: Some(dux_core::viewmodel::ClosingRowPlaceView {
                 id: "trow-1".to_string(),
                 open_tabs_before: 0,
+                list_row: None,
             }),
             input_owner: None,
             input_owner_device: None,
@@ -12753,6 +12764,124 @@ mod tests {
                 "the flag never fell back to false after the last PTY exited"
             );
         }
+    }
+
+    /// Publish the workspace document now, as the spine check would on its tick.
+    fn publish_document(svc: &mut EngineService, engine: &Engine) {
+        svc.note_mutation();
+        svc.spine_check.check(
+            engine,
+            svc.mutation_version,
+            svc.streaming_version,
+            &svc.pty_input_owners,
+            &svc.spine_change_tx,
+            &svc.workspace_tx,
+        );
+    }
+
+    /// A close's final never reaches a browser before the document that drops
+    /// the closing row it names.
+    #[tokio::test]
+    async fn a_closes_final_follows_the_document_without_its_row() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        engine.config.terminal.command = "cat".to_string();
+        engine.config.terminal.args = Vec::new();
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let mut statuses = handle.subscribe_status();
+        let docs = handle.workspace_docs();
+        let (id, _) = engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal");
+        engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: id.clone(),
+                force: false,
+            })
+            .expect("closed");
+        publish_document(&mut svc, &engine);
+        let listed = |docs: &watch::Receiver<Option<Arc<WorkspaceDoc>>>| {
+            docs.borrow()
+                .as_ref()
+                .expect("a document")
+                .json
+                .contains(&id)
+        };
+        assert!(listed(&docs), "test premise: the document draws it closing");
+        let key = dux_core::engine::close_pty_status_key(&id);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            svc.run_maintenance(&mut engine);
+            if let Ok(status) = statuses.try_recv()
+                && status.key.as_deref() == Some(key.as_str())
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the close's final never came"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        assert!(
+            !listed(&docs),
+            "the document dropped the row before its final went out"
+        );
+    }
+
+    /// A shell of a row close that leaves before the others is a change to the
+    /// document, though the close has no final yet.
+    #[tokio::test]
+    async fn a_closing_shell_that_leaves_before_its_close_ends_changes_the_document() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        engine.config.terminal.command = "cat".to_string();
+        engine.config.terminal.args = Vec::new();
+        let (_handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let (quick, _) = engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal");
+        let row = engine.terminal_row_id(&quick).expect("its row").to_string();
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done".to_string(),
+        ];
+        let (stubborn, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a second tab");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !engine.companion_terminals[&stubborn].client.has_output() {
+            assert!(std::time::Instant::now() < deadline, "never printed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        engine
+            .apply(dux_core::engine::Command::DeleteTerminalRow {
+                row_id: row,
+                force: false,
+            })
+            .expect("closed");
+
+        let before = svc.mutation_version;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while engine.closing_state(&quick).is_some() {
+            assert!(std::time::Instant::now() < deadline, "never reaped");
+            svc.run_maintenance(&mut engine);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        assert_ne!(svc.mutation_version, before);
+        assert!(engine.closing_state(&stubborn).is_some(), "the close waits");
+        engine
+            .apply(dux_core::engine::Command::DeleteTerminal {
+                terminal_id: stubborn,
+                force: true,
+            })
+            .expect("force-stopped");
     }
 
     /// The reaper's detach outcome has to reach the status stream, which is what

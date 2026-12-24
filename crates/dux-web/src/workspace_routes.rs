@@ -46,7 +46,7 @@ pub(crate) struct SessionWithTerminals {
     session: SessionView,
     terminals: Vec<TerminalView>,
     /// The agent's terminals a person closed whose shell has not exited yet;
-    /// present only on the live rows of `GET /api/v1/sessions` that have any.
+    /// present only on live agents that have any.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     closing_terminals: Vec<ClosingTerminalView>,
     /// Set only on `GET /api/v1/sessions`, for an agent a delete is still removing.
@@ -299,9 +299,11 @@ async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> R
     }
     // Project ONLY the requested session, not the whole spine.
     match state.engine.session(id).await {
-        Ok(Some((session, terminals))) => {
-            Json(SessionWithTerminals::new(session, terminals)).into_response()
-        }
+        Ok(Some(read)) => Json(
+            SessionWithTerminals::new(read.session, read.terminals)
+                .with_closing_terminals(read.closing_terminals),
+        )
+        .into_response(),
         Ok(None) => crate::rest_common::unknown_session(),
         Err(unanswered) => unanswered.into_response(),
     }

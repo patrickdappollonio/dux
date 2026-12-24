@@ -436,8 +436,9 @@ impl Engine {
         })
     }
 
-    /// The name a terminal row goes by: the label of its first open tab, else of
-    /// its first closing one, or its id when it is not open.
+    /// The name a terminal row goes by: the label of its first open tab, else
+    /// the name it had when its last open tabs closed, or its id when it is not
+    /// open.
     pub fn terminal_row_name(&self, row_id: &str) -> String {
         let Some(row) = self.terminal_rows.get(row_id) else {
             return row_id.to_string();
@@ -448,14 +449,8 @@ impl Engine {
             .find_map(|tab| self.companion_terminals.get(tab))
             .map(|terminal| terminal.label.clone());
         let closing = || {
-            row.tabs
-                .iter()
-                .find_map(|tab| match self.closing_state(tab) {
-                    Some(crate::engine::ClosingShell::Terminal(terminal)) => {
-                        Some(terminal.label.clone())
-                    }
-                    _ => None,
-                })
+            self.closing_row_keys(row_id)
+                .map(|keys| keys.name.to_string())
         };
         open.or_else(closing).unwrap_or_else(|| row_id.to_string())
     }

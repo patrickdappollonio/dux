@@ -698,7 +698,11 @@ async fn a_closing_tab_is_found_again_and_force_stopped_only_when_asked() {
         .unwrap();
     let forced = followed_outcome(&client, addr, resp).await;
     let said = forced["message"].as_str().expect("a sentence").to_string();
-    assert!(said.ends_with("dux force-stopped its program."), "{forced}");
+    assert!(said.contains(" dux force-stopped its program."), "{forced}");
+    assert_eq!(
+        forced["state"], "succeeded",
+        "it did what was asked: {forced}"
+    );
     let original: serde_json::Value = client
         .get(format!("http://{addr}{first_close}"))
         .send()

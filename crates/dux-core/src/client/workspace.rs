@@ -345,46 +345,59 @@ impl Tab {
 struct ClosingTab {
     id: String,
     provider: String,
-    /// Its strip label as it read when it was closed.
-    label: String,
+    /// When it was created, which numbers it among the tabs of its provider.
+    #[serde(default)]
+    created_at_ms: i64,
     /// How many of the agent's open tabs come before it in the strip.
     #[serde(default)]
     open_tabs_before: usize,
 }
 
-/// One tab of an agent's strip as the command line lists it: an open tab with
-/// the label the strip shows it under, or one a person closed.
+/// One tab of an agent's strip as the command line lists it, with the label
+/// the strip shows it under: an open tab, or one a person closed.
 enum StripTab<'a> {
     Open(&'a Tab, String),
-    Closing(&'a ClosingTab),
+    Closing(&'a ClosingTab, String),
 }
 
 impl StripTab<'_> {
     fn id(&self) -> &str {
         match self {
             Self::Open(tab, _) => &tab.id,
-            Self::Closing(tab) => &tab.id,
+            Self::Closing(tab, _) => &tab.id,
         }
     }
 
     fn label(&self) -> &str {
         match self {
-            Self::Open(_, label) => label,
-            Self::Closing(tab) => &tab.label,
+            Self::Open(_, label) | Self::Closing(_, label) => label,
         }
     }
 
     fn provider(&self) -> &str {
         match self {
             Self::Open(tab, _) => &tab.provider,
-            Self::Closing(tab) => &tab.provider,
+            Self::Closing(tab, _) => &tab.provider,
+        }
+    }
+
+    fn created_at_ms(&self) -> i64 {
+        match self {
+            Self::Open(tab, _) => tab.created_at_ms,
+            Self::Closing(tab, _) => tab.created_at_ms,
+        }
+    }
+
+    fn label_mut(&mut self) -> &mut String {
+        match self {
+            Self::Open(_, label) | Self::Closing(_, label) => label,
         }
     }
 
     fn is_open(&self) -> bool {
         match self {
             Self::Open(..) => true,
-            Self::Closing(_) => false,
+            Self::Closing(..) => false,
         }
     }
 
@@ -392,7 +405,7 @@ impl StripTab<'_> {
     fn state(&self) -> &'static str {
         match self {
             Self::Open(tab, _) => tab.state(),
-            Self::Closing(_) => "closing",
+            Self::Closing(..) => "closing",
         }
     }
 
@@ -400,7 +413,7 @@ impl StripTab<'_> {
     fn running(&self) -> bool {
         match self {
             Self::Open(tab, _) => tab.has_live_process,
-            Self::Closing(_) => false,
+            Self::Closing(..) => false,
         }
     }
 }
@@ -422,6 +435,9 @@ struct Terminal {
     foreground_cmd: Option<String>,
     #[serde(default)]
     remote_viewers: Option<usize>,
+    /// Its manual position among terminals.
+    #[serde(default)]
+    sort_order: u64,
     /// The terminal row a project or standalone terminal is a tab of.
     #[serde(default)]
     row: Option<RowPlace>,
@@ -446,15 +462,30 @@ struct ClosingTerminal {
     id: String,
     owner: Owner,
     label: String,
+    /// Its manual position, its row's while the row has an open tab.
+    #[serde(default)]
+    sort_order: u64,
     /// The terminal row a project or standalone terminal is a tab of.
     #[serde(default)]
     row: Option<ClosingRowPlace>,
 }
 
-/// The row a closing terminal is a tab of.
+/// The row a closing terminal is a tab of, and its place there.
 #[derive(Clone, Debug, Deserialize)]
 struct ClosingRowPlace {
     id: String,
+    /// How many of the row's open tabs come before it.
+    #[serde(default)]
+    open_tabs_before: usize,
+    /// What the row goes by while every tab of it is closing.
+    #[serde(default)]
+    list_row: Option<ClosingListRow>,
+}
+
+/// What a terminal row whose every tab is closing is named by.
+#[derive(Clone, Debug, Deserialize)]
+struct ClosingListRow {
+    name: String,
 }
 
 /// Where a project or standalone terminal sits in its terminal row.
@@ -462,7 +493,6 @@ struct ClosingRowPlace {
 struct RowPlace {
     id: String,
     tab_index: usize,
-    tab_count: usize,
 }
 
 /// A terminal row as the command line names it: its id, the terminals of it
@@ -523,6 +553,13 @@ impl ListedTerminal<'_> {
         match self {
             Self::Open(terminal) => terminal.row.as_ref().map(|row| row.id.as_str()),
             Self::Closing(terminal) => terminal.row.as_ref().map(|row| row.id.as_str()),
+        }
+    }
+
+    fn sort_order(&self) -> u64 {
+        match self {
+            Self::Open(terminal) => terminal.sort_order,
+            Self::Closing(terminal) => terminal.sort_order,
         }
     }
 }
@@ -676,25 +713,25 @@ impl Agent {
         }
     }
 
-    /// The tabs' names as the strip shows them: the provider, numbered from
-    /// its second tab on.
+    /// The open tabs' names as the strip shows them, in their order.
     fn tab_labels(&self) -> Vec<String> {
-        let keyed: Vec<(&str, i64)> = self
-            .tabs
-            .iter()
-            .map(|tab| (tab.provider.as_str(), tab.created_at_ms))
-            .collect();
-        crate::agent_tabs::tab_labels(&keyed)
+        self.strip()
+            .into_iter()
+            .filter_map(|tab| match tab {
+                StripTab::Open(_, label) => Some(label),
+                StripTab::Closing(..) => None,
+            })
+            .collect()
     }
 
-    /// The strip as it is drawn: the open tabs under their labels, each closing
-    /// one in the place it was closed at.
+    /// The strip as it is drawn: the open tabs, and each closing one in the
+    /// place it was closed at, under the labels the engine's numbering gives
+    /// them: the provider, numbered over the open and closing tabs together.
     fn strip(&self) -> Vec<StripTab<'_>> {
         let mut strip: Vec<StripTab<'_>> = self
             .tabs
             .iter()
-            .zip(self.tab_labels())
-            .map(|(tab, label)| StripTab::Open(tab, label))
+            .map(|tab| StripTab::Open(tab, String::new()))
             .collect();
         for closing in &self.closing_tabs {
             let at = strip
@@ -703,7 +740,18 @@ impl Agent {
                 .filter(|(_, tab)| tab.is_open())
                 .nth(closing.open_tabs_before)
                 .map_or(strip.len(), |(at, _)| at);
-            strip.insert(at, StripTab::Closing(closing));
+            strip.insert(at, StripTab::Closing(closing, String::new()));
+        }
+        let keyed: Vec<(String, i64)> = strip
+            .iter()
+            .map(|tab| (tab.provider().to_string(), tab.created_at_ms()))
+            .collect();
+        let keyed: Vec<(&str, i64)> = keyed
+            .iter()
+            .map(|(provider, created)| (provider.as_str(), *created))
+            .collect();
+        for (tab, label) in strip.iter_mut().zip(crate::agent_tabs::tab_labels(&keyed)) {
+            *tab.label_mut() = label;
         }
         strip
     }
@@ -1184,7 +1232,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
             let state = match tab {
                 StripTab::Open(open, _) if open.has_live_process => "running",
                 StripTab::Open(..) => "stopped",
-                StripTab::Closing(_) => "closing",
+                StripTab::Closing(..) => "closing",
             };
             format!(
                 "{} ({}, {}, {state})",
@@ -1553,82 +1601,64 @@ fn owner_words(owner: &Owner, document: &WorkspaceDocument) -> String {
 pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
     let document = WorkspaceDocument::read(client)?;
     let closing = closing_terminals(client)?;
-    let mut rows: Vec<Row> = document
-        .terminals
+    let listed = terminals_in_list_order(&document.terminals, &closing);
+    // Each row's tabs are counted as its strip draws them, its closing ones
+    // included, so a tab keeps its place while another one closes.
+    let place = |at: usize| -> Option<(String, usize, usize)> {
+        let row = listed[at].row_id()?;
+        let tabs: Vec<usize> = (0..listed.len())
+            .filter(|other| listed[*other].row_id() == Some(row))
+            .collect();
+        let tab = tabs.iter().position(|other| *other == at)? + 1;
+        Some((row.to_string(), tab, tabs.len()))
+    };
+    let rows: Vec<Row> = listed
         .iter()
-        .map(|terminal| {
-            let owner = owner_words(&terminal.owner, &document);
-            let running = terminal.foreground_cmd.clone().unwrap_or_default();
-            let (kind, owner_id) = owner_kind(&terminal.owner);
-            let viewers = terminal.remote_viewers.unwrap_or(0);
-            let (row, tab) = terminal.row.as_ref().map_or_else(
+        .enumerate()
+        .map(|(at, entry)| {
+            let place = place(at);
+            let owner = owner_words(entry.owner(), &document);
+            let (kind, owner_id) = owner_kind(entry.owner());
+            let (row, tab) = place.as_ref().map_or_else(
                 || (String::new(), String::new()),
-                |row| {
-                    (
-                        row.id.clone(),
-                        format!("{}/{}", row.tab_index + 1, row.tab_count),
-                    )
-                },
+                |(row, tab, tabs)| (row.clone(), format!("{tab}/{tabs}")),
             );
+            let (state, running, viewers) = match entry {
+                ListedTerminal::Open(terminal) => (
+                    "open",
+                    terminal.foreground_cmd.clone(),
+                    Some(terminal.remote_viewers.unwrap_or(0)),
+                ),
+                ListedTerminal::Closing(_) => ("closing", None, None),
+            };
             Row {
-                id: terminal.id.clone(),
+                id: entry.id().to_string(),
                 cells: vec![
-                    terminal.id.clone(),
-                    terminal.label.clone(),
+                    entry.id().to_string(),
+                    entry.label().to_string(),
                     owner.clone(),
                     row,
                     tab,
-                    "open".to_string(),
-                    running.clone(),
-                    viewers.to_string(),
+                    state.to_string(),
+                    running.clone().unwrap_or_default(),
+                    viewers.map_or_default(|count| count.to_string()),
                 ],
                 json: json!({
-                    "id": terminal.id,
-                    "label": terminal.label,
+                    "id": entry.id(),
+                    "label": entry.label(),
                     "owner": kind,
                     "owner_id": owner_id,
                     "owner_name": owner,
-                    "row": terminal.row.as_ref().map(|row| &row.id),
-                    "tab": terminal.row.as_ref().map(|row| row.tab_index + 1),
-                    "tabs": terminal.row.as_ref().map(|row| row.tab_count),
-                    "state": "open",
-                    "running": terminal.foreground_cmd,
+                    "row": place.as_ref().map(|(row, _, _)| row),
+                    "tab": place.as_ref().map(|(_, tab, _)| tab),
+                    "tabs": place.as_ref().map(|(_, _, tabs)| tabs),
+                    "state": state,
+                    "running": running,
                     "remote_viewers": viewers,
                 }),
             }
         })
         .collect();
-    rows.extend(closing.iter().map(|terminal| {
-        let owner = owner_words(&terminal.owner, &document);
-        let (kind, owner_id) = owner_kind(&terminal.owner);
-        let row = terminal.row.as_ref().map(|row| row.id.clone());
-        Row {
-            id: terminal.id.clone(),
-            cells: vec![
-                terminal.id.clone(),
-                terminal.label.clone(),
-                owner.clone(),
-                row.clone().unwrap_or_default(),
-                String::new(),
-                "closing".to_string(),
-                String::new(),
-                String::new(),
-            ],
-            json: json!({
-                "id": terminal.id,
-                "label": terminal.label,
-                "owner": kind,
-                "owner_id": owner_id,
-                "owner_name": owner,
-                "row": row,
-                "tab": null,
-                "tabs": null,
-                "state": "closing",
-                "running": null,
-                "remote_viewers": null,
-            }),
-        }
-    }));
     Ok(output::render(
         &Listing {
             headers: vec![
@@ -1643,6 +1673,46 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
 /// The terminals a person closed whose shell has not exited yet.
 fn closing_terminals(client: &Client) -> Result<Vec<ClosingTerminal>, CliError> {
     client.get_json("/api/v1/closing-terminals")
+}
+
+/// The open terminals in the order the server lists them, with each closing
+/// one where the agents list draws it: in its row before the open tab its place
+/// names, or after the row's last tab; a row whose every tab is closing, and
+/// an agent's closing terminal, where its manual order puts it.
+fn terminals_in_list_order<'a>(
+    open: &'a [Terminal],
+    closing: &'a [ClosingTerminal],
+) -> Vec<ListedTerminal<'a>> {
+    let mut listed: Vec<ListedTerminal<'a>> = open.iter().map(ListedTerminal::Open).collect();
+    for terminal in closing {
+        let in_open_row = terminal.row.as_ref().filter(|place| {
+            open.iter()
+                .any(|t| t.row.as_ref().is_some_and(|row| row.id == place.id))
+        });
+        let at = match in_open_row {
+            Some(place) => listed
+                .iter()
+                .position(|entry| match entry {
+                    ListedTerminal::Open(t) => t.row.as_ref().is_some_and(|row| {
+                        row.id == place.id && row.tab_index == place.open_tabs_before
+                    }),
+                    ListedTerminal::Closing(_) => false,
+                })
+                .or_else(|| {
+                    listed
+                        .iter()
+                        .rposition(|entry| entry.row_id() == Some(place.id.as_str()))
+                        .map(|last| last + 1)
+                })
+                .unwrap_or(listed.len()),
+            None => listed
+                .iter()
+                .position(|entry| entry.sort_order() > terminal.sort_order)
+                .unwrap_or(listed.len()),
+        };
+        listed.insert(at, ListedTerminal::Closing(terminal));
+    }
+    listed
 }
 
 /// A terminal owner's kind and id as the listings' JSON names them.
@@ -4412,7 +4482,7 @@ pub fn tabs_rm(
         ),
         // Closing it again is the retry: a close without force_stop only says it
         // is already closing.
-        StripTab::Closing(_) => (
+        StripTab::Closing(..) => (
             format!(
                 "Force-stop the program of the {} tab of agent {}, which is already closing: \
                  its program has not exited yet",
@@ -4892,10 +4962,16 @@ fn terminal_row_rm(
         }
     }
     open.sort_by_key(|terminal| terminal.row.as_ref().map_or(0, |row| row.tab_index));
-    let first = open
-        .first()
-        .map(|t| (&t.label, &t.owner))
-        .or_else(|| closing.first().map(|t| (&t.label, &t.owner)));
+    let first = open.first().map(|t| (&t.label, &t.owner)).or_else(|| {
+        closing.first().map(|t| {
+            let kept = t
+                .row
+                .as_ref()
+                .and_then(|row| row.list_row.as_ref())
+                .map_or(&t.label, |list_row| &list_row.name);
+            (kept, &t.owner)
+        })
+    });
     let (name, owner) = first.map_or_else(
         || (id.clone(), String::new()),
         |(label, owner)| {
@@ -7564,6 +7640,39 @@ mod pull_request_tests {
         );
     }
 
+    /// An open tab keeps its number while an older tab of its provider is
+    /// closing, and the closing one is numbered by the same rule.
+    #[test]
+    fn a_tab_keeps_its_number_while_an_older_one_is_closing() {
+        let mut listed: Vec<Value> = serde_json::from_str(&agents()).unwrap();
+        listed[1]["tabs"] = json!([
+            {"id": "t1", "provider": "claude", "has_live_process": true, "created_at_ms": 1},
+            {"id": "t3", "provider": "claude", "has_live_process": true, "created_at_ms": 3}
+        ]);
+        listed[1]["closing_tabs"] = json!([{"id": "t2", "provider": "claude",
+            "label": "claude 2", "created_at_ms": 2, "open_tabs_before": 1}]);
+        let dux = dux_holding(Value::Array(listed).to_string(), |_| Reply::json(404, "{}"));
+
+        let rows: Vec<Value> =
+            serde_json::from_str(&tabs_ls(&dux.client, "notes", Shape::Json).unwrap()).unwrap();
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap_or_default(),
+                    row["label"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            labels,
+            [("t1", "claude"), ("t2", "claude 2"), ("t3", "claude 3")]
+        );
+        let found = tabs_rm(&dux.client, "notes", "claude 3", IfAttached::Refuse).unwrap();
+        assert_eq!(found.path, "/api/v1/sessions/a2/tabs/t3");
+    }
+
     /// A tab and a terminal a person closed whose program has not exited yet
     /// are listed as closing, the tab in its strip place, and removing one is
     /// the retry that force-stops it; no other tab verb finds it.
@@ -8330,12 +8439,13 @@ mod terminal_row_tests {
     /// terminal, as the server lists them.
     const TERMINALS: &str = r#"[
         {"id":"term-1","owner":{"kind":"project","project_id":"p1"},"label":"Terminal 1",
-         "row":{"id":"trow-1","tab_index":0,"tab_count":2}},
+         "sort_order":1,"row":{"id":"trow-1","tab_index":0,"tab_count":2}},
         {"id":"term-2","owner":{"kind":"project","project_id":"p1"},"label":"Terminal 2",
-         "row":{"id":"trow-1","tab_index":1,"tab_count":2}},
+         "sort_order":1,"row":{"id":"trow-1","tab_index":1,"tab_count":2}},
         {"id":"term-3","owner":{"kind":"standalone","cwd_label":"~"},"label":"Shell",
-         "row":{"id":"trow-2","tab_index":0,"tab_count":1}},
-        {"id":"term-4","owner":{"kind":"session","session_id":"s1"},"label":"Docked"}
+         "sort_order":2,"row":{"id":"trow-2","tab_index":0,"tab_count":1}},
+        {"id":"term-4","owner":{"kind":"session","session_id":"s1"},"label":"Docked",
+         "sort_order":4}
     ]"#;
 
     /// A tab of the standalone row a person closed whose shell has not exited
@@ -8344,7 +8454,8 @@ mod terminal_row_tests {
         {"id":"term-5","owner":{"kind":"standalone","cwd_label":"~"},"label":"Old shell",
          "sort_order":2,"created_at":"","row":{"id":"trow-2","open_tabs_before":1}},
         {"id":"term-6","owner":{"kind":"project","project_id":"p1"},"label":"Stuck",
-         "sort_order":3,"created_at":"","row":{"id":"trow-3","open_tabs_before":0}}
+         "sort_order":3,"created_at":"","row":{"id":"trow-3","open_tabs_before":0,
+         "list_row":{"name":"Kept","created_at":"","updated_at":""}}}
     ]"#;
 
     fn dux_running(dir: &Path) -> (FakeDux, crate::lockfile::SingleInstanceLock, Client) {
@@ -8390,7 +8501,8 @@ mod terminal_row_tests {
         assert!(table.lines().next().unwrap().contains("ROW"), "{table}");
         assert!(line("term-1").contains("trow-1") && line("term-1").contains("1/2"));
         assert!(line("term-2").contains("trow-1") && line("term-2").contains("2/2"));
-        assert!(line("term-3").contains("trow-2") && line("term-3").contains("1/1"));
+        // Its row also draws the closing term-5.
+        assert!(line("term-3").contains("trow-2") && line("term-3").contains("1/2"));
         assert!(!line("term-4").contains("trow"), "{table}");
 
         let listed: Value = serde_json::from_str(&terminals_ls(&client, Shape::Json).unwrap())
@@ -8398,7 +8510,11 @@ mod terminal_row_tests {
         assert_eq!(listed[1]["row"], "trow-1");
         assert_eq!(listed[1]["tab"], 2);
         assert_eq!(listed[1]["tabs"], 2);
-        assert_eq!(listed[3]["row"], Value::Null);
+        let docked = listed
+            .as_array()
+            .and_then(|all| all.iter().find(|terminal| terminal["id"] == "term-4"))
+            .expect("the agent's terminal");
+        assert_eq!(docked["row"], Value::Null);
     }
 
     #[test]
@@ -8419,6 +8535,19 @@ mod terminal_row_tests {
         assert!(line("term-5").contains("closing"), "{table}");
         assert!(line("term-5").contains("trow-2"), "{table}");
         assert!(line("term-6").contains("closing"), "{table}");
+        let order: Vec<&str> = table
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        assert_eq!(
+            order,
+            ["term-1", "term-2", "term-3", "term-5", "term-6", "term-4"],
+            "each closing terminal in its row's place: {table}"
+        );
+        assert!(line("term-3").contains("1/2"), "{table}");
+        assert!(line("term-5").contains("2/2"), "{table}");
+        assert!(line("term-6").contains("1/1"), "{table}");
 
         let listed: Vec<Value> =
             serde_json::from_str(&terminals_ls(&client, Shape::Json).unwrap()).unwrap();
@@ -8431,6 +8560,14 @@ mod terminal_row_tests {
         };
         assert_eq!(state("term-2"), "open");
         assert_eq!(state("term-5"), "closing");
+        let place = |id: &str| {
+            let terminal = listed
+                .iter()
+                .find(|terminal| terminal["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is listed"));
+            (terminal["tab"].clone(), terminal["tabs"].clone())
+        };
+        assert_eq!(place("term-5"), (json!(2), json!(2)));
     }
 
     #[test]
@@ -8472,6 +8609,11 @@ mod terminal_row_tests {
         );
         let closing = terminals_rm(&client, "Stuck", TerminalsRm::Row, IfAttached::Refuse).unwrap();
         assert_eq!(closing.path, "/api/v1/terminal-rows/trow-3?force_stop=true");
+        assert!(
+            closing.question.contains("row Kept"),
+            "a closing row goes by the name it had: {}",
+            closing.question
+        );
         let open = terminals_rm(&client, "trow-1", TerminalsRm::Row, IfAttached::Refuse).unwrap();
         assert_eq!(open.path, "/api/v1/terminal-rows/trow-1");
     }

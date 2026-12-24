@@ -3151,8 +3151,8 @@ pub(crate) mod tests {
 
         // And the payload is carried rather than flattened on the way through.
         app.note_companion_maintenance(&DrainedMaintenance {
-            pruned: Vec::new(),
             foregrounds_changed: true,
+            ..Default::default()
         });
         let recorded = recorded.lock().expect("not poisoned");
         assert!(

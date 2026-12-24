@@ -1,0 +1,149 @@
+{
+  "note": "An agent's tab strip, its closing tabs included, and the label each tab reads. Every tab is numbered per provider over the open and closing tabs together, by `created_ms` and then by strip position; a tab keeps its number while another is closing, and a closing tab is named by the same rule. Read by `the_shared_tab_label_fixture_holds` in crates/dux-core/src/agent_tabs.rs, which numbers `strip` with `tab_labels`; the browser's numbering of an agent's open and closing tabs reads it too.",
+  "cases": [
+    {
+      "what": "a closing tab keeps its number, and so does the tab after it",
+      "strip": [
+        {
+          "provider": "claude",
+          "created_ms": 1,
+          "closing": false
+        },
+        {
+          "provider": "claude",
+          "created_ms": 2,
+          "closing": true
+        },
+        {
+          "provider": "claude",
+          "created_ms": 3,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "claude",
+        "claude 2",
+        "claude 3"
+      ]
+    },
+    {
+      "what": "the oldest tab of a provider is closing",
+      "strip": [
+        {
+          "provider": "claude",
+          "created_ms": 10,
+          "closing": true
+        },
+        {
+          "provider": "codex",
+          "created_ms": 20,
+          "closing": false
+        },
+        {
+          "provider": "claude",
+          "created_ms": 30,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "claude",
+        "codex",
+        "claude 2"
+      ]
+    },
+    {
+      "what": "strip order is not creation order",
+      "strip": [
+        {
+          "provider": "claude",
+          "created_ms": 30,
+          "closing": false
+        },
+        {
+          "provider": "claude",
+          "created_ms": 10,
+          "closing": true
+        },
+        {
+          "provider": "claude",
+          "created_ms": 20,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "claude 3",
+        "claude",
+        "claude 2"
+      ]
+    },
+    {
+      "what": "tabs created in the same millisecond are numbered by strip position",
+      "strip": [
+        {
+          "provider": "codex",
+          "created_ms": 5,
+          "closing": true
+        },
+        {
+          "provider": "codex",
+          "created_ms": 5,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "codex",
+        "codex 2"
+      ]
+    },
+    {
+      "what": "two closing tabs and an open one",
+      "strip": [
+        {
+          "provider": "claude",
+          "created_ms": 1,
+          "closing": true
+        },
+        {
+          "provider": "claude",
+          "created_ms": 2,
+          "closing": true
+        },
+        {
+          "provider": "claude",
+          "created_ms": 3,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "claude",
+        "claude 2",
+        "claude 3"
+      ]
+    },
+    {
+      "what": "one provider per tab needs no number",
+      "strip": [
+        {
+          "provider": "claude",
+          "created_ms": 1,
+          "closing": false
+        },
+        {
+          "provider": "codex",
+          "created_ms": 2,
+          "closing": true
+        },
+        {
+          "provider": "gemini",
+          "created_ms": 3,
+          "closing": false
+        }
+      ],
+      "labels": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    }
+  ]
+}

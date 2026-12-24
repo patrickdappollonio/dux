@@ -52,7 +52,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::theme::Theme;
 use crate::tui_color::{to_ratatui_color, to_ratatui_modifier};
-use dux_core::agent_tabs::{branch_drifted, tab_labels};
+use dux_core::agent_tabs::branch_drifted;
 use dux_core::conversation::ConversationOnClose;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::model::CompanionTerminal;
@@ -4620,28 +4620,20 @@ impl App {
         session: &AgentSession,
         strip: &[String],
     ) -> Vec<TabStripItem> {
-        // Closing tabs are numbered with the others, so a tab that closes does
-        // not hand its label to one that runs on.
         let tab_ids: Vec<&String> = strip.iter().filter(|id| !self.is_closing(id)).collect();
-        let providers: Vec<String> = strip
+        let numbered = self.engine.tab_strip_labels(SessionIdRef::new(&session.id));
+        let labels: Vec<String> = strip
             .iter()
-            .map(|id| match self.engine.closing_state(id) {
-                Some(dux_core::engine::ClosingShell::Tab(tab)) => tab.provider.as_str().to_string(),
-                _ => self.tab_provider_label(session, id),
+            .map(|id| {
+                numbered
+                    .iter()
+                    .find(|(tab_id, _)| tab_id.as_str() == id.as_str())
+                    .map_or_else(
+                        || self.tab_provider_label(session, id),
+                        |(_, label)| label.clone(),
+                    )
             })
             .collect();
-        let keyed: Vec<(&str, i64)> = strip
-            .iter()
-            .zip(&providers)
-            .map(|(id, provider)| {
-                let created = match self.engine.closing_state(id) {
-                    Some(dux_core::engine::ClosingShell::Tab(tab)) => tab.created_ms,
-                    _ => self.engine.tab_created_ms(session, TabIdRef::new(id)),
-                };
-                (provider.as_str(), created)
-            })
-            .collect();
-        let labels: Vec<String> = tab_labels(&keyed);
         let session_active = matches!(session.status, crate::model::SessionStatus::Active);
         let attention_on = self.engine.config.ui.attention_indicator && session_active;
         let glyph_tone = self.theme.session_dot(session.status).1;

@@ -730,6 +730,7 @@ mod tests {
                     crate::conversation::ConversationOnClose::CliHistoryOnly
                 },
             ),
+            closing if CLOSING_SENTENCES.contains(&closing) => build_closing(closing, args),
             other => panic!("the fixture names a sentence this test cannot build: {other}"),
         }
     }
@@ -893,6 +894,41 @@ mod tests {
                 &s("branch"),
             ),
             other => build_tab_sentence(other, args),
+        }
+    }
+
+    /// The sentences about a terminal or tab a person closed whose program has
+    /// not exited yet, from `crate::closing_prose`.
+    const CLOSING_SENTENCES: &[&str] = &[
+        "closing_card",
+        "already_closing",
+        "force_stop_terminal_confirm",
+        "force_stop_terminal_note",
+        "row_closing_tabs_note",
+        "force_stop_tab_confirm",
+        "force_stop_tab_note",
+    ];
+
+    fn build_closing(sentence: &str, args: &Value) -> Prose {
+        use crate::closing_prose::{self, ClosingKind};
+        let s = |key: &str| args[key].as_str().expect(key).to_string();
+        let count = |key: &str| crate::numeric::u64_to_usize(args[key].as_u64().expect(key));
+        let kind = || match args["kind"].as_str().expect("kind") {
+            "terminal" => ClosingKind::Terminal,
+            "tab" => ClosingKind::Tab,
+            other => panic!("no such closing kind: {other}"),
+        };
+        match sentence {
+            "closing_card" => closing_prose::closing_prose(kind(), &s("label")),
+            "already_closing" => closing_prose::already_closing_prose(kind(), &s("label")),
+            "force_stop_terminal_confirm" => {
+                closing_prose::force_stop_terminal_prose(&s("label"), count("tabs"))
+            }
+            "force_stop_terminal_note" => closing_prose::force_stop_terminal_note(),
+            "row_closing_tabs_note" => closing_prose::row_closing_tabs_note(count("closing")),
+            "force_stop_tab_confirm" => closing_prose::force_stop_tab_prose(&s("tab"), &s("agent")),
+            "force_stop_tab_note" => closing_prose::force_stop_tab_note(),
+            other => panic!("no such closing sentence: {other}"),
         }
     }
 

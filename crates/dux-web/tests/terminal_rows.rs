@@ -706,6 +706,17 @@ async fn an_agents_closing_terminal_is_listed_under_the_agent_and_found_at_its_a
         std::slice::from_ref(&id),
         "{agents}"
     );
+    let agent: Value = reqwest::get(format!("http://{addr}/api/v1/sessions/s1"))
+        .await
+        .expect("GET the agent")
+        .json()
+        .await
+        .expect("a JSON agent");
+    assert_eq!(
+        ids_in(&agent, "closing_terminals"),
+        std::slice::from_ref(&id),
+        "the one agent's read lists it as the list read does: {agent}"
+    );
 
     let (status, _, body) = send(
         addr,

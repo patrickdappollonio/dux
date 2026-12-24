@@ -187,6 +187,8 @@ fn a_closed_terminal_stays_closing_in_its_row_until_the_wait_ends() {
                 sort_order,
                 created_at,
                 updated_at: created_at,
+                foreground_cmd: None,
+                close_seq: 1,
             }
         )]
     );
@@ -214,7 +216,7 @@ fn a_closed_terminal_stays_closing_in_its_row_until_the_wait_ends() {
 
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].key.as_deref(), Some(key.as_str()));
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     let grace = engine.individual_close_grace().as_secs();
     assert!(
         finals[0]
@@ -273,7 +275,7 @@ fn closing_a_closing_terminal_again_is_the_retry() {
         )
         .expect("a close of a closing terminal is not in the way of the first");
     let said = again.status.expect("answered");
-    assert_eq!(said.tone, "info");
+    assert_eq!(said.tone, "warning");
     assert!(said.message.contains("already closing"), "{}", said.message);
     assert_eq!(
         engine.terminating_ptys[0].deadline, deadline,
@@ -297,7 +299,7 @@ fn closing_a_closing_terminal_again_is_the_retry() {
     assert!(engine.closing_state(&id).is_none(), "gone at the next reap");
     let finals: Vec<StatusUpdate> = finals.into_iter().map(status_of).collect();
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     assert!(
         finals[0].message.starts_with("Force-stopped terminal"),
         "{}",
@@ -372,7 +374,7 @@ fn closing_a_row_closes_its_open_tabs_and_forces_its_closing_ones_only_when_aske
     let mut expected = vec![a_key.as_str(), row_key.as_str()];
     expected.sort_unstable();
     assert_eq!(keys, expected);
-    assert!(finals.iter().all(|f| f.tone == StatusTone::Warning));
+    assert!(finals.iter().all(|f| f.tone == StatusTone::Info));
     assert!(engine.terminal_rows.get(&row).is_none());
 }
 
@@ -446,7 +448,6 @@ fn a_closed_tab_has_no_stored_row_and_is_closing_until_its_program_exits() {
             "t2",
             &ClosingTab {
                 session_id: "s1".to_string(),
-                label: "claude 2".to_string(),
                 position: 1,
                 provider: ProviderKind::new("claude"),
                 created_ms,
@@ -472,6 +473,7 @@ fn a_closed_tab_has_no_stored_row_and_is_closing_until_its_program_exits() {
         .expect("answered");
     let said = again.status.expect("a sentence");
     assert!(said.message.contains("already closing"), "{}", said.message);
+    assert_eq!(said.tone, "warning", "the tone every surface says it in");
     assert!(engine.closing_state("t2").is_some());
 
     end_the_wait(engine);
@@ -479,7 +481,7 @@ fn a_closed_tab_has_no_stored_row_and_is_closing_until_its_program_exits() {
 
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert_eq!(finals[0].key.as_deref(), Some("close-pty:t2"));
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     let grace = engine.individual_close_grace().as_secs();
     assert_eq!(
         finals[0].message,
@@ -624,7 +626,7 @@ fn a_closing_tab_closed_again_with_force_is_gone_at_the_next_reap() {
         "gone at the next reap"
     );
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(
         finals[0].message,
         format!("Closed the Claude 2 tab. dux force-stopped its program.{DETACHED}")
@@ -722,7 +724,7 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
     engine.config.terminal.command = "sh".to_string();
     set_shell(&mut engine, STUBBORN);
     engine.close_tab("s-agent", "t2").expect("close the tab");
-    let (terminal, label) = ready(engine.create_companion_terminal("s-agent", 24, 80), &engine);
+    let (terminal, _) = ready(engine.create_companion_terminal("s-agent", 24, 80), &engine);
     close_terminal(&mut engine, &terminal);
     set_shell(&mut engine, "exec cat");
     let (open, _) = engine
@@ -759,34 +761,21 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
         assert!(Instant::now() < deadline, "never reaped");
         let reaped = engine.reap_terminating_ptys();
         removals += reaped.removals.len();
-        finals.extend(reaped.finals.into_iter().map(status_of));
+        finals.extend(reaped.finals.into_iter().map(ResolvedFinal::into_reaction));
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(removals, 1, "the worktree's removal may run");
-    finals.sort_by(|a, b| a.key.cmp(&b.key));
-    let said: Vec<(Option<&str>, StatusTone, &str)> = finals
-        .iter()
-        .map(|f| (f.key.as_deref(), f.tone, f.message.as_str()))
+    let mut cleared: Vec<String> = finals
+        .into_iter()
+        .map(|reaction| match reaction {
+            EventReaction::ClearStatus(key) => key,
+            other => panic!("the delete says how it ended, not each close: {other:?}"),
+        })
         .collect();
-    let terminal_key = format!("close-pty:{terminal}");
-    let terminal_said =
-        format!("Force-stopped terminal \"{label}\". Anything that was running in it is gone.");
-    let mut expected = vec![
-        (
-            Some("close-pty:t2"),
-            StatusTone::Warning,
-            "Closed the Claude 2 tab. dux force-stopped its program. That was the agent's last \
-             live tab, so the agent detached. It stays in Projects and can be reopened at any \
-             time.",
-        ),
-        (
-            Some(terminal_key.as_str()),
-            StatusTone::Warning,
-            terminal_said.as_str(),
-        ),
-    ];
-    expected.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(said, expected);
+    cleared.sort_unstable();
+    let mut expected = vec!["close-pty:t2".to_string(), format!("close-pty:{terminal}")];
+    expected.sort_unstable();
+    assert_eq!(cleared, expected);
 }
 
 #[test]
@@ -824,28 +813,41 @@ fn removing_a_project_takes_its_terminals_along_and_a_closing_ones_close_still_e
         "its agent's closing tab is force-stopped"
     );
     end_the_wait(engine);
-    let mut finals = reap_all(engine);
-    finals.sort_by(|a, b| a.key.cmp(&b.key));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut finals = Vec::new();
+    while !engine.terminating_ptys.is_empty() {
+        assert!(Instant::now() < deadline, "never reaped");
+        finals.extend(
+            engine
+                .reap_terminating_ptys()
+                .finals
+                .into_iter()
+                .map(ResolvedFinal::into_reaction),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let grace = engine.individual_close_grace().as_secs();
     let closing_key = format!("close-pty:{closing}");
     let closing_said = format!(
         "Terminal \"{label}\" did not exit within {grace} seconds, so dux \
          force-stopped it. Anything that was running in it is gone."
     );
-    let said: Vec<(Option<&str>, &str)> = finals
-        .iter()
-        .map(|f| (f.key.as_deref(), f.message.as_str()))
+    let mut said: Vec<(String, Option<String>)> = finals
+        .into_iter()
+        .map(|reaction| match reaction {
+            EventReaction::Status(status) => (status.key.expect("keyed"), Some(status.message)),
+            EventReaction::ClearStatus(key) => (key, None),
+            other => panic!("a final, got {other:?}"),
+        })
         .collect();
+    said.sort();
     let mut expected = vec![
-        (Some(closing_key.as_str()), closing_said.as_str()),
-        (
-            Some("close-pty:t2"),
-            "Closed the Claude 2 tab. dux force-stopped its program. That was the agent's last \
-             live tab, so the agent detached. It stays in Projects and can be reopened at any \
-             time.",
-        ),
+        (closing_key, Some(closing_said)),
+        // Its agent went with the project, which says so; the tab's close
+        // that removal force-stopped says nothing of its own.
+        ("close-pty:t2".to_string(), None),
     ];
-    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    expected.sort();
     assert_eq!(said, expected);
 }
 
@@ -897,7 +899,7 @@ fn a_quit_with_only_a_closing_shell_still_waits_for_it() {
     wait_until_exited(engine, &closing);
     let finals = reap_all(engine);
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
     assert!(
         finals[0].message.starts_with("Force-stopped terminal"),
         "{}",
@@ -934,7 +936,7 @@ fn a_quit_waits_for_and_force_stops_a_closing_terminal_whose_project_was_removed
     wait_until_exited(engine, &closing);
     let finals = reap_all(engine);
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info, "{finals:?}");
 }
 
 #[test]
@@ -1171,7 +1173,7 @@ fn a_row_whose_every_tab_is_closing_takes_no_new_tab() {
 fn the_name_of_a_row_whose_first_tab_is_closing() {
     let mut fixture = fixture(STUBBORN);
     let engine = &mut fixture.engine;
-    let (a, a_label) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+    let (a, _) = ready(engine.create_project_terminal("p1", 24, 80), engine);
     let row = engine.terminal_row_id(&a).unwrap().to_string();
     let (b, b_label) = ready(engine.create_terminal_row_tab(&row, 24, 80), engine);
 
@@ -1182,7 +1184,11 @@ fn the_name_of_a_row_whose_first_tab_is_closing() {
         "its first open tab"
     );
     close_terminal(engine, &b);
-    assert_eq!(engine.terminal_row_name(&row), a_label, "its first tab");
+    assert_eq!(
+        engine.terminal_row_name(&row),
+        b_label,
+        "the name it had when it became closing"
+    );
 
     end_the_wait(engine);
     reap_all(engine);
@@ -1218,7 +1224,7 @@ fn a_row_close_says_the_deadline_force_stopped_only_the_tab_it_did() {
 
     let grace = engine.individual_close_grace().as_secs();
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(
         finals[0].message,
         format!(
@@ -1240,7 +1246,7 @@ fn a_row_close_says_a_person_force_stopped_only_the_tab_they_did() {
     let finals = reap_all(engine);
 
     assert_eq!(finals.len(), 1, "{finals:?}");
-    assert_eq!(finals[0].tone, StatusTone::Warning);
+    assert_eq!(finals[0].tone, StatusTone::Info);
     assert_eq!(
         finals[0].message,
         format!(
@@ -1272,4 +1278,136 @@ fn forcing_a_closing_terminal_whose_close_was_lost_still_answers() {
         "{}",
         finals[0].message
     );
+}
+
+/// Agent `s1` with its first tab and extras `t2` and `t3` all on Claude,
+/// created in that order, the extras running.
+fn agent_with_three_claude_tabs(fixture: &mut Fixture) {
+    agent_with_a_running_extra_tab(fixture);
+    let engine = &mut fixture.engine;
+    let start = engine.sessions[0].created_at;
+    let t2 = engine
+        .agent_tabs
+        .get_mut(crate::ids::TabIdRef::new("t2"))
+        .expect("t2");
+    t2.created_at = start + chrono::Duration::seconds(1);
+    let mut t3 = sample_tab("t3", "s1", "claude", 2);
+    t3.created_at = start + chrono::Duration::seconds(2);
+    engine.session_store.insert_agent_tab(&t3).unwrap();
+    engine.agent_tabs.insert(TabId::new("t3"), t3);
+    engine
+        .providers
+        .insert(TabId::new("t3"), stubborn_provider(fixture.dir.path()));
+}
+
+fn strip_labels(engine: &Engine) -> Vec<(String, String)> {
+    engine
+        .tab_strip_labels(crate::ids::SessionIdRef::new("s1"))
+        .into_iter()
+        .map(|(id, label)| (id.into_string(), label))
+        .collect()
+}
+
+#[test]
+fn a_closing_tab_keeps_its_number_and_so_do_the_tabs_after_it() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_three_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+
+    engine.close_tab("s1", "t2").expect("close");
+
+    let numbered = vec![
+        ("s1-slot".to_string(), "claude".to_string()),
+        ("t2".to_string(), "claude 2".to_string()),
+        ("t3".to_string(), "claude 3".to_string()),
+    ];
+    assert_eq!(strip_labels(engine), numbered);
+    assert_eq!(
+        engine.closing_prose_parts("t2"),
+        Some((
+            crate::closing_prose::ClosingKind::Tab,
+            "Claude 2".to_string()
+        ))
+    );
+    let spine = engine.spine();
+    assert_eq!(spine.sessions[0].closing_tabs[0].label, "claude 2");
+    let said = engine.already_closing_status("t2").expect("it is closing");
+    assert_eq!(said.tone, StatusTone::Warning);
+    assert!(
+        said.message.starts_with("The Claude 2 tab"),
+        "{}",
+        said.message
+    );
+
+    end_the_wait(engine);
+    let finals = reap_all(engine);
+    assert!(
+        finals[0].message.starts_with("Closed the Claude 2 tab."),
+        "{}",
+        finals[0].message
+    );
+    assert_eq!(
+        strip_labels(engine),
+        vec![
+            ("s1-slot".to_string(), "claude".to_string()),
+            ("t3".to_string(), "claude 2".to_string()),
+        ],
+        "the tabs renumber once the closing one leaves"
+    );
+}
+
+/// A close's final says the agent detached only while it still is: one
+/// reopened since says nothing about it.
+#[test]
+fn a_closes_final_leaves_out_a_detach_the_agent_was_reopened_from() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_a_running_extra_tab(&mut fixture);
+    let engine = &mut fixture.engine;
+    let outcome = engine.close_tab("s1", "t2").expect("close");
+    assert!(outcome.detached);
+
+    engine
+        .providers
+        .insert(TabId::new("s1-slot"), stubborn_provider(fixture.dir.path()));
+    end_the_wait(engine);
+    let finals = reap_all(engine);
+
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(
+        finals[0].message,
+        format!(
+            "Closed the Claude 2 tab. Its program did not exit within {} seconds, so dux \
+             force-stopped it.",
+            engine.individual_close_grace().as_secs()
+        )
+    );
+}
+
+/// A tab whose program exited by itself before its agent went says only that
+/// it closed: the agent it would describe is gone.
+#[test]
+fn a_closes_final_says_nothing_of_an_agent_that_is_gone() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let tab = sample_tab("t2", "s1", "claude", 1);
+    engine.session_store.insert_agent_tab(&tab).unwrap();
+    engine.agent_tabs.insert(TabId::new("t2"), tab);
+    engine
+        .providers
+        .insert(TabId::new("t2"), quick_provider(fixture.dir.path()));
+    engine.sessions[0].status = SessionStatus::Active;
+    engine.close_tab("s1", "t2").expect("close");
+    wait_until_exited(engine, "t2");
+
+    engine
+        .apply(Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "p1".to_string(),
+        })
+        .expect("removed");
+    let finals = reap_all(engine);
+
+    assert_eq!(finals.len(), 1, "{finals:?}");
+    assert_eq!(finals[0].tone, StatusTone::Info);
+    assert_eq!(finals[0].message, "Closed the Claude 2 tab.");
 }

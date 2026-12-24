@@ -11,10 +11,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::components::{CardContent, Hint, PaneCardBlock, pane_hint_line_after};
-use super::{App, CenterPart, ConfirmFocus, FocusPane, PromptState, StatusTone};
+use super::{App, CenterPart, ConfirmFocus, FocusPane, PromptState};
 use crate::keybindings::{Action, BindingScope};
 use dux_core::engine::{ClosingShell, OnClosing};
-use dux_core::ids::TabIdRef;
+use dux_core::ids::{SessionIdRef, TabId};
 use dux_core::model::TerminalOwner;
 use dux_core::prose::Prose;
 
@@ -74,38 +74,21 @@ impl App {
     /// `session_id`'s tabs as its strip draws them: its tabs and the ones
     /// closing, each closing one in the place it was closed from.
     pub(crate) fn strip_tab_ids(&self, session_id: &str) -> Vec<String> {
-        let mut ids = self.session_tab_ids(session_id);
-        let slot_position = self
-            .engine
-            .slot_tab_positions
-            .get(session_id)
-            .copied()
-            .unwrap_or(0);
-        let position = |id: &str| {
-            self.engine
-                .agent_tabs
-                .get(TabIdRef::new(id))
-                .map_or(slot_position, |tab| tab.sort_order)
-        };
-        for (id, tab) in self.engine.closing_tabs_of(session_id) {
-            let at = ids
-                .iter()
-                .position(|live| position(live) > tab.position)
-                .unwrap_or(ids.len());
-            ids.insert(at, id.to_string());
-        }
-        ids
+        self.engine
+            .strip_tab_ids(SessionIdRef::new(session_id))
+            .into_iter()
+            .map(TabId::into_string)
+            .collect()
     }
 
     /// Say that closing `id` is already closing, and what closing it again
     /// does, when anything but its force-stop was asked of it; true when it
     /// is closing.
     pub(crate) fn refused_as_closing(&mut self, id: &str) -> bool {
-        let Some(shell) = self.engine.closing_state(id) else {
+        let Some(status) = self.engine.already_closing_status(id) else {
             return false;
         };
-        let text = shell.already_closing();
-        self.set_status_text(StatusTone::Warning, text);
+        self.apply_reaction(dux_core::engine::EventReaction::Status(status));
         true
     }
 
@@ -135,12 +118,13 @@ impl App {
     }
 
     /// Whether closing terminal `id` passes a live sidebar query, by what a
-    /// live terminal is matched by: its label, its owner and its project.
+    /// live terminal is matched by: its label, its foreground program as it
+    /// was closed, its owner and its project.
     pub(crate) fn closing_terminal_matches_filter(&self, id: &str, query: &str) -> bool {
         match self.engine.closing_state(id) {
             Some(ClosingShell::Terminal(terminal)) => dux_core::agent_search::matches_terminal(
                 &terminal.label,
-                None,
+                terminal.foreground_cmd.as_deref(),
                 &self.closing_owner_label(id, &terminal.owner),
                 &self.owner_project_name(&terminal.owner),
                 query,
@@ -160,10 +144,7 @@ impl App {
 
     /// The label closing terminal or tab `id` goes by.
     pub(crate) fn closing_label(&self, id: &str) -> Option<String> {
-        Some(match self.engine.closing_state(id)? {
-            ClosingShell::Terminal(terminal) => terminal.label.clone(),
-            ClosingShell::Tab(tab) => dux_core::agent_tabs::prose_tab_label(&tab.label),
-        })
+        self.engine.closing_prose_parts(id).map(|(_, label)| label)
     }
 
     /// How the card shown for closing `id` tells a person to force-stop it,
@@ -171,9 +152,8 @@ impl App {
     /// this very thing, else the command.
     pub(crate) fn force_stop_route(&self, id: &str) -> ForceStopRoute {
         let keys: &[Action] = match self.engine.closing_state(id) {
-            Some(ClosingShell::Terminal(_)) => &[Action::DeleteSession, Action::CloseTab],
-            Some(ClosingShell::Tab(_)) => &[Action::CloseTab],
-            None => &[],
+            Some(ClosingShell::Terminal(_)) => &[Action::DeleteSession],
+            Some(ClosingShell::Tab(_)) | None => &[],
         };
         if let Some(key) = keys
             .iter()
@@ -210,7 +190,6 @@ impl App {
             (Action::DeleteSession, FocusPane::Center) => {
                 self.focused_terminal_to_close().as_deref() == Some(id)
             }
-            (Action::CloseTab, FocusPane::Center) => self.close_tab_command_reaches(id),
             _ => false,
         }
     }
@@ -233,10 +212,9 @@ impl App {
         const RANK_AGAIN: u16 = 1;
         const RANK_CLOSING: u16 = 0;
         self.welcome_logo.visible = false;
-        let Some(shell) = self.engine.closing_state(id) else {
+        let Some((kind, label)) = self.engine.closing_prose_parts(id) else {
             return;
         };
-        let (kind, label) = shell.prose_parts();
         let closing = dux_core::closing_prose::closing_prose(kind, &label);
         let again = match self.force_stop_route(id) {
             ForceStopRoute::Key(key) => CardContent::KeyHint {
@@ -1341,9 +1319,21 @@ mod tests {
         assert_eq!(buffer[(word, row)].fg, app.theme.session_detached);
     }
 
+    /// The neighbour is a third tab to the right, not the agent's first tab,
+    /// which is also where the pane falls back to when nothing lands it.
     #[test]
     fn a_reaped_closing_tab_on_screen_lands_on_its_neighbour() {
         let (mut app, session_id) = tab_app();
+        insert_extra_tab(&mut app, &session_id, "tab-2");
+        app.engine.providers.insert(
+            TabId::new("tab-2"),
+            spawn_test_provider(&std::env::temp_dir()),
+        );
+        assert_eq!(
+            app.strip_tab_ids(&session_id)[1..],
+            ["tab-1".to_string(), "tab-2".to_string()],
+            "test premise: tab-2 is right of tab-1"
+        );
         close_shown_tab(&mut app);
         app.set_focused_tab(&session_id, "tab-1");
         draw(&mut app);
@@ -1351,8 +1341,90 @@ mod tests {
         reap_until_gone(&mut app, "tab-1");
         draw(&mut app);
 
-        let shown = app.focused_tab_id(&session_id);
-        assert_eq!(shown, app.engine.sessions[0].slot_tab_id().to_string());
-        assert!(app.engine.tab_is_live(TabIdRef::new(&shown)));
+        assert_eq!(app.focused_tab_id(&session_id), "tab-2");
+    }
+
+    #[test]
+    fn a_row_that_becomes_closing_keeps_its_name_and_sort_keys() {
+        let (mut app, row) = stubborn_row_app(2);
+        let tabs = app
+            .engine
+            .terminal_rows
+            .get(&row)
+            .expect("the row")
+            .tabs
+            .clone();
+        let (first, second) = (tabs[0].clone(), tabs[1].clone());
+        let older = chrono::Utc::now() - chrono::Duration::hours(2);
+        app.engine
+            .companion_terminals
+            .get_mut(&first)
+            .expect("the first tab")
+            .created_at = older;
+        let second_terminal = &app.engine.companion_terminals[&second];
+        let (name, created) = (second_terminal.label.clone(), second_terminal.created_at);
+        let close = |app: &mut App, id: &str| {
+            app.engine
+                .apply(dux_core::engine::Command::DeleteTerminal {
+                    terminal_id: id.to_string(),
+                    force: false,
+                })
+                .expect("closed");
+        };
+        close(&mut app, &first);
+        let before = app
+            .list_terminal_facts(std::slice::from_ref(&second))
+            .into_iter()
+            .map(|facts| (facts.name.to_string(), facts.created_at, facts.updated_at))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            (before[0].0.as_str(), before[0].1),
+            (name.as_str(), created)
+        );
+
+        close(&mut app, &second);
+        app.rebuild_left_items();
+        let listed = app.list_terminal_ids();
+        let after: Vec<_> = app
+            .list_terminal_facts(&listed)
+            .into_iter()
+            .map(|facts| (facts.name.to_string(), facts.created_at, facts.updated_at))
+            .collect();
+
+        assert_eq!(after, before, "one closing row, keyed as it was");
+    }
+
+    #[test]
+    fn a_closing_row_matches_a_search_for_the_program_it_was_running() {
+        let (mut app, _row) = stubborn_row_app(1);
+        let shown = app.active_terminal_id.clone().expect("a terminal");
+        app.engine
+            .companion_terminals
+            .get_mut(&shown)
+            .expect("the terminal")
+            .foreground_cmd = Some("htop".to_string());
+        close_shown_terminal(&mut app);
+
+        app.agent_filter = Some(crate::app::TextInput::with_text("htop".to_string()));
+        app.rebuild_left_items();
+
+        assert_eq!(terminal_items(&app).len(), 1);
+    }
+
+    #[test]
+    fn a_request_of_a_closing_tab_hears_it_is_already_closing_at_once() {
+        let (mut app, _session_id) = tab_app();
+        stubborn_tab(&mut app, "tab-1");
+        close_shown_tab(&mut app);
+
+        assert!(app.refused_as_closing("tab-1"));
+
+        let shown = app.status.most_recent().expect("a status");
+        assert!(
+            shown.message.contains("is already closing"),
+            "{}",
+            shown.message
+        );
+        assert_eq!(shown.tone, StatusTone::Warning.as_wire());
     }
 }

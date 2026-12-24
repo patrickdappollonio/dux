@@ -3922,8 +3922,8 @@ async fn nested_agent_pty_socket_rejects_unknown_session() {
 }
 
 /// The companion-terminal REST verbs create and delete a terminal: `POST` returns
-/// 201 with the new id (which then appears in the spine), `DELETE` returns 204 and
-/// the terminal disappears, and `DELETE` of an unknown terminal is 404.
+/// 201 with the new id (which then appears in the spine), `DELETE` returns 202 and
+/// the terminal leaves the spine, and `DELETE` of an unknown terminal is 404.
 #[tokio::test]
 async fn terminal_rest_create_and_delete() {
     let (addr, _tmp) = boot().await;
@@ -4063,7 +4063,7 @@ async fn create_project_terminal_via_rest(addr: SocketAddr, project_id: &str) ->
 
 /// The project-terminal REST verbs create and delete a project terminal: `POST`
 /// returns 201 (+Location) with the new id (which then appears on the PROJECT in
-/// the spine, never on a session), `DELETE` returns 204, and unknown ids 404.
+/// the spine, never on a session), `DELETE` returns 202, and unknown ids 404.
 #[tokio::test]
 async fn project_terminal_rest_create_and_delete() {
     let (addr, _tmp) = boot().await;

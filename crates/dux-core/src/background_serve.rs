@@ -180,12 +180,14 @@ pub struct DrainedMaintenance {
     /// Whether the drainer's terminal-foreground refresh changed a
     /// `foreground_cmd`; a throttled or unchanged probe is `false`.
     pub foregrounds_changed: bool,
+    /// Whether the drainer's reaper took a terminal or tab drawn as closing.
+    pub closing_left: bool,
 }
 
 impl DrainedMaintenance {
     /// Nothing swept, so nothing has to cross the seam.
     pub fn is_empty(&self) -> bool {
-        self.pruned.is_empty() && !self.foregrounds_changed
+        self.pruned.is_empty() && !self.foregrounds_changed && !self.closing_left
     }
 }
 

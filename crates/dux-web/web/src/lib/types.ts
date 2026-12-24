@@ -262,8 +262,8 @@ export interface ClosingRowPlace {
 export interface ClosingTabView {
   id: string
   provider: string
-  /** Its strip label as it read when it was closed; the open tabs' numbering no
-   * longer counts it. */
+  /** Its strip label, numbered with the agent's open tabs and its other closing
+   * ones, as `Engine::tab_strip_labels` in `dux-core` numbers them. */
   label: string
   /** When the tab was created (ms since the epoch). */
   created_at_ms: number

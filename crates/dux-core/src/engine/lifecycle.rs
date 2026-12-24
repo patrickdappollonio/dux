@@ -692,6 +692,9 @@ pub struct ReapedTerminations {
     pub removals: Vec<DeferredWorktreeRemoval>,
     /// The finals of detaches and closes whose last process is gone.
     pub finals: Vec<crate::engine::ResolvedFinal>,
+    /// Whether a terminal or tab a surface drew as closing left, whether or
+    /// not its close is over.
+    pub closing_left: bool,
 }
 
 /// The status key correlating a detach request's busy with the reaper's final.
@@ -1382,9 +1385,16 @@ impl Engine {
 
     /// A person's close of terminal `terminal_id`: `SIGTERMed` and moved into the
     /// terminating set as Closing, still a tab of its row until it is reaped.
-    pub(crate) fn begin_person_close_terminal(&mut self, terminal_id: &str) -> Option<String> {
-        let (label, targets) =
-            self.move_terminal_to_terminating(terminal_id, super::closing::ClosedBy::Person)?;
+    /// `close_seq` numbers the close, as [`Self::next_close_seq`] gives it.
+    pub(crate) fn begin_person_close_terminal(
+        &mut self,
+        terminal_id: &str,
+        close_seq: u64,
+    ) -> Option<String> {
+        let (label, targets) = self.move_terminal_to_terminating(
+            terminal_id,
+            super::closing::ClosedBy::Person { close_seq },
+        )?;
         targets.terminate();
         Some(label)
     }
@@ -1395,8 +1405,12 @@ impl Engine {
         by: super::closing::ClosedBy,
     ) -> Option<(String, crate::pty::SignalTargets)> {
         let term = self.companion_terminals.remove(terminal_id)?;
-        let by_person = by == super::closing::ClosedBy::Person;
-        let closing = by_person.then(|| {
+        let close_seq = match by {
+            super::closing::ClosedBy::Person { close_seq } => Some(close_seq),
+            super::closing::ClosedBy::Owner => None,
+        };
+        let by_person = close_seq.is_some();
+        let closing = close_seq.map(|close_seq| {
             // Its last output on the wall clock, as the list sorts a live row.
             let updated_at = self
                 .terminal_activity_at
@@ -1414,6 +1428,8 @@ impl Engine {
                 sort_order: term.sort_order,
                 created_at: term.created_at,
                 updated_at,
+                foreground_cmd: term.foreground_cmd.clone(),
+                close_seq,
             })
         });
         if by_person {
@@ -1737,6 +1753,7 @@ impl Engine {
         // The ids that had to be SIGKILLed, which is the only thing that tells a
         // detach's two outcome sentences apart.
         let mut forced_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut closing_left = false;
         let mut remaining = Vec::with_capacity(self.terminating_ptys.len());
         for mut entry in std::mem::take(&mut self.terminating_ptys) {
             let exited = pty_has_exited(&mut entry.client);
@@ -1758,6 +1775,7 @@ impl Engine {
             }
             // Reaped: drop the client, whose `Drop` SIGKILL is a benign no-op now,
             // which fires the entry's gone signal. Removals are resolved below.
+            closing_left |= entry.closing.is_some();
             reaped_ids.push(entry.id.clone());
             if let Some(session) = entry.client.process_session() {
                 log_session_survivors_after_close(session, &entry.label.clone());
@@ -1798,11 +1816,27 @@ impl Engine {
             }
         }
 
-        // Detach barrier: one request covers every tab the agent had, so its outcome
-        // waits for the LAST and a force-close anywhere makes the whole one forced.
+        let mut finals = self.settle_pending_detachments(&reaped_ids, &forced_ids);
+        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids));
+
+        ReapedTerminations {
+            removals: dispatch,
+            finals,
+            closing_left,
+        }
+    }
+
+    /// Detach barrier: one request covers every tab the agent had, so its outcome
+    /// waits for the LAST of `reaped_ids` and a force-close anywhere makes the whole
+    /// one forced; the finals of the detaches that are over.
+    fn settle_pending_detachments(
+        &mut self,
+        reaped_ids: &[String],
+        forced_ids: &std::collections::HashSet<String>,
+    ) -> Vec<crate::engine::ResolvedFinal> {
         let mut finals = Vec::new();
         if !self.pending_detachments.is_empty() {
-            for id in &reaped_ids {
+            for id in reaped_ids {
                 for detach in &mut self.pending_detachments {
                     if detach.pending_ids.remove(id) && forced_ids.contains(id) {
                         detach.forced = true;
@@ -1841,12 +1875,7 @@ impl Engine {
             }
             self.pending_detachments = still_pending;
         }
-        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids));
-
-        ReapedTerminations {
-            removals: dispatch,
-            finals,
-        }
+        finals
     }
 
     /// Boot-time normalization of persisted session statuses: a session whose worktree

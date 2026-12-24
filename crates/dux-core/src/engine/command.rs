@@ -1020,7 +1020,8 @@ impl Engine {
         let view = EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView {
             terminal_id: terminal_id.clone(),
         }));
-        let Some(label) = self.begin_person_close_terminal(&terminal_id) else {
+        let close_seq = self.next_close_seq();
+        let Some(label) = self.begin_person_close_terminal(&terminal_id, close_seq) else {
             return view;
         };
         let busy = self.begin_pending_close(
@@ -1054,8 +1055,9 @@ impl Engine {
         let name = self.terminal_row_name(row_id);
         let mut reactions = Vec::new();
         if !live.is_empty() {
+            let close_seq = self.next_close_seq();
             for terminal_id in &live {
-                self.begin_person_close_terminal(terminal_id);
+                self.begin_person_close_terminal(terminal_id, close_seq);
             }
             reactions.push(EventReaction::Status(
                 self.begin_pending_close(

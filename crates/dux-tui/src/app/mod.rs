@@ -8201,33 +8201,17 @@ impl App {
         terminal_ids
             .iter()
             .filter_map(|id| {
-                if let Some(dux_core::engine::ClosingShell::Terminal(closing)) =
-                    self.engine.closing_state(id)
-                {
-                    // A row whose every tab is closing sorts by what its tabs
-                    // were as they were closed.
-                    let tabs: Vec<&dux_core::engine::ClosingTerminal> = self
-                        .terminal_row_strip_tabs(id)
-                        .iter()
-                        .filter_map(|tab| match self.engine.closing_state(tab) {
-                            Some(dux_core::engine::ClosingShell::Terminal(terminal)) => {
-                                Some(terminal)
-                            }
-                            Some(dux_core::engine::ClosingShell::Tab(_)) | None => None,
-                        })
-                        .collect();
+                if self.is_closing(id) {
+                    // A row whose every tab is closing sorts by what it sorted
+                    // by just before its last open tabs closed.
+                    let keys = self
+                        .engine
+                        .terminal_row_id(id)
+                        .and_then(|row| self.engine.closing_row_keys(row))?;
                     return Some(dux_core::flat_list::TerminalRowFacts {
-                        name: &closing.label,
-                        created_at: tabs
-                            .iter()
-                            .map(|tab| tab.created_at)
-                            .min()
-                            .unwrap_or(closing.created_at),
-                        updated_at: tabs
-                            .iter()
-                            .map(|tab| tab.updated_at)
-                            .max()
-                            .unwrap_or(closing.updated_at),
+                        name: keys.name,
+                        created_at: keys.created_at,
+                        updated_at: keys.updated_at,
                         busy: false,
                         after_agent: self.engine.terminal_list_after(id),
                     });

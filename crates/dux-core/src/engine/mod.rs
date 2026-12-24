@@ -132,8 +132,8 @@ pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use auto_reopen::AutoReopenTab;
 pub use closing::{
-    ClosingBusy, ClosingLeft, ClosingShell, ClosingTab, ClosingTerminal, OnClosing, PendingClose,
-    close_pty_status_key, close_terminal_row_status_key, format_closing_wait_start,
+    ClosingBusy, ClosingLeft, ClosingRowKeys, ClosingShell, ClosingTab, ClosingTerminal, OnClosing,
+    PendingClose, close_pty_status_key, close_terminal_row_status_key, format_closing_wait_start,
 };
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
@@ -8723,30 +8723,30 @@ impl Engine {
         }
     }
 
-    /// Every tab of a session in strip order with the label the strip shows for it: its
-    /// effective provider through the shared labeller, so repeated providers carry the same suffix.
-    pub(crate) fn tab_strip_labels(&self, session_id: &SessionIdRef) -> Vec<(TabId, String)> {
+    /// Every tab of a session in strip order, its closing ones included, with the label the
+    /// strip shows for it: its effective provider through the shared labeller, numbered over
+    /// the open and closing tabs together, so a tab keeps its number while another is closing.
+    /// Every surface and sentence that names a tab reads it from here.
+    pub fn tab_strip_labels(&self, session_id: &SessionIdRef) -> Vec<(TabId, String)> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id.as_str()) else {
             return Vec::new();
         };
-        let ids = self.ordered_tab_ids_for_session(session_id);
-        let providers: Vec<String> = ids
+        let ids = self.strip_tab_ids(session_id);
+        let keys: Vec<(String, i64)> = ids
             .iter()
-            .map(|id| {
-                self.tab_running_provider(session, id.as_ref_id())
-                    .as_str()
-                    .to_string()
+            .map(|id| match self.closing_state(id.as_str()) {
+                Some(ClosingShell::Tab(tab)) => (tab.provider.as_str().to_string(), tab.created_ms),
+                Some(ClosingShell::Terminal(_)) | None => (
+                    self.tab_running_provider(session, id.as_ref_id())
+                        .as_str()
+                        .to_string(),
+                    self.tab_created_ms(session, id.as_ref_id()),
+                ),
             })
             .collect();
-        let keyed: Vec<(&str, i64)> = ids
+        let keyed: Vec<(&str, i64)> = keys
             .iter()
-            .zip(&providers)
-            .map(|(id, provider)| {
-                (
-                    provider.as_str(),
-                    self.tab_created_ms(session, id.as_ref_id()),
-                )
-            })
+            .map(|(provider, created)| (provider.as_str(), *created))
             .collect();
         let labels = crate::agent_tabs::tab_labels(&keyed);
         ids.into_iter().zip(labels).collect()
@@ -9006,16 +9006,16 @@ impl Engine {
             (true, true) => ClosedTabEffect::Detached,
             (_, false) => ClosedTabEffect::OthersRunning,
             (false, true) => ClosedTabEffect::Nothing,
-        }
-        .sentence();
+        };
         let closing = was_running.then(|| {
             self.begin_pending_close(
                 closing::close_pty_status_key(tab_id),
                 [tab_id.to_string()],
                 closing::ClosedThing::Tab {
+                    session_id: session_id.to_string(),
                     label: closed_label.unwrap_or_else(|| tab_id.to_string()),
                     closed: closed.clone(),
-                    after: after.clone(),
+                    after,
                 },
             )
         });
@@ -9023,7 +9023,7 @@ impl Engine {
             detached,
             promoted,
             conversation_left,
-            closed: closing::followed_by(&closed, [after]),
+            closed: closing::followed_by(&closed, [after.sentence()]),
             closing,
         })
     }
@@ -9041,11 +9041,13 @@ impl Engine {
             return None;
         }
         let session = self.session_by_id(session_id)?;
-        let label = self
-            .tab_strip_labels(SessionIdRef::new(session_id))
-            .into_iter()
-            .find(|(id, _)| id.as_str() == tab_id.as_str())?
-            .1;
+        if !self
+            .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
+            .iter()
+            .any(|id| id.as_str() == tab_id.as_str())
+        {
+            return None;
+        }
         let position = match self.agent_tabs.get(tab_id) {
             Some(tab) => tab.sort_order,
             None => self
@@ -9056,7 +9058,6 @@ impl Engine {
         };
         Some(ClosingShell::Tab(ClosingTab {
             session_id: session_id.to_string(),
-            label,
             position,
             provider: owner
                 .provider
@@ -9328,7 +9329,7 @@ fn closed_tab_sentence(
 /// detached when the tab was its last live one, or that its other tabs run on;
 /// nothing when the agent ran nothing before or after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClosedTabEffect {
+pub(crate) enum ClosedTabEffect {
     Detached,
     OthersRunning,
     Nothing,
