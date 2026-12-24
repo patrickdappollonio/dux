@@ -262,9 +262,9 @@ export interface ClosingRowPlace {
 export interface ClosingTabView {
   id: string
   provider: string
-  /** Its strip label as it read when it was closed; the open tabs' numbering no
-   * longer counts it. */
-  label: string
+  /** Its name, numbered with the agent's open tabs as `agentTabNames` numbers
+   * them; absent, the browser numbers it by that rule itself. */
+  label?: string
   /** When the tab was created (ms since the epoch). */
   created_at_ms: number
   /** How many of the agent's open tabs come before it: it is drawn just before

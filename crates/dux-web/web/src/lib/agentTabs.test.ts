@@ -19,6 +19,7 @@ import {
   shouldShowTabStrip,
   slotTabIdOf,
   slotTabTargetId,
+  agentTabNames,
   tabLabels,
   tabProseLabel,
 } from "./agentTabs"
@@ -439,6 +440,39 @@ describe("tabProseLabel", () => {
     ]
     expect(tabProseLabel(tabs, "t2", closing)).toBe("Codex 2")
     expect(tabProseLabel(tabs, "t1", closing)).toBe("Codex")
+  })
+})
+
+describe("agentTabNames", () => {
+  // Tabs A, B and C of one provider, made in that order.
+  const open = (id: string, created: number): AgentTabView => ({
+    ...tab("claude"),
+    id,
+    created_at_ms: created,
+  })
+  const closing = (id: string, created: number, label?: string) => ({
+    id,
+    provider: "claude",
+    created_at_ms: created,
+    open_tabs_before: 1,
+    ...(label === undefined ? {} : { label }),
+  })
+
+  it("keeps an open tab's number while a tab made before it is closing", () => {
+    expect(agentTabNames([open("a", 1), open("c", 3)], [closing("b", 2, "claude 2")])).toEqual({
+      open: ["claude", "claude 3"],
+      closing: ["claude 2"],
+    })
+  })
+
+  it("names a closing tab by the label the server sends for it", () => {
+    const names = agentTabNames([open("a", 1)], [closing("b", 2, "claude 2"), closing("c", 3, "claude 9")])
+    expect(names.closing).toEqual(["claude 2", "claude 9"])
+  })
+
+  it("numbers a closing tab the server sends no label for by the same rule", () => {
+    const names = agentTabNames([open("a", 1)], [closing("b", 2), closing("c", 3)])
+    expect(names).toEqual({ open: ["claude"], closing: ["claude 2", "claude 3"] })
   })
 })
 

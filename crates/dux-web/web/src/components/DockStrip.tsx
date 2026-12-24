@@ -48,6 +48,7 @@ export function DockStrip({
   /** The agent's terminals a person closed whose shell has not exited yet,
    * drawn where their manual order puts them. */
   closing?: readonly ClosingTerminalView[]
+  /** The terminal on screen, open or closing. */
   activeTerminal: string | null
   /** A terminal just created that the workspace does not list yet: its pill
    * has no menu until it does, because its close confirm has nothing to show. */
@@ -89,7 +90,8 @@ export function DockStrip({
               key={item.id}
               id={item.id}
               label={item.label}
-              active={false}
+              active={item.id === activeTerminal}
+              onSelect={() => selectTerminal(item.id, { kind: "session", sessionId })}
               menuLabel="Terminal actions"
               changeReason={changeReason}
               onForceStop={() => openForceStopClosing({ kind: "terminal", terminalId: item.id })}

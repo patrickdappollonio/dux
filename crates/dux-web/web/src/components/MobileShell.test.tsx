@@ -2146,6 +2146,144 @@ describe("MobileShell one part of an agent at a time", () => {
   })
 })
 
+describe("MobileShell on a phone, with something closing", () => {
+  const desktopWidth = window.innerWidth
+  beforeEach(() => {
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true })
+  })
+  afterEach(() => {
+    Object.defineProperty(window, "innerWidth", { value: desktopWidth, configurable: true })
+  })
+
+  const DOCK = { kind: "session", session_id: "s1" } as const
+  const closingDock = (id: string) => ({
+    id,
+    owner: DOCK,
+    label: `Terminal ${id}`,
+    sort_order: 0,
+    created_at: "",
+  })
+
+  // Agent s1 with `closingTabs`, the dock terminals `live`, the dock's closing
+  // `closing` and the standalone row `row` whose only tab is closing.
+  function closingState(
+    target: DuxState["selectedTarget"],
+    opts: { live?: string[]; closing?: string[]; closingTabs?: boolean; row?: boolean } = {},
+  ): DuxState {
+    const spine = makeSessionSpine(1) as unknown as Record<string, unknown> & {
+      sessions: Record<string, unknown>[]
+    }
+    if (opts.closingTabs) {
+      spine.sessions[0].closing_tabs = [
+        { id: "b2", provider: "claude", label: "claude 2", created_at_ms: 2, open_tabs_before: 1 },
+      ]
+    }
+    spine.terminals = (opts.live ?? []).map((id, i) => ({
+      id,
+      owner: DOCK,
+      label: id,
+      working: false,
+      typing: false,
+      sort_order: i + 1,
+    }))
+    spine.closing_terminals = [
+      ...(opts.closing ?? []).map(closingDock),
+      ...(opts.row
+        ? [
+            {
+              id: "r1",
+              owner: { kind: "standalone", cwd_label: "~/old" },
+              label: "Terminal r1",
+              sort_order: 9,
+              created_at: "",
+              row: { id: "trow-1", open_tabs_before: 0 },
+            },
+          ]
+        : []),
+    ]
+    return makeState({
+      spine: spine as unknown as DuxState["spine"],
+      bootstrap: { title: "dux", dux_version: "v1", available_providers: ["claude"] },
+      selectedTarget: target,
+      selectedSessionId: target?.kind === "agent" ? "s1" : target?.owner.kind === "session" ? "s1" : null,
+      mobileScreen: "terminal",
+      changes: { sessionId: "s1", phase: "loaded", staged: [], unstaged: [] },
+      addRowTabInFlight: [],
+    } as unknown as Partial<DuxState>)
+  }
+  const closingDockTarget = {
+    kind: "terminal",
+    terminalId: "d1",
+    owner: { kind: "session", sessionId: "s1" },
+  } as const
+
+  it("reaches a dock whose every terminal is closing from the agent", () => {
+    mockState = closingState({ kind: "agent", sessionId: "s1", tabId: "s1" }, { closing: ["d1"] })
+    render(<MobileShell />)
+    expect(screen.getByTestId("pane-part-switch").getAttribute("aria-label")).toBe(
+      "Show terminals (1)",
+    )
+  })
+
+  it("draws a closing dock terminal on screen as its pill and its card where its screen was", () => {
+    mockState = closingState(closingDockTarget, { live: ["t1"], closing: ["d1"] })
+    render(<MobileShell />)
+    const pill = within(screen.getByTestId("dock-strip")).getByRole("tab", { name: /Terminal d1/ })
+    expect(pill.getAttribute("aria-selected")).toBe("true")
+    expect(pill.textContent).toContain("Closing")
+    const box = screen.getByTestId("stack-dock-box")
+    expect(box.dataset.onScreen).toBe("true")
+    expect(box.textContent).toContain("Terminal Terminal d1 is closing: dux is waiting for its shell to exit.")
+    expect(within(box).getByRole("button", { name: "Force stop…" })).toBeTruthy()
+    expect(screen.queryAllByTestId("terminal-part-stub").some((el) => el.dataset.id === "d1")).toBe(false)
+  })
+
+  it("draws a closing tab on screen as its pill and its card", () => {
+    mockState = closingState({ kind: "agent", sessionId: "s1", tabId: "b2" }, { closingTabs: true })
+    render(<MobileShell />)
+    const pill = screen.getByRole("tab", { name: /claude 2/ })
+    expect(pill.getAttribute("aria-selected")).toBe("true")
+    const box = screen.getByTestId("stack-agent-box")
+    expect(box.textContent).toContain("The Claude 2 tab is closing: dux is waiting for its program to exit.")
+    expect(screen.queryAllByTestId("terminal-part-stub").some((el) => el.dataset.id === "b2")).toBe(false)
+  })
+
+  it("draws a closing row's tab on screen as its pill and its card in the row's pane", () => {
+    mockState = closingState(
+      { kind: "terminal", terminalId: "r1", owner: { kind: "standalone" } },
+      { row: true },
+    )
+    render(<MobileShell />)
+    const pill = within(screen.getByTestId("terminal-row-strip")).getByRole("tab", {
+      name: /Terminal r1/,
+    })
+    expect(pill.getAttribute("aria-selected")).toBe("true")
+    expect(document.body.textContent).toContain(
+      "Terminal Terminal r1 is closing: dux is waiting for its shell to exit.",
+    )
+    expect(screen.queryByTestId("terminal-pane-stub")).toBeNull()
+  })
+
+  it("asks before a force-stop from a closing card, Cancel first", async () => {
+    const { ConfirmForceStopClosingDialog } = await import("./ConfirmForceStopClosingDialog")
+    mockState = {
+      ...closingState(closingDockTarget, { closing: ["d1"] }),
+      forceStopClosingTarget: { kind: "terminal", terminalId: "d1" },
+    } as DuxState
+    render(
+      <>
+        <MobileShell />
+        <ConfirmForceStopClosingDialog />
+      </>,
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog.textContent).toContain("Force-stop terminal Terminal d1?")
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" })
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    expect(within(dialog).getByRole("button", { name: "Force-stop" })).toBeTruthy()
+  })
+})
+
 // ONE SHOW/HIDE FOR THE WHOLE FLAP. The flap hangs over the first lines of the
 // terminal, and the header beside the name is mostly empty, so the header
 // carries the one button that takes the flap off the terminal and brings it

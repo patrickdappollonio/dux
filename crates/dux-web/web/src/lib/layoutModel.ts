@@ -88,7 +88,8 @@ export interface PhoneSwitch {
   cue: PartCue
 }
 
-/** Model for the phone agent/terminals switch targeting the off-screen part, or null with no terminals. */
+/** Model for the phone agent/terminals switch targeting the off-screen part, or null with no
+ * terminals; `closing` counts the dock's closing terminals, which its strip draws too. */
 export function phoneSwitch(
   view: PhoneView,
   session: Pick<
@@ -96,11 +97,13 @@ export function phoneSwitch(
     "needs_attention" | "status" | "working" | "typing" | "turn_failed_unseen"
   >,
   terminals: readonly TerminalView[],
+  closing = 0,
 ): PhoneSwitch | null {
-  if (terminals.length === 0) return null
+  const count = terminals.length + closing
+  if (count === 0) return null
   if (view === "agent") {
     const running = terminals.some((t) => terminalStateWord(t).label === "Running")
-    return { shows: "terminals", count: terminals.length, cue: running ? "working" : "plain" }
+    return { shows: "terminals", count, cue: running ? "working" : "plain" }
   }
   const row = agentRowVisual(
     session.status,

@@ -2208,6 +2208,46 @@ describe("AppSidebar collapsed rail lists live work only", () => {
     })
   })
 
+  // A standalone row whose only tab a person closed and whose shell has not
+  // exited yet.
+  const closingRow = {
+    id: "t-closing",
+    owner: { kind: "standalone", cwd_label: "~/old" },
+    label: "Terminal 9",
+    sort_order: 5,
+    created_at: "",
+    row: { id: "trow-9", open_tabs_before: 0 },
+  }
+
+  it("draws a row whose every tab is closing, and a click shows its card", () => {
+    mockState = stateWith()
+    mockState = {
+      ...mockState,
+      spine: { ...mockState.spine!, closing_terminals: [closingRow] },
+    } as DuxState
+    render(tree())
+    expect(labels()).toContain("Terminal 9 (~/old), Closing")
+    const button = [...rail().querySelectorAll("button")].find(
+      (b) => b.getAttribute("aria-label") === "Terminal 9 (~/old), Closing",
+    )!
+    expect(button.querySelector('[data-slot="closing-glyph"]')).not.toBeNull()
+    fireEvent.click(button)
+    expect(selectTerminalMock).toHaveBeenCalledWith("t-closing", { kind: "standalone" })
+  })
+
+  it("highlights a closing row while its card is on screen", () => {
+    mockState = stateWith({
+      selectedTarget: { kind: "terminal", terminalId: "t-closing", owner: { kind: "standalone" } },
+    } as Partial<DuxState>)
+    mockState = {
+      ...mockState,
+      spine: { ...mockState.spine!, closing_terminals: [closingRow] },
+    } as DuxState
+    render(tree())
+    const active = [...rail().querySelectorAll("[data-active]")].map((b) => b.getAttribute("aria-label"))
+    expect(active).toEqual(["Terminal 9 (~/old), Closing"])
+  })
+
   it("highlights only the selected terminal", () => {
     mockState = stateWith({
       selectedTarget: {

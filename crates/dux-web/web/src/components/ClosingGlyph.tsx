@@ -11,6 +11,8 @@ const SIZE = {
   pill: "size-3.5 text-sm",
   // Matches the list row's 16px terminal icon, set a little lower as the icon is.
   row: "mt-0.5 size-4 text-base",
+  // Matches the collapsed rail's 18px icons.
+  rail: "size-4.5 text-lg",
 } as const
 
 export function ClosingGlyph({ size }: { size: keyof typeof SIZE }) {

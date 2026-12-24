@@ -1,14 +1,16 @@
 // A terminal tab whose shell ignores the signals a close sends stays in its
-// row's strip as Closing; its menu holds Force stop… alone, which asks first
-// with Cancel focused, and confirming stops it so its pill leaves. The row gets
-// its second tab through the API, and the undo is registered before it is made.
+// row's strip as Closing; picking it shows its card in the row's pane, its menu
+// holds Force stop… alone, which asks first with Cancel focused, and confirming
+// stops it so its pill leaves and the view lands on the row's other tab. The
+// row gets its second tab through the API, and the undo is registered before
+// it is made.
 const { addTab, closeAddedTabsAfter, standaloneRow, stripWith } = require("../terminalRows.js")
 
 const STUBBORN = "trap '' HUP TERM INT"
 
 module.exports = {
   protects:
-    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, its menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it.",
+    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, its menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
   async run(ctx, H) {
     const { rowId, hash, first } = await standaloneRow(H)
     await closeAddedTabsAfter(ctx, H, rowId)
@@ -37,8 +39,21 @@ module.exports = {
 
     const pills = await stripWith(H, dev.page, 2, "the strip to show the open tab and the closing one")
     H.expect(
-      pills.some((p) => / · Closing$/.test(p.text)),
+      pills.some((p) => /Closing$/.test(p.text)),
       `the closed tab should read Closing in the strip; the pills read ${pills.map((p) => `"${p.text}"`).join(", ")}`,
+    )
+
+    // Picking the closing pill shows its card where the row's screen was.
+    await dev.page.click("[data-closing-pill]")
+    await H.waitFor(
+      dev.page,
+      () => {
+        const pill = document.querySelector("[data-closing-pill]")
+        const card = document.body.innerText.includes("is closing: dux is waiting for its shell to exit.")
+        const ok = pill?.getAttribute("aria-selected") === "true" && card && !document.querySelector(".xterm")
+        return ok || { ok: false, seen: `pill selected ${pill?.getAttribute("aria-selected")}, card ${card}` }
+      },
+      "the closing tab's card in the row's pane, its pill selected and no terminal screen",
     )
 
     await H.press(dev, { name: "^Terminal actions$", selector: "button", within: "[data-closing-pill]" })
@@ -62,6 +77,12 @@ module.exports = {
     await H.waitForNoDialog(dev, "the force-stop dialog once the tab has stopped")
 
     await stripWith(H, dev.page, 1, "the strip to drop the force-stopped tab")
+    await H.waitFor(
+      dev.page,
+      (hash) => location.hash === hash || { ok: false, seen: location.hash },
+      "the view to land on the row's other tab once the closing one is gone",
+      { arg: hash },
+    )
     const closing = (await H.lib.get("/api/v1/workspace")).closing_terminals || []
     H.expect(
       !closing.some((c) => c.id === second.id),

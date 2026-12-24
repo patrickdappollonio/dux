@@ -38,12 +38,13 @@ import {
 import {
   ADDING_TAB_HINT,
   ONLY_TAB_CLOSE_REFUSAL,
+  agentTabNames,
   defaultProviderForSession,
   isFirstTab,
   sessionAsShown,
   tabLimitHint,
 } from "@/lib/agentTabs"
-import { closingTabsOf, drawnAgentTabs, stripLabels } from "@/lib/closing"
+import { closingTabsOf, drawnAgentTabs } from "@/lib/closing"
 import { ClosingTabPill } from "@/components/ClosingTabPill"
 import {
   addToAgentBlockHint,
@@ -62,6 +63,7 @@ import {
   openStopTab,
   reorderTabs,
   retargetTab,
+  selectTab,
   startNewConversation,
   useDux,
 } from "@/lib/store"
@@ -97,7 +99,7 @@ export function AgentTabsStrip({
   )
   const tabs = shown.tabs
   const closing = closingTabsOf(session)
-  const labels = stripLabels(tabs, closing)
+  const labels = agentTabNames(tabs, closing)
   const drawn = drawnAgentTabs(tabs, closing)
   const attachStrip = useKeepCueClocks(drawn.map((d) => d.item.id).join("\n"))
   const cap = maxTabs ?? DEFAULT_AGENT_TABS_MAX
@@ -146,6 +148,8 @@ export function AgentTabsStrip({
               id={entry.item.id}
               label={labels.closing[closing.indexOf(entry.item)]}
               active={entry.item.id === activeTabId}
+              // Not persisted: the server keeps no focus on a tab it is closing.
+              onSelect={() => selectTab(session.id, entry.item.id, { persist: false })}
               menuLabel="Tab actions"
               changeReason={block === null ? null : agentChangeBlockReason(block, device)}
               onForceStop={() =>

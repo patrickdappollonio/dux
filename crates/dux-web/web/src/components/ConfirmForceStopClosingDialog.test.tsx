@@ -6,6 +6,7 @@ import type { DuxState, ForceStopClosingTarget } from "@/lib/store"
 import type { ClosingTerminalView, SessionView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
 import { calloutAround } from "@/test/callout"
+import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
 import { walkConfirmAnswers } from "@/test/confirmWaits"
 
 const closeForceStopClosing = vi.fn()
@@ -107,6 +108,24 @@ describe("ConfirmForceStopClosingDialog", () => {
     )
   })
 
+  it.each([
+    ["the labels the server sends", true],
+    ["no labels from the server", false],
+  ])("names each closing tab by the one rule, with %s", async (_, labels) => {
+    for (const id of ["b", "c"] as const) {
+      mockState = {
+        forceStopClosingTarget: { kind: "tab", sessionId: "s1", tabId: id },
+        spine: { projects: [], sessions: [closingTabNamesSession(labels)], terminals: [] },
+        bootstrap: null,
+      } as unknown as DuxState
+      const view = render(<ConfirmForceStopClosingDialog />)
+      expect((await screen.findByRole("dialog")).textContent).toContain(
+        `Force-stop the ${CLOSING_TAB_NAMES[id]} tab on feat-x?`,
+      )
+      view.unmount()
+    }
+  })
+
   it("sends the force-stop on confirm, and stays open with dux's refusal", async () => {
     seed({ kind: "terminal", terminalId: "t1" }, [closing("t1")])
     render(<ConfirmForceStopClosingDialog />)
@@ -123,6 +142,53 @@ describe("ConfirmForceStopClosingDialog", () => {
     render(<ConfirmForceStopClosingDialog />)
     const read = calloutAround(await screen.findByText(/It is already closing/))
     expect(read?.tone).toBe("danger")
+  })
+
+  it("closes itself when the row it would stop gains a tab while it is open, so it never stops more than it said", async () => {
+    seed(
+      { kind: "row", rowId: "trow-1", rowTabs: ["t1", "t2"] },
+      [closing("t1"), closing("t2")],
+    )
+    const { rerender } = render(<ConfirmForceStopClosingDialog />)
+    await screen.findByRole("dialog")
+    // Another device opens a tab in the row.
+    mockState = {
+      ...mockState,
+      spine: {
+        ...mockState.spine!,
+        terminals: [
+          {
+            id: "t4",
+            owner: STANDALONE,
+            label: "Terminal t4",
+            has_output: false,
+            working: false,
+            typing: false,
+            foreground_cmd: null,
+            sort_order: 0,
+            created_at: "",
+            updated_at: "",
+            list_after: null,
+            row: { id: "trow-1", tab_index: 0, tab_count: 1 },
+          },
+        ],
+      },
+    } as DuxState
+    rerender(<ConfirmForceStopClosingDialog />)
+    await waitFor(() => expect(closeForceStopClosing).toHaveBeenCalled())
+    expect(forceStopClosing).not.toHaveBeenCalled()
+  })
+
+  it("closes itself when one of the row's closing tabs leaves while it is open", async () => {
+    seed(
+      { kind: "row", rowId: "trow-1", rowTabs: ["t1", "t2"] },
+      [closing("t1"), closing("t2")],
+    )
+    const { rerender } = render(<ConfirmForceStopClosingDialog />)
+    await screen.findByRole("dialog")
+    seed({ kind: "row", rowId: "trow-1", rowTabs: ["t1", "t2"] }, [closing("t1")])
+    rerender(<ConfirmForceStopClosingDialog />)
+    await waitFor(() => expect(closeForceStopClosing).toHaveBeenCalled())
   })
 
   it("closes itself once what it would stop is gone", () => {

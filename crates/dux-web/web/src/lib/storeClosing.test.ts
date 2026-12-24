@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // instance after `vi.resetModules`.
 import "./store"
 
+import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 vi.mock("sonner", () => {
@@ -53,6 +54,21 @@ function closingTerminal(id: string, before: number) {
     created_at: "",
     row: { id: "trow-1", open_tabs_before: before },
   }
+}
+
+const DOCK_OWNER = { kind: "session", session_id: "s1" } as const
+
+// A terminal of agent `feat-x`'s dock, which has no row.
+function dockTerminal(id: string, sortOrder: number) {
+  const { row: _row, ...rest } = terminal(id, sortOrder, 1)
+  return { ...rest, owner: DOCK_OWNER } as unknown as ReturnType<typeof terminal>
+}
+
+function closingDockTerminal(id: string, sortOrder: number) {
+  const { row: _row, ...rest } = closingTerminal(id, 0)
+  return { ...rest, owner: DOCK_OWNER, sort_order: sortOrder } as unknown as ReturnType<
+    typeof closingTerminal
+  >
 }
 
 // Agent `feat-x` with its first tab `s1` and `tabs` after it, a standalone
@@ -118,6 +134,14 @@ const json = (body: unknown, status = 200) =>
   }) as unknown as Response
 
 let first = workspace(1, [B2, C3])
+let loc: { host: string; hash: string }
+let popstateListeners: (() => void)[] = []
+
+// Back or Forward onto `hash`: the browser moves to the entry, then says so.
+function traverseTo(hash: string) {
+  loc.hash = hash
+  for (const listener of [...popstateListeners]) listener()
+}
 // A close's answer, held until the test lets it go.
 let closeAnswer: Promise<Response> | null = null
 const deletes: string[] = []
@@ -140,13 +164,19 @@ beforeEach(() => {
   first = workspace(1, [B2, C3])
   closeAnswer = null
   deletes.length = 0
-  vi.stubGlobal("location", { host: "localhost:0" })
+  loc = { host: "localhost:0", hash: "" }
+  popstateListeners = []
+  vi.stubGlobal("location", loc)
   vi.stubGlobal("localStorage", {
     getItem: () => null,
     setItem: () => {},
     removeItem: () => {},
   })
-  vi.stubGlobal("window", { addEventListener: () => {} })
+  vi.stubGlobal("window", {
+    addEventListener: (type: string, handler: () => void) => {
+      if (type === "popstate") popstateListeners.push(handler)
+    },
+  })
   vi.stubGlobal("history", { go: () => {}, replaceState: () => {}, pushState: () => {} })
   vi.stubGlobal("WebSocket", FakeWebSocket)
   vi.stubGlobal("fetch", fetchMock)
@@ -196,13 +226,32 @@ describe("an agent tab on screen that closes", () => {
     await closed
   })
 
-  it("opens a link to a closing tab on that tab", async () => {
+  it("opens a link to a closing tab on that tab and keeps it there while it closes", async () => {
     first = workspace(1, [C3], [{ ...B2, open_tabs_before: 1 }])
-    vi.stubGlobal("location", { host: "localhost:0", hash: "#/agent/s1/tab/b2" })
+    loc.hash = "#/agent/s1/tab/b2"
     const mod = await loadStore()
     await vi.waitFor(() =>
       expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" }),
     )
+    push(mod, workspace(2, [C3], [{ ...B2, open_tabs_before: 1 }]))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" })
+  })
+
+  it("shows a tab this page closed on its card when Back returns to it, until it is gone", async () => {
+    const mod = await loadStore()
+    mod.selectTab("s1", "b2")
+    const closed = mod.closeTab("s1", "b2")
+    push(mod, workspace(2, [C3], [{ ...B2, open_tabs_before: 1 }]))
+    await closed
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "c3" })
+
+    traverseTo("#/agent/s1/tab/b2")
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" })
+    push(mod, workspace(3, [C3], [{ ...B2, open_tabs_before: 1 }]))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" })
+
+    push(mod, workspace(4, [C3]))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "c3" })
   })
 })
 
@@ -211,15 +260,58 @@ describe("a terminal on screen that closes", () => {
     first = workspace(1, [], [], [terminal("t1", 0, 2), terminal("t2", 1, 2)])
   })
 
-  it("shows its closing card when it closes from elsewhere", async () => {
+  it("stays on screen in its row while it closes from elsewhere, and the row's other tab takes over once it is gone", async () => {
     const mod = await loadStore()
     mod.selectTerminal("t1", { kind: "standalone" })
     push(mod, workspace(2, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)]))
-    expect(mod.getSnapshot().routeNotFound).toEqual({
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toEqual({
       kind: "terminal",
       terminalId: "t1",
       owner: { kind: "standalone" },
     })
+
+    push(mod, workspace(3, [], [], [terminal("t2", 0, 1)]))
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t2" })
+  })
+
+  it("lands on the list once a row whose every tab closed from elsewhere is gone", async () => {
+    first = workspace(1, [], [], [terminal("t1", 0, 1)])
+    const mod = await loadStore()
+    mod.selectTerminal("t1", { kind: "standalone" })
+    push(mod, workspace(2, [], [], [], [closingTerminal("t1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t1" })
+
+    push(mod, workspace(3, [], [], []))
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toBeNull()
+  })
+
+  it("opens a link to a closing terminal on it and keeps it there while it closes", async () => {
+    first = workspace(1, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)])
+    loc.hash = "#/terminal/t1"
+    const mod = await loadStore()
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t1" }),
+    )
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    push(mod, workspace(2, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t1" })
+  })
+
+  it("shows a terminal this page closed on its card when Back returns to it", async () => {
+    const mod = await loadStore()
+    mod.selectTerminal("t1", { kind: "standalone" })
+    const closed = mod.deleteTerminal("t1")
+    push(mod, workspace(2, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)]))
+    await closed
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t2" })
+
+    traverseTo("#/terminal/t1")
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t1" })
+    push(mod, workspace(3, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "terminal", terminalId: "t1" })
   })
 
   it("moves to the row's other tab when this page closed it", async () => {
@@ -233,7 +325,61 @@ describe("a terminal on screen that closes", () => {
   })
 })
 
+describe("a dock terminal on screen that closes from elsewhere", () => {
+  const dock = { kind: "session", sessionId: "s1" } as const
+
+  it("stays on screen in its agent's pane, and its dock neighbour takes over once it is gone", async () => {
+    first = workspace(1, [], [], [dockTerminal("d1", 0), dockTerminal("d2", 1)])
+    const mod = await loadStore()
+    mod.selectTerminal("d1", dock)
+    push(mod, workspace(2, [], [], [dockTerminal("d2", 1)], [closingDockTerminal("d1", 0)]))
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "d1", owner: dock })
+
+    push(mod, workspace(3, [], [], [dockTerminal("d2", 1)]))
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "d2", owner: dock })
+  })
+
+  it("lands back on the agent once it is gone when the dock had no other", async () => {
+    first = workspace(1, [], [], [dockTerminal("d1", 0)])
+    const mod = await loadStore()
+    mod.selectTerminal("d1", dock)
+    push(mod, workspace(2, [], [], [], [closingDockTerminal("d1", 0)]))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "d1", owner: dock })
+
+    push(mod, workspace(3, [], [], []))
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ kind: "agent", sessionId: "s1" })
+  })
+})
+
+describe("a phone's dock whose every terminal is closing", () => {
+  it("is reached from the agent by the part switch, on a closing terminal's card", async () => {
+    first = workspace(1, [], [], [], [closingDockTerminal("d1", 0)])
+    const mod = await loadStore()
+    mod.selectTab("s1", "s1")
+    mod.switchPhonePart("s1")
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "terminal",
+      terminalId: "d1",
+      owner: { kind: "session", sessionId: "s1" },
+    })
+  })
+})
+
 describe("force-stopping what is closing", () => {
+  it("notes a whole row's tabs when its confirmation opens", async () => {
+    first = workspace(1, [], [], [terminal("t2", 0, 1)], [closingTerminal("t1", 0)])
+    const mod = await loadStore()
+    mod.openForceStopClosing({ kind: "row", rowId: "trow-1" })
+    expect(mod.getSnapshot().forceStopClosingTarget).toEqual({
+      kind: "row",
+      rowId: "trow-1",
+      rowTabs: ["t1", "t2"],
+    })
+  })
+
   it("asks dux to force-stop a closing tab, terminal or row", async () => {
     first = workspace(1, [C3], [{ ...B2, open_tabs_before: 1 }], [], [closingTerminal("t1", 0)])
     const mod = await loadStore()
@@ -259,6 +405,31 @@ describe("force-stopping what is closing", () => {
   })
 })
 
+describe("the names a close's answers give a closing tab", () => {
+  it("name it by the one rule when dux no longer knows it", async () => {
+    const mod = await loadStore()
+    push(mod, {
+      ...workspace(2, []),
+      sessions: [closingTabNamesSession()],
+    } as unknown as ReturnType<typeof workspace>)
+    closeAnswer = Promise.resolve({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ error: "unknown", message: "no such tab" }),
+      headers: {
+        get: (name: string) =>
+          name === "x-dux-reason" ? "unknown" : name === "x-dux-subject" ? "tab" : null,
+      },
+    } as unknown as Response)
+    const answer = await mod.forceStopClosing({ kind: "tab", sessionId: "s1", tabId: "c" })
+    expect(answer.kind).toBe("gone")
+    const message = answer.kind === "gone" ? answer.message : null
+    expect(message?.map((seg) => (typeof seg === "string" ? seg : seg.name)).join("")).toBe(
+      `The tab ${CLOSING_TAB_NAMES.c} no longer exists, so nothing was done.`,
+    )
+  })
+})
+
 describe("who drives a row whose every tab is closing", () => {
   it("is read off its closing tabs, which name the driver", async () => {
     const mod = await loadStore()
@@ -278,46 +449,5 @@ describe("who drives a row whose every tab is closing", () => {
     }
     expect(mod.terminalActiveElsewhere(state, "t1")).toBe(true)
     expect(mod.rowDriverLabel(state, { terminalId: "t1" })).not.toBeNull()
-  })
-})
-
-describe("the toasts of a close", () => {
-  it("are dux's busy and its one final under the close's key, and nothing of the page's own", async () => {
-    const mod = await loadStore()
-    const { toast } = await import("sonner")
-    await mod.closeTab("s1", "b2")
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "close-pty:b2",
-      tone: "busy",
-      message: "Closing the Codex tab…",
-    })
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "close-pty:b2",
-      tone: "info",
-      message: "Closed the Codex tab.",
-    })
-    expect(vi.mocked(toast.loading).mock.calls.map((c) => (c[1] as { id: string }).id)).toEqual([
-      "close-pty:b2",
-    ])
-    const finals = [toast.success, toast.info, toast.warning, toast.error].flatMap((fn) =>
-      vi.mocked(fn).mock.calls.map((c) => (c[1] as { id?: string }).id),
-    )
-    expect(finals).toEqual(["close-pty:b2"])
-  })
-
-  it("show dux's answer that a tab is already closing as what it says, not as a failure", async () => {
-    const mod = await loadStore()
-    const { toast } = await import("sonner")
-    mod.eventsSocket.onEvent({
-      event: "status",
-      tone: "info",
-      message:
-        "The Codex tab is already closing: dux is waiting for its program to exit. Close it again to force-stop it now.",
-    })
-    expect(toast.error).not.toHaveBeenCalled()
-    expect(toast.warning).not.toHaveBeenCalled()
-    expect(String(vi.mocked(toast.success).mock.calls.at(-1)?.[0])).toContain("is already closing")
   })
 })

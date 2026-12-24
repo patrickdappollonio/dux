@@ -1,4 +1,4 @@
-import { ClosingTabCard } from "@/components/ClosingCard"
+import { ClosingTabCard, ClosingTerminalCard } from "@/components/ClosingCard"
 import {
   Suspense,
   useCallback,
@@ -130,7 +130,7 @@ export function AgentStack({
         sessionId={sessionId}
         terminals={dock}
         closing={model.dockClosing}
-        activeTerminal={model.activeTerminal}
+        activeTerminal={model.activeTerminal ?? model.closingTerminal?.id ?? null}
         unlisted={model.unlistedTerminal}
         // With no terminal running there is no layout to change.
         layout={liveDock ? layout : undefined}
@@ -190,6 +190,11 @@ export function AgentStack({
     />
   )
 
+  const dockCard =
+    model.closingTerminal !== undefined && on.dock ? (
+      <ClosingTerminalCard terminal={model.closingTerminal} row={{ sessionId }} />
+    ) : null
+
   return (
     <ChunkBoundary area="pane" resetKey={`${sessionId}:${model.typingPtyId}`}>
       <Suspense fallback={null}>
@@ -218,7 +223,7 @@ export function AgentStack({
               onAgentHeaderPx={setAgentHeaderPx}
               dockHeader={dockHeader}
               agent={rendered.agent ?? agentCard}
-              dock={rendered.dock ?? null}
+              dock={rendered.dock ?? dockCard}
               agentOnScreen={on.agent}
               dockOnScreen={on.dock}
               greyAgent={

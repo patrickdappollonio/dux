@@ -99,6 +99,7 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
   { file: "components/FileTree.tsx", contains: "onOpen(row.path)", what: "a tree row: a file of the file tree" },
   { file: "components/FlatAgentList.tsx", contains: "handlers.onSelectSession(session.id)", what: "a list row: an agent" },
   { file: "components/FlatAgentList.tsx", contains: "terminalRowLanding(terminal.id)", what: "a list row: a terminal" },
+  { file: "components/FlatAgentList.tsx", contains: "onSelect(terminal.id, owner)", what: "a list row: a terminal row whose every tab is closing" },
   { file: "components/FlatAgentList.tsx", contains: "onClick={onToggle}", what: "a list's section heading that opens and closes its section" },
   { file: "components/FolderBrowseList.tsx", contains: "onCommit(path)", what: "a list row: the folder being browsed, to pick" },
   { file: "components/FolderBrowseList.tsx", contains: "onOpen(entry)", what: "a list row: the folder above" },

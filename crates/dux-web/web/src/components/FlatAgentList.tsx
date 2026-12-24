@@ -787,13 +787,18 @@ function TerminalFlatRow({
 }
 
 // A terminal row whose every tab a person closed and whose shells have not
-// exited yet: drawn in its place with the word Closing, never picked, dragged
-// or typed into; its menu's one action force-stops them.
+// exited yet: drawn in its place with the word Closing, never dragged or typed
+// into; picking it shows its closing card, and its menu's one action
+// force-stops them.
 function ClosingTerminalFlatRow({
   entry: { terminal, owner, ownerLabel, drawnTabs },
+  active,
+  onSelect,
   query,
 }: {
   entry: FlatTerminal
+  active: boolean
+  onSelect: (terminalId: string, owner: TerminalOwnerRef) => void
   query: string
 }) {
   const isStandalone = matchOwner(owner, {
@@ -806,8 +811,12 @@ function ClosingTerminalFlatRow({
   const rowId = terminal.row?.id
   return (
     <div data-sidebar-row={terminalRowKey(terminal)} data-closing-row={terminal.id}>
-      <FlatRowShell selected={false} picked={false}>
-        <div className="flex min-w-0 flex-1 items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10">
+      <FlatRowShell selected={active} picked={false}>
+        <button
+          type="button"
+          onClick={() => onSelect(terminal.id, owner)}
+          className="flex min-w-0 flex-1 touch-manipulation items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10"
+        >
           <ClosingGlyph size="row" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="flex items-center gap-2">
@@ -829,7 +838,7 @@ function ClosingTerminalFlatRow({
               <RowTabCount count={drawnTabs} />
             </RowLineTwo>
           </span>
-        </div>
+        </button>
         <DropdownMenu>
           <EllipsisMenuTrigger
             placement="row"
@@ -1159,7 +1168,10 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     workspaceUnreachable,
   } = flatAgentListModel(dux)
   const agentSearch = query
-  const selectedKey = selectedRowKey(selectedTarget, terminals)
+  const selectedKey = selectedRowKey(selectedTarget, [
+    ...terminals,
+    ...closingTerminalsOf(dux.spine),
+  ])
   const revealRef = useRevealSelectedRow(selectedKey)
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: MOUSE_DRAG_ACTIVATION }),
@@ -1173,7 +1185,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     // does not auto-open the inactive tail, and terminals do not count as active.
     anyActive: sessions.some((session) => !isQuietSession(session)),
   })
-  // A closing row is never picked: it has nothing to show.
+  // A search's pick passes over a closing row, which has no screen to open.
   const isClosingRow = (row: FlatRow) =>
     row.kind === "terminal" && decorated.get(row.terminal.id)!.closing
   const searchPick = useSearchPick<SearchPickRow>({
@@ -1320,6 +1332,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
                         <ClosingTerminalFlatRow
                           key={key}
                           entry={decorated.get(row.terminal.id)!}
+                          active={selectedKey === key}
+                          onSelect={handlers.onSelectTerminal}
                           query={query}
                         />
                       )

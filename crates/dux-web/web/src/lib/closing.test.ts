@@ -5,7 +5,6 @@ import {
   drawnAgentTabs,
   drawnDock,
   drawnRowTabs,
-  stripLabels,
   withClosingRows,
 } from "./closing"
 import type {
@@ -145,26 +144,5 @@ describe("withClosingRows", () => {
       [live("b", { sort_order: 3 })],
     )
     expect(merged.map((t) => t.id)).toEqual(["a", "b", "c"])
-  })
-})
-
-describe("stripLabels", () => {
-  // Open tabs keep the numbers they had while the tab closed before them is
-  // still drawn, so no open pill takes the closing one's name beside it.
-  it("numbers the open tabs as if the closing ones were still open", () => {
-    const labels = stripLabels(
-      [tab("b", "claude", 2), tab("c", "claude", 3)],
-      [closingTab("a", 0, "claude", 1)],
-    )
-    expect(labels).toEqual({ open: ["claude 2", "claude 3"], closing: ["claude"] })
-  })
-
-  it("gives two tabs closed one after the other different names", () => {
-    const labels = stripLabels(
-      [tab("c", "claude", 3)],
-      [closingTab("a", 0, "claude", 1), { ...closingTab("b", 0, "claude", 2), label: "claude" }],
-    )
-    expect(labels.closing).toEqual(["claude", "claude 2"])
-    expect(labels.open).toEqual(["claude 3"])
   })
 })

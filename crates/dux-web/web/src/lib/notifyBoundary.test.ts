@@ -82,8 +82,6 @@ const SONNER_TEST_IMPORTERS = [
   "lib/notifyAction.test.tsx",
   // The store's REST-error, macro and engine-status toast routing.
   "lib/restActionsStore.test.ts",
-  // A close's toasts: dux's busy and its one final under the close's key.
-  "lib/storeClosing.test.ts",
   "lib/storeMacros.test.ts",
   "lib/storeStatusToasts.test.ts",
   // The notice for a tab closed elsewhere: it reads the raised toast's content and

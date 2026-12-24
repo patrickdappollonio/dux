@@ -74,14 +74,8 @@ function project(over: Partial<ProjectView> & { id: string }): ProjectView {
 }
 
 // SHARED VECTORS with dux-core `row_state.rs` `terminal_row_state`: the
-// closing > typing > running > idle priority is mirrored there.
+// typing > running > idle priority is mirrored there.
 describe("terminalStateWord", () => {
-  it("says Closing in the detached colour for a row whose every tab is closing, whatever it last did", () => {
-    const word = terminalStateWord(term({ id: "t", working: true, typing: true }), true)
-    expect(word.label).toBe("Closing")
-    expect(word.className).toBe("text-dux-detached")
-  })
-
   it("prefers typing over working, styled through the typing token", () => {
     const word = terminalStateWord(term({ id: "t", working: true, typing: true }))
     expect(word.label).toBe("Typing")

@@ -1,7 +1,7 @@
 import { chip, type Prose } from "./prose"
 import type { Spine } from "./workspaceApi"
 import { reorderById } from "./reorder"
-import { closingTabsOf, stripLabels } from "./closing"
+import { closingTabsOf } from "./closing"
 import type { AgentTabView, ClosingTabView, SessionView } from "./types"
 import type { SelectedTarget } from "./store"
 import { workspaceProjectId } from "@/lib/agentWorkspace"
@@ -123,28 +123,51 @@ export function shouldShowTabStrip(
   return alwaysShow || tabs.length >= 2
 }
 
-/** Disambiguates repeated provider names by creation order (strip order breaks ties)
- *  so dragging does not rename tabs; mirrors `dux_core::agent_tabs::tab_labels`.
- *  Pass the agent's `closing` tabs so an open tab keeps its number while a tab
- *  closed before it is still drawn (`stripLabels`). */
+/** The names of an agent's open tabs and of its closing tabs, numbered per
+ *  provider over both by creation (strip order breaks ties), so dragging renames
+ *  nothing and an open tab keeps its number while another is closing; mirrors
+ *  `dux_core::agent_tabs::tab_labels`. A closing tab reads the label the server
+ *  sends for it, else the same rule. Every place that names a tab goes through it. */
+export function agentTabNames(
+  open: readonly Pick<AgentTabView, "provider" | "created_at_ms">[],
+  closing: readonly Pick<ClosingTabView, "provider" | "created_at_ms" | "label">[] = [],
+): { open: string[]; closing: string[] } {
+  const all = [...open, ...closing]
+  const numbered = all.map((tab, i) => {
+    const created = tab.created_at_ms ?? 0
+    const older = all.filter(
+      (other, j) =>
+        other.provider === tab.provider &&
+        ((other.created_at_ms ?? 0) < created ||
+          ((other.created_at_ms ?? 0) === created && j < i)),
+    ).length
+    return older === 0 ? tab.provider : `${tab.provider} ${older + 1}`
+  })
+  return {
+    open: numbered.slice(0, open.length),
+    closing: closing.map((tab, i) => tab.label ?? numbered[open.length + i]),
+  }
+}
+
+/** The names of an agent's open tabs (`agentTabNames`). */
 export function tabLabels(
   tabs: readonly AgentTabView[],
   closing: readonly ClosingTabView[] = [],
 ): string[] {
-  return stripLabels(tabs, closing).open
+  return agentTabNames(tabs, closing).open
 }
 
-/** Capitalized strip label for `tabId`, open or closing (or `undefined` if
- *  absent); mirrors `dux_core::agent_tabs::prose_tab_label` / `Engine::tab_prose_label`. */
+/** Capitalized name of `tabId`, open or closing (or `undefined` if absent), from
+ *  `agentTabNames`; mirrors `dux_core::agent_tabs::prose_tab_label` / `Engine::tab_prose_label`. */
 export function tabProseLabel(
   tabs: readonly AgentTabView[],
   tabId: string,
   closing: readonly ClosingTabView[] = [],
 ): string | undefined {
-  const labels = stripLabels(tabs, closing)
+  const names = agentTabNames(tabs, closing)
   const open = tabs.findIndex((t) => t.id === tabId)
   const shut = closing.findIndex((t) => t.id === tabId)
-  const label = open >= 0 ? labels.open[open] : shut >= 0 ? labels.closing[shut] : undefined
+  const label = open >= 0 ? names.open[open] : shut >= 0 ? names.closing[shut] : undefined
   if (label === undefined) return undefined
   return label.charAt(0).toUpperCase() + label.slice(1)
 }

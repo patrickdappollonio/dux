@@ -161,23 +161,3 @@ export function withClosingRows(
   for (const row of closingRows) out.splice(sortOrderPlace(out, row.sort_order), 0, row)
   return out
 }
-
-/** The strip labels of an agent's open and closing tabs, numbered by creation
- * over both, as `dux_core::agent_tabs::tab_labels` numbers one strip. */
-export function stripLabels(
-  open: readonly Pick<AgentTabView, "provider" | "created_at_ms">[],
-  closing: readonly Pick<ClosingTabView, "provider" | "created_at_ms">[],
-): { open: string[]; closing: string[] } {
-  const all = [...open, ...closing]
-  const labels = all.map((tab, i) => {
-    const created = tab.created_at_ms ?? 0
-    const older = all.filter(
-      (other, j) =>
-        other.provider === tab.provider &&
-        ((other.created_at_ms ?? 0) < created ||
-          ((other.created_at_ms ?? 0) === created && j < i)),
-    ).length
-    return older === 0 ? tab.provider : `${tab.provider} ${older + 1}`
-  })
-  return { open: labels.slice(0, open.length), closing: labels.slice(open.length) }
-}
