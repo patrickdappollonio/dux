@@ -9,7 +9,8 @@ use ratatui::text::{Line, Span};
 use crate::theme::{Theme, filled_label};
 
 /// One name as a chip, in the spans that draw it. The padding is an ordinary
-/// space; a chip must reach the screen through [`super::wrap_styled_lines`],
+/// space, or a rounded end with Nerd icons on; a chip must reach the screen
+/// through [`super::wrap_styled_lines`],
 /// since ratatui's own `Wrap` breaks it at a pad or between its words.
 pub(crate) fn name_chip(name: &str, theme: &Theme) -> Vec<Span<'static>> {
     chip_spans(name, theme.name_style(), theme)
@@ -105,7 +106,7 @@ mod tests {
             .expect("one span");
         assert_eq!(
             chip.content, " feat/login ",
-            "the pads are ordinary spaces, so a copied name carries nothing invisible"
+            "with the plain icons the pads are ordinary spaces, so a copied name carries nothing invisible"
         );
         // The dialog surface's color on the dialog body text's color.
         assert_eq!(chip.style.fg, Some(Color::Rgb(1, 2, 3)));

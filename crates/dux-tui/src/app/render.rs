@@ -17101,7 +17101,7 @@ impl App {
             return;
         }
 
-        // Paint the app background first so the half-block caps sit on a theme surface,
+        // Paint the app background first so the caps sit on a theme surface,
         // not on the cell colors the agent PTY left behind.
         frame
             .buffer_mut()
@@ -17109,7 +17109,8 @@ impl App {
 
         let bg = self.pr_state_band_color(&pr.state);
         let fg = self.theme.pr_banner_fg;
-        // Half-block caps: the pill color as fg on the freshly painted app background.
+        // The caps, half blocks or rounded ends: the pill color as fg on the
+        // freshly painted app background.
         let cap_style = Style::default().fg(bg).bg(self.theme.app_bg);
         let text_style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
         let title_style = Style::default()
