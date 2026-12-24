@@ -8,20 +8,26 @@
 // it is made.
 const { addTab, closeAddedTabsAfter, standaloneRow, stripWith } = require("../terminalRows.js")
 
-const STUBBORN = "trap '' HUP TERM INT"
+// The shell leaves this file once it ignores the signals, so the close waits
+// for the shell itself and not for a pause.
+const TRAPPED = "/tmp/closing-force-stop-trapped"
+const STUBBORN = `trap '' HUP TERM INT; touch ${TRAPPED}`
 
 module.exports = {
   protects:
     "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, the pane header's menu offers Force stop… before any other terminal action and the row's Close… right after it, and no editor, its pill's menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
   async run(ctx, H) {
     const { rowId, hash, first } = await standaloneRow(H)
-    await closeAddedTabsAfter(ctx, H, rowId)
+    // Clean-ups run newest first, so this force-stop runs after the polite
+    // close of the added tab, which its shell ignores when the check stopped
+    // before its own force-stop.
     ctx.after(async () => {
       const left = (await H.lib.get("/api/v1/workspace")).closing_terminals || []
       for (const t of left.filter((c) => c.row && c.row.id === rowId)) {
         await H.lib.api("DELETE", `/api/v1/terminals/${t.id}?force_stop=true&force_connected=true`).catch(() => {})
       }
     })
+    await closeAddedTabsAfter(ctx, H, rowId)
     await addTab(H, rowId)
     const second = (await H.lib.get("/api/v1/terminals")).find(
       (t) => t.row && t.row.id === rowId && t.id !== first,
@@ -30,16 +36,28 @@ module.exports = {
 
     // Make the new tab's shell ignore the close, then go back to the first tab
     // so the close below is one from elsewhere that leaves the view where it is.
+    H.lib.containerSh(`rm -f ${TRAPPED}`)
+    ctx.after(async () => H.lib.containerSh(`rm -f ${TRAPPED}`))
     const dev = await H.device(ctx, "computer")
     await H.goto(dev, `#/terminal/${second.id}`)
     await H.drive(dev)
     await dev.page.keyboard.type(`${STUBBORN}\n`)
-    await H.sleep(500)
+    await H.until(
+      async () => H.lib.containerSh(`test -f ${TRAPPED} && echo trapped || true`).trim() === "trapped",
+      "the new tab's shell to ignore the signals a close sends",
+    )
     await H.goto(dev, hash)
     await H.drive(dev)
-    await H.lib.api("DELETE", `/api/v1/terminals/${second.id}`)
+    // This page drives the row, so the close from elsewhere goes ahead over it.
+    await H.lib.api("DELETE", `/api/v1/terminals/${second.id}?force_connected=true`)
 
-    const pills = await stripWith(H, dev.page, 2, "the strip to show the open tab and the closing one")
+    // The strip shows both tabs before the close reaches the page too, so it is
+    // read until the closed one's pill changes.
+    let pills = []
+    await H.until(async () => {
+      pills = await stripWith(H, dev.page, 2, "the strip to show the open tab and the closing one")
+      return pills.some((p) => /Closing$/.test(p.text)) || null
+    }, "the closed tab's pill to read Closing").catch(() => {})
     H.expect(
       pills.some((p) => /Closing$/.test(p.text)),
       `the closed tab should read Closing in the strip; the pills read ${pills.map((p) => `"${p.text}"`).join(", ")}`,
@@ -84,6 +102,8 @@ module.exports = {
     )
     await dev.page.keyboard.press("Escape")
 
+    // The pill's ⋯ shows while the pointer is on the pill, as a person's is.
+    await H.hover(dev, { name: "Closing", selector: "[data-closing-pill]" })
     await H.press(dev, { name: "^Terminal actions$", selector: "button", within: "[data-closing-pill]" })
     const items = await visibleItems()
     H.expect(
