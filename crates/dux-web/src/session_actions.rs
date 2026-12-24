@@ -3676,6 +3676,13 @@ mod tests {
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         let mut agent = crate::test_support::sample_agent("s1");
         agent.provider = dux_core::model::ProviderKind::new("codex");
+        // In the test's folder, whose removal waits for the recreate's git.
+        let worktree = tmp.path().join("s1-worktree").display().to_string();
+        agent
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree;
         // Its create recorded the worktree dux made, which a recreate puts back.
         engine
             .session_store

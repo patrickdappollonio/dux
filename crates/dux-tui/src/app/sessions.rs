@@ -12795,6 +12795,14 @@ mod tests {
         // Its create recorded the worktree dux made, which a recreate puts back.
         let mut app =
             test_app_with_sessions(vec![session], vec![make_project("project-1", "claude")]);
+        // In the app's own folder, whose removal waits for the recreate's git.
+        let root = app.engine.paths.root.clone();
+        app.engine.projects[0].path = root.join("project").to_string_lossy().into_owned();
+        app.engine.sessions[0]
+            .workspace
+            .as_managed_mut()
+            .expect("a managed agent")
+            .worktree_path = root.join("wt").join("a").to_string_lossy().into_owned();
         app.engine
             .session_store
             .create_session(&app.engine.sessions[0])

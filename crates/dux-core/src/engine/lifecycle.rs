@@ -2332,6 +2332,11 @@ impl Engine {
     ) -> anyhow::Result<crate::engine::EventReaction> {
         let in_flight = crate::engine::InFlightKey::RecreateWorkingCopy(session_id.to_string());
         let (inputs, repo_path) = self.recreate_sources(session_id, &in_flight)?;
+        // Before the engine records anything of the recreate, so a refusal leaves none.
+        #[cfg(any(test, feature = "test-support"))]
+        let in_test_folders = [&repo_path, &inputs.worktree_path].map(|folder| {
+            crate::test_scratch::admit_background_git(folder, "a working-copy recreate")
+        });
 
         let RecreateWorkingCopyInputs {
             agent_label,
@@ -2395,6 +2400,8 @@ impl Engine {
                 })),
             },
             move |tx| {
+                #[cfg(any(test, feature = "test-support"))]
+                let _in_test_folders = in_test_folders;
                 let outcome = crate::working_copy::recreate_working_copy(
                     &repo_path,
                     &checkout_path,
@@ -3199,7 +3206,10 @@ mod recreate_tests {
     /// the folder is there, as a recreate these tests only report leaves it.
     fn engine_with_a_missing_working_copy() -> (Engine, crate::test_scratch::ScratchDir) {
         let (mut engine, tmp) = test_engine();
-        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let repo = tmp.path().join("p1");
+        engine
+            .projects
+            .push(sample_project("p1", &repo.to_string_lossy()));
         let worktree = tmp.path().join("s1-worktree");
         std::fs::create_dir(&worktree).expect("the working copy");
         let mut session = sample_session("s1", "p1", "feat");
@@ -3239,6 +3249,37 @@ mod recreate_tests {
             "a working copy that is there has nothing to recreate"
         );
         assert!(engine.recreate_working_copy_inputs("nope").is_none());
+    }
+
+    /// A recreate's worker runs git in the project's repository after the dispatch
+    /// returns, so a repository in no scratch directory fails the test that starts it,
+    /// and the engine holds nothing of that recreate.
+    #[test]
+    fn a_recreate_in_a_repository_no_scratch_directory_holds_fails_the_test_that_starts_it() {
+        let (mut engine, _tmp) = engine_with_a_missing_working_copy();
+        let repo = tempfile::tempdir().expect("a repository folder");
+        engine.projects[0].path = repo.path().to_string_lossy().into_owned();
+
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.begin_recreate_working_copy("s1", crate::engine::TabsAfterRecreate::Leave)
+        }));
+
+        let payload = started.expect_err("the recreate was let start");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            message.starts_with("a working-copy recreate runs git in ")
+                && message.contains(&repo.path().display().to_string()),
+            "{message}"
+        );
+        assert!(
+            !engine.is_in_flight(&crate::engine::InFlightKey::RecreateWorkingCopy(
+                "s1".to_string()
+            ))
+        );
+        assert!(engine.pending_recreate_ops.is_empty());
     }
 
     /// dux never creates, moves or removes a standalone agent's folder, so the
