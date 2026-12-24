@@ -1,4 +1,4 @@
-import { ExternalLink, FileCode2, X } from "lucide-react"
+import { ExternalLink, FileCode2, OctagonX, X } from "lucide-react"
 
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
@@ -15,11 +15,12 @@ import {
   openDeleteTerminal,
   openDeleteTerminalRow,
   openEditor,
+  openForceStopClosing,
   standaloneEditorHash,
   useDux,
 } from "@/lib/store"
 import { ownerSessionId } from "@/lib/terminalOwner"
-import { closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
+import { closingTerminalOf, closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { TerminalOwnerRef } from "@/lib/store"
 
@@ -59,6 +60,24 @@ export function TerminalActionsMenu({
     sessionId !== null ? { sessionId } : { terminalId },
   )
   const closeReason = useMenuReason(reasonAbove === undefined ? changeReason : null)
+  // A closing terminal has no shell for an editor to find its folder by; the one
+  // thing left to do to it is to stop it now, as its card offers.
+  if (closingTerminalOf(spine, terminalId) !== undefined) {
+    return (
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>{MENU_GROUP_LABELS.terminal}</DropdownMenuLabel>
+        <DropdownMenuItem
+          disabled={changeReason !== null}
+          aria-describedby={closeReason.describedBy ?? reasonAbove?.describedBy}
+          onClick={() => openForceStopClosing({ kind: "terminal", terminalId })}
+        >
+          <OctagonX />
+          Force stop…
+        </DropdownMenuItem>
+        <MenuItemReason reason={closeReason} />
+      </DropdownMenuGroup>
+    )
+  }
   return (
     <DropdownMenuGroup>
       {/* Placed inside `DropdownMenuGroup` so the primitive binds the heading

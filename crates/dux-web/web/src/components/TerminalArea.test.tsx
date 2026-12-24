@@ -358,6 +358,32 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull()
   })
 
+  it("floats the theater pill over a row's closing tab's card, so theater can be left", () => {
+    mockState = makeState({
+      spine: {
+        ...dormantSpine()!,
+        terminals: [],
+        closing_terminals: [
+          {
+            id: "t9",
+            owner: { kind: "standalone", cwd_label: "~" },
+            label: "Terminal 4",
+            sort_order: 0,
+            created_at: "",
+            row: { id: "trow-1", open_tabs_before: 0 },
+          },
+        ],
+      } as DuxState["spine"],
+      selectedTarget: { kind: "terminal", terminalId: "t9", owner: { kind: "standalone" } },
+      addRowTabInFlight: [],
+      theater: true,
+    } as Partial<DuxState>)
+    render(<TerminalArea />)
+    const pill = screen.getByTestId("theater-pill")
+    expect(pill.contains(screen.getByLabelText("Leave theater mode"))).toBe(true)
+    expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
+  })
+
   it("shows an agent's closing dock terminal on screen as its card in the dock's part, the agent's screen beside it", () => {
     mockState = makeState({
       spine: {

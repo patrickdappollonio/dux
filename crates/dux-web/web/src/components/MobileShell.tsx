@@ -176,7 +176,15 @@ function AgentlessTerminalScreen({
           />
         ) : null}
         {closing !== undefined ? (
-          <ClosingTerminalCard terminal={closing} row={{ terminalId }} />
+          <ClosingTerminalCard
+            terminal={closing}
+            row={{ terminalId }}
+            overlay={
+              pillMounted(flight) ? (
+                <TheaterPill target={target} session={undefined} flight={flight} />
+              ) : null
+            }
+          />
         ) : (
           <ChunkBoundary area="pane" resetKey={terminalId}>
             <Suspense fallback={null}>

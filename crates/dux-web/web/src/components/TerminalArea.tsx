@@ -328,6 +328,11 @@ export function TerminalArea() {
           <ClosingTerminalCard
             terminal={closingTerminal}
             row={{ terminalId: closingTerminal.id }}
+            overlay={
+              theater ? (
+                <TheaterPill target={selectedTarget} session={session} />
+              ) : null
+            }
           />
         ) : (
           <TerminalSurface

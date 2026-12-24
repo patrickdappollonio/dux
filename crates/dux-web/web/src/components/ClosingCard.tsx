@@ -1,5 +1,5 @@
 import { CircleDashed, OctagonX } from "lucide-react"
-import { useId } from "react"
+import { useId, type ReactNode } from "react"
 
 import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
@@ -68,19 +68,35 @@ export function ClosingTabCard({
 }
 
 /** The card of closing terminal `terminal`, in its pane: an agent's dock part,
- * or its row's pane. */
+ * or its row's pane. A row's pane has no terminal to float the theater pill
+ * over, so it hands the pill in as `overlay`, which floats over the card as it
+ * would over the terminal. */
 export function ClosingTerminalCard({
   terminal,
   row,
+  overlay = null,
 }: {
   terminal: { id: string; label: string }
   row: { sessionId: string } | { terminalId: string }
+  overlay?: ReactNode
 }) {
-  return (
+  const card = (
     <ClosingCard
       thing={{ kind: "terminal", label: terminal.label }}
       target={{ kind: "terminal", terminalId: terminal.id }}
       row={row}
     />
+  )
+  if (overlay === null) return card
+  return (
+    <div className="relative h-full min-h-0">
+      {card}
+      <div
+        data-testid="pane-overlay-layer"
+        className="pointer-events-none absolute inset-0 z-30 *:pointer-events-auto"
+      >
+        {overlay}
+      </div>
+    </div>
   )
 }

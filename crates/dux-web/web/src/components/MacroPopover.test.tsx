@@ -590,6 +590,39 @@ function pressTab(shift = false) {
 // stay in it until they pick, press Escape or click away. A browser check: open
 // Macros…, Tab past Edit macros… and focus comes back to the search field, and
 // Shift-Tab from the search field goes to Edit macros….
+// A closing terminal or tab takes no typing, so a macro has nowhere to go: the
+// control is disabled and says why, wherever it sits (the header, the folded
+// menu row, the theater pill over a closing card).
+describe("MacroPopover over something closing", () => {
+  beforeEach(() => {
+    mockSpine = {
+      projects: [],
+      terminals: [],
+      closing_terminals: [
+        { id: "t9", owner: { kind: "standalone", cwd_label: "~" }, label: "T", sort_order: 0, created_at: "" },
+      ],
+      sessions: [
+        {
+          id: "s1",
+          slot_tab_id: "s1",
+          tabs: [{ id: "s1", has_live_process: true }],
+          closing_tabs: [{ id: "t2", provider: "claude", label: "claude 2", created_at_ms: 2, open_tabs_before: 1 }],
+        },
+      ],
+    }
+  })
+
+  it.each([
+    ["terminal", { kind: "terminal", terminalId: "t9", owner: { kind: "standalone" } }, "A closing terminal takes no macros"],
+    ["tab", { kind: "agent", sessionId: "s1", tabId: "t2" }, "A closing tab takes no macros"],
+  ] as const)("is disabled over a closing %s, saying why", async (_kind, closingTarget, hint) => {
+    render(<MacroPopover target={closingTarget as SelectedTarget} />)
+    expect((screen.getByRole("button", { name: "Run a macro" }) as HTMLButtonElement).disabled).toBe(true)
+    act(() => screen.getByTestId("macros-disabled").focus())
+    expect(await screen.findByText(hint)).toBeTruthy()
+  })
+})
+
 describe("MacroPopover keyboard walk", () => {
   it("keeps Tab inside the open picker in both directions", async () => {
     render(

@@ -35,6 +35,9 @@ const navigateUpMock = vi.fn()
 // (ConfirmDeleteTerminalDialog reads `deleteTerminalTarget`; the dialog itself
 // has its own tests) rather than closing anything directly.
 const openDeleteTerminalMock = vi.fn()
+// `openForceStopClosing` is spied on so a closing card's own button can be
+// followed into the confirmation it opens.
+const openForceStopClosingMock = vi.fn()
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   return {
@@ -46,6 +49,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     addTab: addTabMock,
     navigateUp: navigateUpMock,
     openDeleteTerminal: openDeleteTerminalMock,
+    openForceStopClosing: openForceStopClosingMock,
   }
 })
 const historyBack = vi.fn()
@@ -209,6 +213,7 @@ beforeEach(() => {
   addTabMock.mockClear()
   navigateUpMock.mockClear()
   openDeleteTerminalMock.mockClear()
+  openForceStopClosingMock.mockReset()
   historyBack.mockClear()
   // jsdom's own history is real; replace only `back` so a stray relative step
   // is observable instead of silently doing nothing.
@@ -2264,18 +2269,58 @@ describe("MobileShell on a phone, with something closing", () => {
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull()
   })
 
+  // Theater takes the header away, and a closing card has no pane to float the
+  // pill over: the card carries the pill itself, or a phone that entered theater
+  // on a terminal, or followed a link to a closing one with theater on, could
+  // never leave it.
+  it("floats the pill over a closing row tab's card in theater, with a way out", () => {
+    mockState = {
+      ...closingState({ kind: "terminal", terminalId: "r1", owner: { kind: "standalone" } }, { row: true }),
+      theater: true,
+    } as DuxState
+    render(<MobileShell />)
+    expect(document.body.textContent).toContain("is closing: dux is waiting for its shell to exit.")
+    const pill = screen.getByTestId("theater-pill")
+    expect(pill.contains(screen.getByLabelText("Leave theater mode"))).toBe(true)
+    expect(pill.contains(screen.getByLabelText("Terminal actions"))).toBe(true)
+    expect(screen.queryByLabelText("Back")).toBeNull()
+  })
+
+  it("offers Force stop… first in a closing row tab's flap menu, and no editor", async () => {
+    mockState = closingState(
+      { kind: "terminal", terminalId: "r1", owner: { kind: "standalone" } },
+      { row: true },
+    )
+    render(<MobileShell />)
+    fireEvent.click(within(screen.getByTestId("mobile-action-flap")).getByLabelText("Terminal actions"))
+    await screen.findByRole("menu")
+    const items = screen.getAllByRole("menuitem").map((el) => el.textContent ?? "")
+    expect(items[0]).toBe("Force stop…")
+    expect(items.some((t) => t.includes("editor"))).toBe(false)
+    expect(items.some((t) => t.includes("Close…"))).toBe(false)
+  })
+
   it("asks before a force-stop from a closing card, Cancel first", async () => {
     const { ConfirmForceStopClosingDialog } = await import("./ConfirmForceStopClosingDialog")
     mockState = {
       ...closingState(closingDockTarget, { closing: ["d1"] }),
-      forceStopClosingTarget: { kind: "terminal", terminalId: "d1" },
+      forceStopClosingTarget: null,
     } as DuxState
-    render(
+    openForceStopClosingMock.mockImplementation((target) => {
+      mockState = { ...mockState, forceStopClosingTarget: target } as DuxState
+    })
+    const shell = () => (
       <>
         <MobileShell />
         <ConfirmForceStopClosingDialog />
-      </>,
+      </>
     )
+    const view = render(shell())
+    expect(screen.queryByRole("dialog")).toBeNull()
+    fireEvent.click(
+      within(screen.getByTestId("stack-dock-box")).getByRole("button", { name: "Force stop…" }),
+    )
+    view.rerender(shell())
     const dialog = await screen.findByRole("dialog")
     expect(dialog.textContent).toContain("Force-stop terminal Terminal d1?")
     const cancel = within(dialog).getByRole("button", { name: "Cancel" })

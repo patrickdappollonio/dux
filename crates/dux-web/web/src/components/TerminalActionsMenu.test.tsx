@@ -12,6 +12,7 @@ import { installBootStubs } from "@/test/bootStubs"
 const openEditorMock = vi.fn()
 const openDeleteTerminalMock = vi.fn()
 const openDeleteTerminalRowMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
 // The workspace lists the terminal unless a test says it has just been created.
 let listedTerminals = ["t7"]
 // What else the workspace says, for a test of a terminal row.
@@ -31,6 +32,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     openEditor: openEditorMock,
     openDeleteTerminal: openDeleteTerminalMock,
     openDeleteTerminalRow: openDeleteTerminalRowMock,
+    openForceStopClosing: openForceStopClosingMock,
   }
 })
 
@@ -52,6 +54,7 @@ afterEach(() => {
   listedTerminals = ["t7"]
   spineExtra = {}
   openDeleteTerminalRowMock.mockClear()
+  openForceStopClosingMock.mockClear()
   openEditorMock.mockClear()
   openDeleteTerminalMock.mockClear()
   resetPaneCovers()
@@ -131,6 +134,34 @@ describe("the terminal's own actions", () => {
     fireEvent.click(item("Close…"))
     expect(openDeleteTerminalRowMock).toHaveBeenCalledWith("trow-1")
     expect(openDeleteTerminalMock).not.toHaveBeenCalled()
+  })
+
+  // A closing terminal has no live shell for an editor to find its folder by,
+  // and the one thing left to do to it is stop it now.
+  it("offers a closing terminal Force stop… alone", async () => {
+    listedTerminals = []
+    spineExtra = {
+      closing_terminals: [
+        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "" },
+      ],
+    }
+    await open({ kind: "standalone" })
+    expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Force stop…"])
+    fireEvent.click(item("Force stop…"))
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "terminal", terminalId: "t7" })
+  })
+
+  it("disables a closing terminal's Force stop… on a row nobody drives, saying why", async () => {
+    listedTerminals = []
+    spineExtra = {
+      closing_terminals: [
+        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "" },
+      ],
+    }
+    registerPaneCover("t7", "card", { row: "terminal:t7", driver: "nobody" })
+    await open({ kind: "standalone" })
+    expect(item("Force stop…").getAttribute("aria-disabled")).toBe("true")
+    expect(screen.getByText(/Nobody is driving this terminal/)).toBeTruthy()
   })
 
   // A terminal just created is on screen before the workspace lists it, and
