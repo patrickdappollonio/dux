@@ -143,16 +143,26 @@ export function pageCanSetVolume(): boolean {
 }
 
 // What dux says about the file when the player asks: still there under a version
-// (the server's ETag, null when it named none), gone, or no answer at all.
+// (the server's ETag, null when it named none), gone, refused because its path
+// leaves the folder or enters its git data, or no answer at all.
 export type MediaFileCheck =
   | { kind: "file"; version: string | null }
   | { kind: "gone" }
+  | { kind: "refused" }
   | { kind: "unreachable" }
   | { kind: "signedOut" }
 
 // Why the player stopped: the browser cannot decode the file, the file changed or
-// went away on disk, or dux could not be reached or no longer lets this browser in.
-export type PlayerTrouble = "unplayable" | "changed" | "gone" | "unreachable" | "signedOut"
+// went away on disk, its download broke off part-way, dux will not serve it from
+// this folder, or dux could not be reached or no longer lets this browser in.
+export type PlayerTrouble =
+  | "unplayable"
+  | "changed"
+  | "gone"
+  | "interrupted"
+  | "refused"
+  | "unreachable"
+  | "signedOut"
 
 // `opened` is the version the player opened, `now` what dux says after the
 // browser gave up, and `brokeOff` whether the browser says the download broke
@@ -164,7 +174,7 @@ export function troubleAfterError(
 ): PlayerTrouble {
   if (now.kind !== "file") return now.kind
   if (opened !== null && now.version !== null && now.version !== opened) return "changed"
-  return brokeOff ? "unreachable" : "unplayable"
+  return brokeOff ? "interrupted" : "unplayable"
 }
 
 // Whether the page may show one of its own elements in full screen: an iPhone's

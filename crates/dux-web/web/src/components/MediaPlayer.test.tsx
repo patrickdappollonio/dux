@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import type * as React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MediaPlayer } from "./MediaPlayer"
+import { TOUCH_HEIGHT } from "@/components/ui/action-button"
 import type { MediaFacts } from "@/lib/editorStatus"
 import type { MediaKind } from "@/lib/mediaKinds"
 
@@ -170,7 +171,8 @@ describe("the control bar's states", () => {
   })
 
   // An HEVC recording in a browser with no HEVC decoder opens like this, and so
-  // does an mp4 that holds only sound: no browser API tells the two apart.
+  // does an mp4 that holds only sound. Only one browser lists a file's tracks
+  // (videoTracks), so the player tells the two apart in none.
   it("says when a video plays its sound but shows no picture, keeps the sound playable, and offers a download", () => {
     const { media } = mount("video", "demo/talk.mp4")
     stamp(media, { videoWidth: 0, videoHeight: 0 })
@@ -229,22 +231,37 @@ describe("when the file stops playing", () => {
     expect(button("Retry")).toBeTruthy()
   })
 
-  it("says dux could not be reached when nothing answers, or when the download broke off from a file that did not change", async () => {
-    const first = mount()
-    ready(first.media)
+  it("says dux could not be reached when nothing answers", async () => {
+    const { media } = mount()
+    ready(media)
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     fileAnswer = () => Promise.reject(new TypeError("Failed to fetch"))
-    fail(first.media, MEDIA_ERR_NETWORK)
+    fail(media, MEDIA_ERR_NETWORK)
     expect(await screen.findByText(/could not be reached/)).toBeTruthy()
-    first.unmount()
+  })
 
-    fileAnswer = () => fileVersion('"v1"')
-    const second = mount()
-    ready(second.media)
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
-    fail(second.media, MEDIA_ERR_NETWORK)
-    expect(await screen.findByText(/could not be reached/)).toBeTruthy()
+  it("says the file stopped loading part-way when the download broke off and dux still has it unchanged", async () => {
+    const { media } = mount()
+    ready(media)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    fail(media, MEDIA_ERR_NETWORK)
+    expect(await screen.findByText(/stopped loading part-way/)).toBeTruthy()
+    expect(screen.queryByText(/could not be reached/)).toBeNull()
     expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(button("Retry")).toBeTruthy()
+  })
+
+  it("says a file dux will not serve from this folder cannot be read from here, not that its format cannot play", async () => {
+    const { media } = mount("video", "demo/escape.mp4")
+    emit(media, "loadstart")
+    fileAnswer = () =>
+      Promise.resolve(
+        new Response("{}", { status: 400, headers: { "x-dux-reason": "invalid", "x-dux-field": "path" } }),
+      )
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    expect(await screen.findByText(/can.t be read from here/)).toBeTruthy()
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
   })
 
   it("says the sign-in ended when dux refuses this browser", async () => {
@@ -411,6 +428,33 @@ describe("the layout", () => {
     expect(stage.contains(bar)).toBe(false)
     expect(stage.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
+
+  // jsdom has no layout and no media queries: this holds the classes that make
+  // every control 40px on a phone and under a finger, not the pixels they draw.
+  it("asks for a finger's height for every control of the bar, and their row, on a phone and under a finger", () => {
+    stubFullscreen()
+    try {
+      const { media, container } = mount()
+      ready(media)
+      const bar = container.querySelector("[data-part=bar]") as HTMLElement
+      const has = (el: Element, classes: string) => {
+        const own = el.className.split(/\s+/)
+        for (const c of classes.split(" ")) expect(own, el.getAttribute("aria-label") ?? el.textContent ?? "").toContain(c)
+      }
+      const buttons = within(bar).getAllByRole("button")
+      expect(buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+        "Play",
+        "Mute",
+        "Playback speed: 1×",
+        "Full screen",
+      ])
+      for (const control of buttons) has(control, TOUCH_HEIGHT)
+      for (const slider of within(bar).getAllByRole("slider")) has(slider, "max-md:h-10 pointer-coarse:h-10")
+      has(button("Play").closest("[data-part=bar] > div") as Element, "max-md:h-10 pointer-coarse:h-10")
+    } finally {
+      unstubFullscreen()
+    }
+  })
 })
 
 // jsdom has no Fullscreen API: this stands in for a browser that has one, with
@@ -567,6 +611,41 @@ describe("full screen", () => {
     expect(playerGroup().contains(item)).toBe(true)
   })
 
+  it("hands the focus back to the player after a speed is picked with the pointer", async () => {
+    stubFullscreen()
+    const { media } = mount()
+    ready(media)
+    enter()
+    fireEvent.click(button(/Playback speed/))
+    const item = await screen.findByRole("menuitem", { name: /1\.5×/ })
+    fireEvent.pointerDown(item, { pointerType: "mouse" })
+    fireEvent.click(item)
+    await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    expect(media.playbackRate).toBe(1.5)
+    await vi.waitFor(() => expect(document.activeElement).toBe(playerGroup()))
+  })
+
+  it("keeps a key pressed in the open speed menu from the app behind it, and the menu still answers it", async () => {
+    stubFullscreen()
+    const onWindow = vi.fn()
+    window.addEventListener("keydown", onWindow)
+    try {
+      const { media } = mount()
+      ready(media)
+      enter()
+      fireEvent.click(button(/Playback speed/))
+      const item = await screen.findByRole("menuitem", { name: /1\.5×/ })
+      fireEvent.keyDown(item, { key: "b", ctrlKey: true })
+      fireEvent.keyDown(item, { key: "s" })
+      expect(onWindow).not.toHaveBeenCalled()
+      fireEvent.keyDown(item, { key: "Escape" })
+      await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+      expect(onWindow).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener("keydown", onWindow)
+    }
+  })
+
   it("leaves full screen when the file closes, the player stops on an error, and never when nothing is in it", () => {
     const fs = stubFullscreen()
     const first = mount()
@@ -659,11 +738,56 @@ describe("full screen", () => {
       act(() => button("Mute").focus())
       wait(5000)
       expect(resting()).toBe(false)
-      // A click leaves the focus on the button it pressed; that is no reason to stay.
-      fireEvent.pointerDown(button("Mute"), { pointerType: "mouse" })
-      fireEvent.click(button("Mute"))
+    })
+
+    // A browser focuses what a press lands on; the player takes the focus back,
+    // so nothing out of sight keeps it and the space bar still plays and pauses.
+    function press(control: HTMLElement) {
+      fireEvent.pointerDown(control, { pointerType: "mouse" })
+      act(() => control.focus())
+      fireEvent.click(control)
+    }
+
+    it("hands the focus back to the player after a control is pressed with the pointer, so it rests and the space bar plays and pauses", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      press(button("Mute"))
+      expect(media.muted).toBe(true)
+      expect(document.activeElement).toBe(playerGroup())
       wait(3100)
       expect(resting()).toBe(true)
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: " " })
+      expect(pause).toHaveBeenCalledTimes(1)
+      expect(media.muted).toBe(true)
+
+      const seek = screen.getByRole("slider", { name: "Seek" })
+      seek.getBoundingClientRect = () =>
+        ({ left: 0, width: 100, top: 0, height: 24, right: 100, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      fireEvent.pointerDown(seek, { pointerType: "mouse", button: 0, clientX: 50, pointerId: 1 })
+      act(() => seek.focus())
+      fireEvent.pointerUp(seek, { pointerType: "mouse", clientX: 50, pointerId: 1 })
+      fireEvent.click(seek)
+      expect(media.currentTime).toBe(50)
+      expect(document.activeElement).toBe(playerGroup())
+    })
+
+    it("keeps the focus where the keyboard pressed a control", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      fireEvent.keyDown(playerGroup(), { key: "Tab" })
+      act(() => button("Mute").focus())
+      fireEvent.keyDown(button("Mute"), { key: "Enter" })
+      fireEvent.click(button("Mute"))
+      expect(media.muted).toBe(true)
+      expect(document.activeElement).toBe(button("Unmute"))
+      wait(5000)
+      expect(resting()).toBe(false)
     })
 
     it("is back, with nothing resting, once full screen is left", () => {

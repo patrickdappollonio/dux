@@ -95,7 +95,9 @@ pub(crate) fn range_ask(header: Option<&str>, len: u64) -> RangeAsk {
 /// The version of a file, which a browser compares between the range requests of
 /// one playback to notice that the file changed underneath it.
 struct Validators {
-    /// Strong: it changes with the file's identity, length or modification time.
+    /// Strong: it changes with the file's identity, its length, its modification
+    /// time, and its change time, which every write moves and no tool can set back.
+    /// Two writes inside one tick of the file system's clock still share it.
     etag: String,
     last_modified: Option<String>,
 }
@@ -104,12 +106,14 @@ impl Validators {
     fn of(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         let etag = format!(
-            "\"{:x}-{:x}-{:x}-{:x}.{:x}\"",
+            "\"{:x}-{:x}-{:x}-{:x}.{:x}-{:x}.{:x}\"",
             meta.dev(),
             meta.ino(),
             meta.len(),
             meta.mtime(),
-            meta.mtime_nsec()
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
         );
         let last_modified = meta.modified().ok().map(|at| {
             chrono::DateTime::<chrono::Utc>::from(at)
@@ -123,15 +127,10 @@ impl Validators {
     }
 
     /// Whether an `If-Range` lets the range through: only when it names this
-    /// version exactly, by its `ETag` or its date. A weak tag never does.
+    /// version's `ETag` exactly. A date names a whole second, which cannot vouch
+    /// for one version, and a weak tag never does.
     fn admit_range(&self, if_range: Option<&str>) -> bool {
-        let Some(given) = if_range.map(str::trim) else {
-            return true;
-        };
-        if given.starts_with('"') {
-            return given == self.etag;
-        }
-        !given.starts_with("W/") && self.last_modified.as_deref() == Some(given)
+        if_range.is_none_or(|given| given.trim() == self.etag)
     }
 }
 

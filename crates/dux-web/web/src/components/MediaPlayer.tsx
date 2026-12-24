@@ -108,6 +108,7 @@ async function checkMediaFile(src: string): Promise<MediaFileCheck> {
   if (outcome.kind === "no-answer") return { kind: "unreachable" }
   if (outcome.kind === "auth") return { kind: "signedOut" }
   if (outcome.reason === "unknown") return { kind: "gone" }
+  if (outcome.reason === "invalid") return { kind: "refused" }
   return { kind: "file", version: outcome.taken ? (outcome.reply.headers?.get("etag") ?? null) : null }
 }
 
@@ -326,6 +327,25 @@ function PlayerAttempt({
     else void root.requestFullscreen().catch(() => {})
   }
 
+  // In full screen a control pressed with the pointer hands the focus back to
+  // the player, so nothing out of sight keeps it and the space bar plays and
+  // pauses; a control the keyboard pressed keeps it.
+  function returnFocusAfterPress(event: React.MouseEvent<HTMLDivElement>) {
+    const root = rootRef.current
+    if (root === null || document.fullscreenElement !== root || lastInputKey) return
+    // The speed menu takes the focus when it opens and hands it back when it closes.
+    if (event.target instanceof Element && event.target.closest("[role=menu], [aria-haspopup]") !== null) return
+    root.focus()
+  }
+
+  // Where the focus goes when the speed menu closes: to the player when the
+  // pointer picked in full screen, else back to its trigger.
+  function speedMenuFinalFocus(closeType: string): HTMLElement | true {
+    const root = rootRef.current
+    if (root === null || document.fullscreenElement !== root || closeType === "keyboard") return true
+    return root
+  }
+
   function changeRate(next: number) {
     const media = mediaRef.current
     if (media === null) return
@@ -339,7 +359,11 @@ function PlayerAttempt({
     // A menu opened from the bar keeps its keys, whether it is portalled into
     // the player or elsewhere.
     if (root === null || !(target instanceof Element) || !root.contains(target)) return
-    if (target.closest("[role=menu]") !== null) return
+    if (target.closest("[role=menu]") !== null) {
+      // In full screen the app behind is out of sight, so no key reaches it.
+      if (fullscreen) event.stopPropagation()
+      return
+    }
     setLastInputKey(true)
     stir()
     if (playerKey(event, target)) return
@@ -494,6 +518,7 @@ function PlayerAttempt({
         <div
           data-part="bar"
           data-resting={resting ? "" : undefined}
+          onClick={returnFocusAfterPress}
           onFocus={() => setFocusInBar(true)}
           onBlur={(event) => {
             if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
@@ -583,7 +608,12 @@ function PlayerAttempt({
                   />
                 </div>
               )}
-              <SpeedMenu rate={rate} onPick={changeRate} onOpenChange={setMenuOpen} />
+              <SpeedMenu
+                rate={rate}
+                onPick={changeRate}
+                onOpenChange={setMenuOpen}
+                finalFocus={speedMenuFinalFocus}
+              />
               {canFullscreen && picture && (
                 <SimpleTooltip content={fullscreen ? "Exit full screen" : "Full screen"}>
                   <ActionButton
@@ -619,10 +649,12 @@ function SpeedMenu({
   rate,
   onPick,
   onOpenChange,
+  finalFocus,
 }: {
   rate: number
   onPick: (rate: number) => void
   onOpenChange: (open: boolean) => void
+  finalFocus: (closeType: string) => HTMLElement | true
 }) {
   return (
     <span className="inline-flex">
@@ -642,7 +674,7 @@ function SpeedMenu({
             }
           />
         </SimpleTooltip>
-        <DropdownMenuContent align="end" side="top">
+        <DropdownMenuContent align="end" side="top" finalFocus={finalFocus}>
           <DropdownMenuGroup>
             <DropdownMenuLabel>Playback speed</DropdownMenuLabel>
             {PLAYBACK_SPEEDS.map((speed) => (
@@ -792,6 +824,10 @@ function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
       return prose`${chip(name)} changed on disk while it was open, so it stopped. Retry to load it as it is now.`
     case "gone":
       return prose`${chip(name)} is gone: it was moved or deleted while it was open. Retry once it is back.`
+    case "interrupted":
+      return prose`${chip(name)} stopped loading part-way, though dux still has it as it was. Retry to load it again.`
+    case "refused":
+      return prose`${chip(name)} can’t be read from here: dux serves only the files inside this folder, and this path leads outside it or into its git data.`
     case "unreachable":
       return prose`dux could not be reached, so ${chip(name)} stopped loading. Check the connection to dux, then retry.`
     case "signedOut":

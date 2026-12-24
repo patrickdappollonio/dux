@@ -4045,6 +4045,27 @@ mod tests {
                 .unwrap();
             assert_eq!(validators(&part), (Some(etag.clone()), modified.clone()));
 
+            // Rewritten in place at the same length and stamped with the same
+            // modification time, as a write inside one timestamp tick would leave it,
+            // or a tool that keeps the time: the change time still moves.
+            let when = std::fs::metadata(&file).unwrap().modified().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(&file, vec![5u8; 1000]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), when);
+            let same_time = app
+                .clone()
+                .oneshot(raw_get("clip.webm", None))
+                .await
+                .unwrap();
+            let (same_time_etag, _) = validators(&same_time);
+            assert_ne!(same_time_etag.as_deref(), Some(etag.as_str()));
+
             std::fs::write(&file, vec![7u8; 1000]).unwrap();
             touch_later(&file);
             let rewritten = app
@@ -4091,7 +4112,8 @@ mod tests {
 
             for (if_range, want) in [
                 (etag.as_str(), StatusCode::PARTIAL_CONTENT),
-                (modified.as_str(), StatusCode::PARTIAL_CONTENT),
+                // A date cannot vouch for one version: it names a whole second.
+                (modified.as_str(), StatusCode::OK),
                 ("\"another-version\"", StatusCode::OK),
                 (weak.as_str(), StatusCode::OK),
                 ("Thu, 01 Jan 1970 00:00:00 GMT", StatusCode::OK),
@@ -4147,6 +4169,12 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{path}");
+                // The player reads this reason as a file it cannot reach from here.
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("invalid"),
+                    "{path}"
+                );
                 assert_eq!(header(&resp, "content-range"), None, "{path}");
             }
         }
