@@ -1667,6 +1667,64 @@ fn a_closes_busy_names_its_tab_again_once_the_strip_renumbers() {
     reap_all(engine);
 }
 
+/// The one busy the next reap says again, under close `key`'s key.
+fn busy_said_again(engine: &mut Engine, key: &str) -> String {
+    let reaped = engine.reap_terminating_ptys();
+    let [busy] = reaped.busies.as_slice() else {
+        panic!("the waiting close's busy is said again: {:?}", reaped.busies);
+    };
+    assert_eq!(busy.tone, StatusTone::Busy);
+    assert_eq!(busy.key.as_deref(), Some(key));
+    busy.message.clone()
+}
+
+/// A stopped tab leaves at once, reaping nothing, and the close still
+/// waiting names its tab as the strip renumbered.
+#[test]
+fn a_closes_busy_names_its_tab_again_once_a_stopped_tab_leaves() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.providers.remove(crate::ids::TabIdRef::new("t2"));
+    engine.close_tab("s1", "t3").expect("close t3");
+
+    let outcome = engine.close_tab("s1", "t2").expect("close t2");
+
+    assert!(outcome.closing.is_none(), "t2 ran nothing");
+    assert_eq!(
+        busy_said_again(engine, "close-pty:t3"),
+        "Closing the Claude 2 tab…"
+    );
+    assert!(
+        engine.reap_terminating_ptys().busies.is_empty(),
+        "nothing renumbered since"
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// A stopped tab that changes provider gives up its number, and the close
+/// still waiting names its tab as the strip renumbered.
+#[test]
+fn a_closes_busy_names_its_tab_again_once_a_stopped_tab_changes_provider() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.providers.remove(crate::ids::TabIdRef::new("t2"));
+    engine.close_tab("s1", "t3").expect("close t3");
+
+    engine
+        .change_tab_provider("s1", "t2", &ProviderKind::new("codex"))
+        .expect("change t2's provider");
+
+    assert_eq!(
+        busy_said_again(engine, "close-pty:t3"),
+        "Closing the Claude 2 tab…"
+    );
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
 /// A tab that ran nothing closes at once, and its final names it by what it
 /// was when the tab after it takes its number in the same moment.
 #[test]

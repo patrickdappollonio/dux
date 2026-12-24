@@ -1117,18 +1117,15 @@ impl Engine {
     /// last program is gone, which name a closed tab as `as_left` read and the
     /// tab that took its first place as the strip reads now it is gone, and the
     /// busies, said again, of the tab closes still waiting whose tab the strip
-    /// now names otherwise; a reaped terminal leaves its row.
+    /// now names otherwise, whatever renumbered it since the last pass; a reaped
+    /// terminal leaves its row.
     pub(crate) fn settle_pending_closes(
         &mut self,
         reaped: &[String],
         forced: &HashSet<String>,
         as_left: &ClosingTabStrips,
     ) -> (Vec<super::ResolvedFinal>, Vec<StatusUpdate>) {
-        let once_gone = if reaped.is_empty() {
-            ClosingTabStrips::new()
-        } else {
-            self.closing_tab_strips()
-        };
+        let once_gone = self.closing_tab_strips();
         for id in reaped {
             self.terminal_rows.leave(id);
             for close in &mut self.pending_closes {

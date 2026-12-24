@@ -725,10 +725,11 @@ mod tests {
     }
 
     /// Beside an agent that is stopped while its dock has terminals, the
-    /// reconnect key starts the agent: offered on the agent's own part, never
-    /// on a closing dock terminal or a closing tab.
+    /// reconnect key starts the agent whichever part has focus, so it is
+    /// offered on a closing dock terminal and a closing tab as on the agent's
+    /// own part.
     #[test]
-    fn the_footer_offers_reconnect_beside_a_stopped_agent_only_on_its_own_part() {
+    fn the_footer_offers_reconnect_beside_a_stopped_agent_on_a_closing_part_too() {
         let mut dock = dock_app(2);
         let slot = dock.engine.sessions[0].slot_tab_id().to_string();
         dock.engine.providers.remove(TabIdRef::new(&slot));
@@ -741,8 +742,8 @@ mod tests {
         );
         draw(&mut dock);
         assert!(
-            !center_hints(&dock).contains(&"Reconnect"),
-            "a closing dock terminal offers Reconnect: {:?}",
+            center_hints(&dock).contains(&"Reconnect"),
+            "a closing dock terminal offers no Reconnect: {:?}",
             center_hints(&dock)
         );
         let session_id = dock.engine.sessions[0].id.clone();
@@ -782,8 +783,8 @@ mod tests {
             "test premise: the closing tab has focus"
         );
         assert!(
-            !center_hints(&tab).contains(&"Reconnect"),
-            "a closing tab offers Reconnect: {:?}",
+            center_hints(&tab).contains(&"Reconnect"),
+            "a closing tab offers no Reconnect: {:?}",
             center_hints(&tab)
         );
     }

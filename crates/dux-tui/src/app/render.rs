@@ -6535,10 +6535,11 @@ impl App {
         let plain_folder = self.selected_session_is_plain_folder();
         let standalone = self.selected_session_is_standalone();
         // A closing terminal or tab shows its card: nothing types into it, shows
-        // it fullscreen or starts it, and the reconnect key that starts a stopped
-        // agent beside it is offered on the agent's own part.
+        // it fullscreen or starts it. Beside a stopped agent the reconnect key
+        // still starts the agent, whichever part has focus.
         let closing_shown = matches!(ctx, HintContext::Center)
             && self.part_closing_id(self.focused_part()).is_some();
+        let starts_the_agent = self.selected_agent_stopped_beside_dock();
         // A terminal row has no agent to rename, reconnect, lay out or dock a
         // terminal beside.
         let terminal_row =
@@ -6546,10 +6547,8 @@ impl App {
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
                 || closing_shown
-                    && matches!(
-                        action,
-                        Action::FocusAgent | Action::ToggleFullscreen | Action::ReconnectAgent
-                    )
+                    && (matches!(action, Action::FocusAgent | Action::ToggleFullscreen)
+                        || action == Action::ReconnectAgent && !starts_the_agent)
                 || terminal_row
                     && matches!(
                         action,
