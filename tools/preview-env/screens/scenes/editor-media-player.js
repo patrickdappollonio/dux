@@ -1,5 +1,6 @@
-// The editor's own player on a song in an agent's worktree: the file's name above
-// the control bar, part-way through, with the length in the status bar.
+// The editor's own player on a video in an agent's worktree: the picture, paused
+// part-way through and ready to play, the control bar under it, and the length
+// and picture size in the status bar.
 const {
   DESKTOP,
   agents,
@@ -12,32 +13,9 @@ const {
 } = require("../lib.js")
 
 const WORKTREE = "/data/dux/worktrees/demo-api/add-rate-limits"
-const SONG = "media/theme.wav"
-
-// A plain 16-bit mono WAV of two soft alternating tones: the browser plays it with
-// no codec of its own, and its header states its exact length.
-function wav(seconds, rate = 4000) {
-  const samples = seconds * rate
-  const data = Buffer.alloc(samples * 2)
-  for (let i = 0; i < samples; i += 1) {
-    const hz = Math.floor(i / rate) % 2 === 0 ? 440 : 660
-    data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * 3000), i * 2)
-  }
-  const header = Buffer.alloc(44)
-  header.write("RIFF", 0)
-  header.writeUInt32LE(36 + data.length, 4)
-  header.write("WAVEfmt ", 8)
-  header.writeUInt32LE(16, 16)
-  header.writeUInt16LE(1, 20)
-  header.writeUInt16LE(1, 22)
-  header.writeUInt32LE(rate, 24)
-  header.writeUInt32LE(rate * 2, 28)
-  header.writeUInt16LE(2, 32)
-  header.writeUInt16LE(16, 34)
-  header.write("data", 36)
-  header.writeUInt32LE(data.length, 40)
-  return Buffer.concat([header, data])
-}
+// Six seconds of coloured squares moving over a gradient, 640 by 360, in VP9 and
+// Opus: formats every Chromium build plays.
+const VIDEO = "media/shapes.webm"
 
 module.exports = {
   file: "editor-media-player.png",
@@ -47,32 +25,40 @@ module.exports = {
     // Out again once the picture is taken, so no later scene counts it among the
     // agent's changes; taking it out sooner would close the file under the shot.
     after(() => containerSh(`rm -rf ${WORKTREE}/media`))
-    // In pieces: one argument to the container's shell holds at most 128 KiB.
-    const encoded = wav(84).toString("base64")
-    containerSh(`mkdir -p ${WORKTREE}/media && : > /tmp/theme.b64`)
-    for (let at = 0; at < encoded.length; at += 64 * 1024) {
-      containerSh(`printf '%s' '${encoded.slice(at, at + 64 * 1024)}' >> /tmp/theme.b64`)
-    }
-    containerSh(`base64 -d /tmp/theme.b64 > ${WORKTREE}/${SONG} && rm /tmp/theme.b64`)
+    containerSh(`mkdir -p ${WORKTREE}/media && cp /fixtures/shapes.webm ${WORKTREE}/${VIDEO}`)
     await goto(
       page,
-      `#/editor/agent/${by["add-rate-limits"].id}/file/${encodeURIComponent(SONG)}`,
+      `#/editor/agent/${by["add-rate-limits"].id}/file/${encodeURIComponent(VIDEO)}`,
     )
-    await sleep(3000)
+    await page.waitForFunction(
+      () => {
+        const video = document.querySelector("video")
+        return video !== null && video.readyState >= 1 && video.videoWidth > 0
+      },
+      { timeout: 15000 },
+    )
     await clearToasts(page)
-    // Part-way through, so the scrubber shows what has played; paused, so the
-    // picture holds still while the shutter is open.
+    // Part-way through, so the scrubber shows what has played and the squares
+    // are apart; paused, so the picture holds still while the shutter is open.
     await page.evaluate(() => {
-      const song = document.querySelector("audio")
-      if (song) song.currentTime = 31
+      const video = document.querySelector("video")
+      if (video) video.currentTime = 2.5
     })
+    await page.waitForFunction(
+      () => {
+        const video = document.querySelector("video")
+        return video !== null && !video.seeking && video.readyState >= 2
+      },
+      { timeout: 15000 },
+    )
     await sleep(800)
-    // The player rather than the text editor or a binary refusal: its name,
-    // its scrubber and its Play button, and the length in the status bar.
-    await expectVisibleText(page, "theme.wav", { what: "the song's name in the player" })
+    // The player rather than the text editor or a binary refusal: the picture,
+    // its scrubber and its Play button, and the length and size in the status bar.
+    await expectVisible(page, "video", "the video's picture")
     await expectVisible(page, '[role="slider"][aria-label="Seek"]', "the player's scrubber")
     await expectVisible(page, 'button[aria-label="Play"]', "the player's Play button")
-    await expectVisibleText(page, "1:24", { what: "the song's length" })
+    await expectVisibleText(page, "0:06", { what: "the video's length" })
+    await expectVisibleText(page, "640 × 360", { what: "the video's picture size" })
     return { x: 0, y: 0, ...DESKTOP }
   },
 }
