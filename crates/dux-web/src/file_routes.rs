@@ -1214,7 +1214,7 @@ enum RawFile {
     },
     Media {
         file: std::fs::File,
-        len: u64,
+        meta: std::fs::Metadata,
         media_type: &'static str,
     },
 }
@@ -1321,13 +1321,12 @@ async fn read_raw<R: EditorRoot>(
             if let Some(media_type) = crate::media_files::media_type_for_path(&path) {
                 let file =
                     dux_core::worktree_file::open_nofollow(&real).map_err(RawReadError::Other)?;
-                let len = file
+                let meta = file
                     .metadata()
-                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?
-                    .len();
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
                 return Ok(RawFile::Media {
                     file,
-                    len,
+                    meta,
                     media_type,
                 });
             }
@@ -1360,14 +1359,17 @@ async fn read_raw<R: EditorRoot>(
     match result {
         Ok(Ok(RawFile::Media {
             file,
-            len,
+            meta,
             media_type,
         })) => crate::media_files::media_response(
             file,
-            len,
+            &meta,
             media_type,
             headers
                 .get(header::RANGE)
+                .and_then(|value| value.to_str().ok()),
+            headers
+                .get(header::IF_RANGE)
                 .and_then(|value| value.to_str().ok()),
         ),
         Ok(Ok(RawFile::Whole { mime, bytes })) => (
@@ -3892,13 +3894,27 @@ mod tests {
         }
 
         fn raw_get(path: &str, range: Option<&str>) -> Request<axum::body::Body> {
+            let headers: Vec<(&str, &str)> = range.map(|r| ("range", r)).into_iter().collect();
+            raw_get_with(path, &headers)
+        }
+
+        fn raw_get_with(path: &str, headers: &[(&str, &str)]) -> Request<axum::body::Body> {
             let mut req = Request::builder()
                 .method("GET")
                 .uri(format!("/api/v1/sessions/s1/files/raw?path={path}"));
-            if let Some(range) = range {
-                req = req.header(axum::http::header::RANGE, range);
+            for (name, value) in headers {
+                req = req.header(*name, *value);
             }
             req.body(axum::body::Body::empty()).unwrap()
+        }
+
+        /// Moves a file's modification time a minute on, so a rewrite within the
+        /// same clock tick still reads as a different version.
+        fn touch_later(path: &std::path::Path) {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let then = file.metadata().unwrap().modified().unwrap();
+            file.set_modified(then + std::time::Duration::from_secs(60))
+                .unwrap();
         }
 
         fn clip_bytes(len: usize) -> Vec<u8> {
@@ -3961,6 +3977,158 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
             assert_eq!(header(&resp, "content-range"), Some("bytes */1000"));
+        }
+
+        /// What keeps a file opened straight from its address from running as a page
+        /// under dux's origin, on a picture read whole and on a video sent in parts.
+        #[tokio::test]
+        async fn a_raw_file_opened_directly_is_a_download_that_runs_nothing() {
+            let (_tmp, wt, app) = router_with_session();
+            std::fs::write(wt.join("logo.png"), clip_bytes(100)).unwrap();
+            std::fs::write(wt.join("clip.mp4"), clip_bytes(100)).unwrap();
+
+            for (path, range) in [
+                ("logo.png", None),
+                ("clip.mp4", None),
+                ("clip.mp4", Some("bytes=0-9")),
+            ] {
+                let resp = app.clone().oneshot(raw_get(path, range)).await.unwrap();
+                assert!(resp.status().is_success(), "{path} {range:?}");
+                assert_eq!(
+                    header(&resp, "content-disposition"),
+                    Some("attachment"),
+                    "{path} {range:?}"
+                );
+                assert_eq!(
+                    header(&resp, "content-security-policy"),
+                    Some("sandbox"),
+                    "{path} {range:?}"
+                );
+                assert_eq!(
+                    header(&resp, "x-content-type-options"),
+                    Some("nosniff"),
+                    "{path} {range:?}"
+                );
+            }
+        }
+
+        /// A browser compares these between the range requests of one playback; a
+        /// file rewritten in place or replaced by another must not match.
+        #[tokio::test]
+        async fn a_media_file_names_its_version_and_a_changed_file_names_another() {
+            let (_tmp, wt, app) = router_with_session();
+            let file = wt.join("clip.webm");
+            std::fs::write(&file, clip_bytes(1000)).unwrap();
+            let validators = |resp: &axum::response::Response| {
+                (
+                    header(resp, "etag").map(str::to_string),
+                    header(resp, "last-modified").map(str::to_string),
+                )
+            };
+
+            let first = app
+                .clone()
+                .oneshot(raw_get("clip.webm", None))
+                .await
+                .unwrap();
+            let (etag, modified) = validators(&first);
+            let etag = etag.expect("an ETag");
+            assert!(etag.starts_with('"'), "a strong ETag: {etag}");
+            assert!(
+                modified.as_deref().is_some_and(|m| m.ends_with(" GMT")),
+                "{modified:?}"
+            );
+            let part = app
+                .clone()
+                .oneshot(raw_get("clip.webm", Some("bytes=0-9")))
+                .await
+                .unwrap();
+            assert_eq!(validators(&part), (Some(etag.clone()), modified.clone()));
+
+            std::fs::write(&file, vec![7u8; 1000]).unwrap();
+            touch_later(&file);
+            let rewritten = app
+                .clone()
+                .oneshot(raw_get("clip.webm", None))
+                .await
+                .unwrap();
+            let (rewritten_etag, rewritten_modified) = validators(&rewritten);
+            assert_ne!(rewritten_etag.as_deref(), Some(etag.as_str()));
+            assert_ne!(rewritten_modified, modified);
+
+            let other = wt.join("other.webm");
+            std::fs::write(&other, vec![7u8; 1000]).unwrap();
+            let when = std::fs::metadata(&file).unwrap().modified().unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&other)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+            std::fs::rename(&other, &file).unwrap();
+            let replaced = app
+                .clone()
+                .oneshot(raw_get("clip.webm", None))
+                .await
+                .unwrap();
+            assert_ne!(validators(&replaced).0, rewritten_etag);
+        }
+
+        #[tokio::test]
+        async fn a_range_asked_for_one_version_of_a_media_file_is_sent_only_from_that_version() {
+            let (_tmp, wt, app) = router_with_session();
+            let file = wt.join("song.ogg");
+            let bytes = clip_bytes(1000);
+            std::fs::write(&file, &bytes).unwrap();
+            let first = app
+                .clone()
+                .oneshot(raw_get("song.ogg", None))
+                .await
+                .unwrap();
+            let etag = header(&first, "etag").unwrap().to_string();
+            let modified = header(&first, "last-modified").unwrap().to_string();
+            let weak = format!("W/{etag}");
+
+            for (if_range, want) in [
+                (etag.as_str(), StatusCode::PARTIAL_CONTENT),
+                (modified.as_str(), StatusCode::PARTIAL_CONTENT),
+                ("\"another-version\"", StatusCode::OK),
+                (weak.as_str(), StatusCode::OK),
+                ("Thu, 01 Jan 1970 00:00:00 GMT", StatusCode::OK),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(raw_get_with(
+                        "song.ogg",
+                        &[("range", "bytes=10-19"), ("if-range", if_range)],
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), want, "{if_range}");
+                let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let expected: &[u8] = if want == StatusCode::OK {
+                    &bytes
+                } else {
+                    &bytes[10..20]
+                };
+                assert_eq!(body.as_ref(), expected, "{if_range}");
+            }
+
+            let changed = vec![9u8; 1200];
+            std::fs::write(&file, &changed).unwrap();
+            touch_later(&file);
+            let resp = app
+                .clone()
+                .oneshot(raw_get_with(
+                    "song.ogg",
+                    &[("range", "bytes=10-19"), ("if-range", etag.as_str())],
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(header(&resp, "content-range"), None);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body.as_ref(), changed.as_slice());
         }
 
         #[tokio::test]

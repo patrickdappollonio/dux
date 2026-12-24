@@ -92,14 +92,62 @@ pub(crate) fn range_ask(header: Option<&str>, len: u64) -> RangeAsk {
     }
 }
 
+/// The version of a file, which a browser compares between the range requests of
+/// one playback to notice that the file changed underneath it.
+struct Validators {
+    /// Strong: it changes with the file's identity, length or modification time.
+    etag: String,
+    last_modified: Option<String>,
+}
+
+impl Validators {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let etag = format!(
+            "\"{:x}-{:x}-{:x}-{:x}.{:x}\"",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec()
+        );
+        let last_modified = meta.modified().ok().map(|at| {
+            chrono::DateTime::<chrono::Utc>::from(at)
+                .format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+        });
+        Self {
+            etag,
+            last_modified,
+        }
+    }
+
+    /// Whether an `If-Range` lets the range through: only when it names this
+    /// version exactly, by its ETag or its date. A weak tag never does.
+    fn admit_range(&self, if_range: Option<&str>) -> bool {
+        let Some(given) = if_range.map(str::trim) else {
+            return true;
+        };
+        if given.starts_with('"') {
+            return given == self.etag;
+        }
+        !given.starts_with("W/") && self.last_modified.as_deref() == Some(given)
+    }
+}
+
 /// Answer a media file already opened and checked: the part the `Range` header
-/// asks for, read in chunks on blocking threads as the browser takes it.
+/// asks for, read in chunks on blocking threads as the browser takes it. A range
+/// whose `If-Range` names another version of the file gets the whole file.
 pub(crate) fn media_response(
     file: std::fs::File,
-    len: u64,
+    meta: &std::fs::Metadata,
     content_type: &'static str,
     range: Option<&str>,
+    if_range: Option<&str>,
 ) -> Response {
+    let len = meta.len();
+    let validators = Validators::of(meta);
+    let range = range.filter(|_| validators.admit_range(if_range));
     let (status, start, count, content_range) = match range_ask(range, len) {
         RangeAsk::Whole => (StatusCode::OK, 0, len, None),
         RangeAsk::Part { start, end } => (
@@ -127,6 +175,15 @@ pub(crate) fn media_response(
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Some(value) = content_range.and_then(|v| HeaderValue::from_str(&v).ok()) {
         headers.insert(header::CONTENT_RANGE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&validators.etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if let Some(value) = validators
+        .last_modified
+        .and_then(|v| HeaderValue::from_str(&v).ok())
+    {
+        headers.insert(header::LAST_MODIFIED, value);
     }
     // The same headers as every other raw file: working-copy bytes are not cached,
     // and a direct navigation downloads rather than renders in dux's origin.
