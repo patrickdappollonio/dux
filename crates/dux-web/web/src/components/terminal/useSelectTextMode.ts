@@ -11,7 +11,7 @@ import {
 import type { Terminal } from "@xterm/xterm"
 
 import { copyToClipboard } from "@/lib/clipboard"
-import { readFlapHidden, setFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
+import { holdFlapShown, readFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { POPUP_LAYER } from "@/lib/pageControl"
 import { currentShellLayout } from "@/lib/shellLayout"
@@ -49,6 +49,8 @@ const CAP_NOTICE =
   "So much output arrived while you were selecting text that the terminal caught up and the selection ended. Choose Select text again to keep selecting."
 const NOT_STARTED_NOTICE =
   "Select text could not start, because this terminal's screen could not be read yet, so the terminal works as before. Choose Select text again in a moment."
+const COVERED_NOTICE =
+  "Select text could not start, because the terminal was covered, taken over by another device or moved off the screen before its screen was read, so the terminal works as before. Choose Select text again once the terminal is back and offers it."
 const NOTHING_SELECTED_NOTICE =
   "Nothing is selected yet, so nothing was copied. Select text on the terminal, then choose Copy."
 
@@ -185,8 +187,8 @@ export function useSelectTextMode({
     id: string
     snapshot: SelectSnapshot | null
   } | null>(null)
-  // Entering cut short before the screen was read, by a dropped connection or
-  // a cover, counted so an effect can say so.
+  // Entering cut short before the screen was read, by a cover, a take-over or
+  // the part leaving the screen, counted so an effect can say so.
   const [cutShort, setCutShort] = useState(0)
   // Another tab, a cover or leaving the screen ends the mode for good, so it
   // does not come back on its own when the part is offered again.
@@ -196,11 +198,21 @@ export function useSelectTextMode({
   }
   const active = selecting !== null && selecting.id === id && offered
   const rootRef = useRef<HTMLDivElement | null>(null)
+  // Keeps a folded flap shown while the mode is on, without touching the saved choice.
+  const flapHoldRef = useRef<(() => void) | null>(null)
   // What was selected when the finger went down on Copy.
   const pressedRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (cutShort > 0) notifyError(NOT_STARTED_NOTICE)
+    if (selecting === null) {
+      flapHoldRef.current?.()
+      flapHoldRef.current = null
+    }
+  }, [selecting])
+  useEffect(() => () => flapHoldRef.current?.(), [])
+
+  useEffect(() => {
+    if (cutShort > 0) notifyError(COVERED_NOTICE)
   }, [cutShort])
 
   useEffect(() => {
@@ -277,10 +289,10 @@ export function useSelectTextMode({
           })
         : null
     observer?.observe(host)
-    // Folding the flap on this page would hide Copy and Done, so it leaves the
-    // mode instead. Another tab folding its own flap is not a press here.
-    const stopFlapWatch = subscribeFlapHidden((here) => {
-      if (here && readFlapHidden() && flapHoldsControls()) leave()
+    // A flap folded for any reason, another tab's press included, would hide
+    // Copy and Done, so it leaves the mode instead.
+    const stopFlapWatch = subscribeFlapHidden((folds) => {
+      if (folds && flapHoldsControls()) leave()
     })
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
@@ -310,8 +322,10 @@ export function useSelectTextMode({
 
   const enter = useCallback(() => {
     pressedRef.current = null
-    // A folded flap would hide Copy and Done.
-    if (readFlapHidden() && flapHoldsControls()) setFlapHidden(false)
+    // A folded flap would hide Copy and Done, so it is shown for as long as the mode lasts.
+    flapHoldRef.current?.()
+    flapHoldRef.current =
+      readFlapHidden() && flapHoldsControls() ? holdFlapShown() : null
     setSelecting({ id, snapshot: null })
   }, [id])
 

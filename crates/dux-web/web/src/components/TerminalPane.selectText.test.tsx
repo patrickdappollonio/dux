@@ -737,6 +737,20 @@ describe("entering", () => {
     expect(overlay()).toBeNull()
   })
 
+  it("is off again, and says so without advice it cannot keep, when another device takes over before the screen is read", async () => {
+    renderPane()
+    settleByHand = true
+    await enterSelectMode()
+    act(() => pty().onConnected("42", "someone-else"))
+    const said = toasts.filter((t) => t.startsWith("Select text could not start"))
+    expect(said).toHaveLength(1)
+    expect(said[0]).toContain("taken over by another device")
+    expect(said[0]).not.toContain("could not be read")
+    expect(said[0]).not.toContain("in a moment")
+    act(() => unsettled.splice(0).forEach((settled) => settled()))
+    expect(overlay()).toBeNull()
+  })
+
   it("is off again, and says so, when the screen cannot be read", async () => {
     renderPane()
     term().element.querySelector(".xterm-screen")!.remove()
@@ -793,14 +807,30 @@ describe("entering on a phone", () => {
     },
   )
 
-  it("unfolds a folded flap, so Copy and Done show", async () => {
+  it("shows a folded flap's Copy and Done, then folds it again, without changing the saved choice", async () => {
+    phone()
+    setFlapHidden(true)
+    const writes = vi.spyOn(Storage.prototype, "setItem")
+    renderPane()
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(true)
+    await enterSelectMode()
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(false)
+    expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+    expect(readFlapHidden()).toBe(true)
+    expect(writes).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("pane-select-done"))
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(true)
+    expect(readFlapHidden()).toBe(true)
+  })
+
+  it("folds a folded flap again when entering fails", async () => {
     phone()
     setFlapHidden(true)
     renderPane()
+    term().element.querySelector(".xterm-screen")!.remove()
     await enterSelectMode()
-    expect(readFlapHidden()).toBe(false)
-    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(false)
-    expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(true)
+    expect(readFlapHidden()).toBe(true)
   })
 })
 
@@ -1110,7 +1140,20 @@ describe("staying in the mode", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: FLAP_HIDDEN_KEY, newValue: "1" }))
     })
     expect(readFlapHidden()).toBe(true)
-    expect(overlay()).not.toBeNull()
+    expect(overlay()).toBeNull()
+    expect(host().hasAttribute("inert")).toBe(false)
+  })
+
+  it("on folding a flap that entering had unfolded", async () => {
+    phone()
+    setFlapHidden(true)
+    renderPane()
+    await enterSelectMode()
+    render(<FlapToggle still />)
+    fireEvent.click(screen.getByRole("button", { name: "Hide actions" }))
+    expect(overlay()).toBeNull()
+    expect(host().hasAttribute("inert")).toBe(false)
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(true)
   })
 
   it("when the flap folds in theater, where the pill holds Copy and Done", async () => {
