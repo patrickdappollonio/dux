@@ -41,9 +41,10 @@ import {
   defaultProviderForSession,
   isFirstTab,
   sessionAsShown,
-  tabLabels,
   tabLimitHint,
 } from "@/lib/agentTabs"
+import { closingTabsOf, drawnAgentTabs, stripLabels } from "@/lib/closing"
+import { ClosingTabPill } from "@/components/ClosingTabPill"
 import {
   addToAgentBlockHint,
   agentChangeBlockReason,
@@ -57,6 +58,7 @@ import {
   clickTab,
   makeTabFirst,
   openCloseTab,
+  openForceStopClosing,
   openStopTab,
   reorderTabs,
   retargetTab,
@@ -94,8 +96,10 @@ export function AgentTabsStrip({
     pendingSlotTab[session.id],
   )
   const tabs = shown.tabs
-  const labels = tabLabels(tabs)
-  const attachStrip = useKeepCueClocks(tabs.map((t) => t.id).join("\n"))
+  const closing = closingTabsOf(session)
+  const labels = stripLabels(tabs, closing)
+  const drawn = drawnAgentTabs(tabs, closing)
+  const attachStrip = useKeepCueClocks(drawn.map((d) => d.item.id).join("\n"))
   const cap = maxTabs ?? DEFAULT_AGENT_TABS_MAX
   const atCap = tabs.length >= cap
   const creating = createTabInFlight.includes(session.id)
@@ -135,20 +139,34 @@ export function AgentTabsStrip({
         onReorder={(next) => reorderTabs(session.id, next)}
         disabled={block !== null}
       >
-        {tabs.map((tab, i) => (
-          <AgentTabPill
-            key={tab.id}
-            session={session}
-            tab={tab}
-            label={labels[i]}
-            active={tab.id === activeTabId}
-            providers={providers}
-            configured={configured}
-            pinned={tabs.length >= 2 && isFirstTab(shown, tab.id)}
-            first={isFirstTab(shown, tab.id)}
-            block={block}
-          />
-        ))}
+        {drawn.map((entry) =>
+          entry.kind === "closing" ? (
+            <ClosingTabPill
+              key={entry.item.id}
+              id={entry.item.id}
+              label={labels.closing[closing.indexOf(entry.item)]}
+              active={entry.item.id === activeTabId}
+              menuLabel="Tab actions"
+              changeReason={block === null ? null : agentChangeBlockReason(block, device)}
+              onForceStop={() =>
+                openForceStopClosing({ kind: "tab", sessionId: session.id, tabId: entry.item.id })
+              }
+            />
+          ) : (
+            <AgentTabPill
+              key={entry.item.id}
+              session={session}
+              tab={entry.item}
+              label={labels.open[tabs.indexOf(entry.item)]}
+              active={entry.item.id === activeTabId}
+              providers={providers}
+              configured={configured}
+              pinned={tabs.length >= 2 && isFirstTab(shown, entry.item.id)}
+              first={isFirstTab(shown, entry.item.id)}
+              block={block}
+            />
+          ),
+        )}
       </SortableStrip>
     </TabStrip>
   )

@@ -196,3 +196,44 @@ describe("agentStackModel", () => {
     },
   )
 })
+
+describe("agentStackModel with something closing", () => {
+  const closingTab = { id: "c3", provider: "codex", label: "codex 2", created_at_ms: 0, open_tabs_before: 2 }
+
+  it("shows a closing tab left on screen as its card, with no socket that would start it again", () => {
+    const m = model({
+      target: { kind: "agent", sessionId: "s1", tabId: "c3" },
+      session: session({ closing_tabs: [closingTab] }),
+      terminals: [],
+    })
+    expect(m.parts.agentLiveSocket).toBe(false)
+    expect(m.agentCard).toBe("closing")
+    expect(m.closingTab).toEqual({ id: "c3", label: "Codex 2" })
+    expect(m.typingPtyId).toBeNull()
+  })
+
+  it("shows the strips while a closing terminal is the dock's only one, so it is drawn", () => {
+    const m = model({
+      session: session({ tabs: [{ id: "s1", provider: "claude", order: 0, has_live_process: true }] } as Partial<SessionView>),
+      terminals: [],
+      closingTerminals: [
+        { id: "t9", owner: { kind: "session", session_id: "s1" }, label: "t9", sort_order: 1, created_at: "" },
+        { id: "x", owner: { kind: "session", session_id: "s2" }, label: "x", sort_order: 1, created_at: "" },
+      ],
+    })
+    expect(m.dockClosing.map((t) => t.id)).toEqual(["t9"])
+    expect(m.stripsShown).toBe(true)
+    expect(m.layout).toBe("agent")
+  })
+
+  it("counts a closing tab towards showing the tab strip", () => {
+    const m = model({
+      session: session({
+        tabs: [{ id: "s1", provider: "claude", order: 0, has_live_process: true }],
+        closing_tabs: [closingTab],
+      } as Partial<SessionView>),
+      terminals: [],
+    })
+    expect(m.stripsShown).toBe(true)
+  })
+})

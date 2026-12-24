@@ -1327,7 +1327,8 @@ pub(crate) enum TabsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
-    /// Close a tab.
+    /// Close a tab. A tab already closing, whose program has not exited yet, is
+    /// force-stopped at once.
     #[command(visible_alias = "remove")]
     Rm {
         /// An agent's id or name; a name two agents share is refused with both ids.
@@ -1407,7 +1408,9 @@ pub(crate) enum TerminalsSub {
     /// project's root as a new row, as a new tab of a terminal row with --row,
     /// or a standalone one when none is named.
     Add(AddTerminalArgs),
-    /// Close a terminal, or with --row the whole terminal row it is a tab of.
+    /// Close a terminal, or with --row the whole terminal row it is a tab of. A
+    /// terminal already closing, whose shell has not exited yet, is force-stopped
+    /// at once, and so are the tabs of a row already closing.
     #[command(visible_alias = "remove")]
     Rm {
         /// A terminal's id or its name in the list; a name two terminals share is

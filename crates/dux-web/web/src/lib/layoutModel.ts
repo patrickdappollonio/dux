@@ -3,7 +3,7 @@
 import { agentRowVisual } from "./agentRow"
 import { shouldShowTabStrip } from "./agentTabs"
 import { terminalStateWord } from "./flatTerminals"
-import type { AgentTabView, SessionView, TerminalView } from "./types"
+import type { SessionView, TerminalView } from "./types"
 
 export type ComputerLayout = "agent" | "split" | "terminal"
 
@@ -55,7 +55,7 @@ export function foldForDivider(
 
 /** Mirrors `dux_core::agent_tabs::strips_shown`; both strips show together so heights align. */
 export function shouldShowStackStrips(
-  tabs: AgentTabView[],
+  tabs: readonly { id: string }[],
   terminalCount: number,
   alwaysShow = false,
 ): boolean {

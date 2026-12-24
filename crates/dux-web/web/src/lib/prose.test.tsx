@@ -75,6 +75,12 @@ import {
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
+  closingCardProse,
+  forceStopTabProse,
+  forceStopTabWarningProse,
+  forceStopTerminalProse,
+  forceStopTerminalWarningProse,
+  rowClosingTabsProse,
   heldBackFromTabProse,
   heldBackNothingRunningProse,
   heldBackPassOneOnProse,
@@ -630,5 +636,50 @@ describe("the sentences that offer a pull request's repository", () => {
       { name: "#3", quoted: false },
       ".",
     ])
+  })
+})
+
+// Word for word what the terminal UI says about a closing terminal or tab
+// today (crates/dux-tui/src/app/closing.rs and render.rs), until both read
+// one shared fixture.
+describe("the sentences about a closing terminal or tab", () => {
+  it("says on the card what it waits for", () => {
+    expect(proseText(closingCardProse({ kind: "terminal", label: "Terminal 2" }))).toBe(
+      "Terminal Terminal 2 is closing: dux is waiting for its shell to exit.",
+    )
+    expect(proseText(closingCardProse({ kind: "tab", label: "Claude 2" }))).toBe(
+      "The Claude 2 tab is closing: dux is waiting for its program to exit.",
+    )
+  })
+
+  it("asks to force-stop a terminal, and the other tabs of its row", () => {
+    expect(proseText(forceStopTerminalProse("Terminal 1", 1))).toBe("Force-stop terminal Terminal 1?")
+    expect(proseText(forceStopTerminalProse("Terminal 1", 2))).toBe(
+      "Force-stop terminal Terminal 1 and its other tab?",
+    )
+    expect(proseText(forceStopTerminalProse("Terminal 1", 4))).toBe(
+      "Force-stop terminal Terminal 1 and its other 3 tabs?",
+    )
+    expect(proseText(forceStopTerminalWarningProse())).toBe(
+      "It is already closing. dux stops it now instead of waiting for it to exit, and anything still running in it is gone.",
+    )
+  })
+
+  it("asks to force-stop a tab", () => {
+    expect(proseText(forceStopTabProse("Claude 2", "login-flow"))).toBe(
+      "Force-stop the Claude 2 tab on login-flow?",
+    )
+    expect(proseText(forceStopTabWarningProse())).toBe(
+      "It is already closing. dux stops its program now instead of waiting for it to exit.",
+    )
+  })
+
+  it("counts a row's tabs already closing when the whole row closes", () => {
+    expect(proseText(rowClosingTabsProse(1))).toBe(
+      "One of them is already closing; closing the row force-stops it.",
+    )
+    expect(proseText(rowClosingTabsProse(3))).toBe(
+      "3 of them are already closing; closing the row force-stops them.",
+    )
   })
 })

@@ -11,18 +11,26 @@ import { installBootStubs } from "@/test/bootStubs"
 
 const openEditorMock = vi.fn()
 const openDeleteTerminalMock = vi.fn()
+const openDeleteTerminalRowMock = vi.fn()
 // The workspace lists the terminal unless a test says it has just been created.
 let listedTerminals = ["t7"]
+// What else the workspace says, for a test of a terminal row.
+let spineExtra: Record<string, unknown> = {}
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   return {
     ...actual,
     useDux: () => ({
       ...actual.getSnapshot(),
-      spine: { sessions: [], terminals: listedTerminals.map((id) => ({ id, owner: { kind: "standalone" } })) },
+      spine: {
+        sessions: [],
+        terminals: listedTerminals.map((id) => ({ id, owner: { kind: "standalone" } })),
+        ...spineExtra,
+      },
     }),
     openEditor: openEditorMock,
     openDeleteTerminal: openDeleteTerminalMock,
+    openDeleteTerminalRow: openDeleteTerminalRowMock,
   }
 })
 
@@ -42,6 +50,8 @@ const {
 afterEach(() => {
   cleanup()
   listedTerminals = ["t7"]
+  spineExtra = {}
+  openDeleteTerminalRowMock.mockClear()
   openEditorMock.mockClear()
   openDeleteTerminalMock.mockClear()
   resetPaneCovers()
@@ -111,6 +121,20 @@ describe("the terminal's own actions", () => {
 
   // A terminal just created is on screen before the workspace lists it, and
   // its confirm has nothing to confirm until then: no Close… that does nothing.
+  it("closes the whole row when its other tab is closing, so that one is counted too", async () => {
+    const owner = { kind: "standalone" as const }
+    spineExtra = {
+      terminals: [{ id: "t7", owner: { kind: "standalone" }, row: { id: "trow-1", tab_index: 0, tab_count: 1 } }],
+      closing_terminals: [
+        { id: "t8", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "", row: { id: "trow-1", open_tabs_before: 1 } },
+      ],
+    }
+    await open(owner)
+    fireEvent.click(item("Close…"))
+    expect(openDeleteTerminalRowMock).toHaveBeenCalledWith("trow-1")
+    expect(openDeleteTerminalMock).not.toHaveBeenCalled()
+  })
+
   it("offers no Close… for a terminal the workspace does not list yet", async () => {
     listedTerminals = []
     await open({ kind: "session", sessionId: "s1" })

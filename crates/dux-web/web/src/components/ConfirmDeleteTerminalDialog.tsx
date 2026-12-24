@@ -11,7 +11,13 @@ import {
   deleteTerminalRow,
   useDux,
 } from "@/lib/store"
-import { closeTerminalProse, renderProse, terminalRunningProse } from "@/lib/prose"
+import { closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
+import {
+  closeTerminalProse,
+  renderProse,
+  rowClosingTabsProse,
+  terminalRunningProse,
+} from "@/lib/prose"
 import { ownerRefFromWire, ownerSessionId } from "@/lib/terminalOwner"
 import { terminalForeground, terminalRowTabs } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
@@ -82,6 +88,12 @@ export function ConfirmDeleteTerminalRowDialog() {
     deleteTerminalRowTarget === null || spine === null
       ? []
       : terminalRowTabs(spine.terminals, deleteTerminalRowTarget)
+  // The row's tabs already closing are counted and force-stopped with it; a row
+  // with none open left is a force-stop, which its own dialog asks.
+  const closing =
+    deleteTerminalRowTarget === null
+      ? []
+      : rowClosingTerminals(closingTerminalsOf(spine), deleteTerminalRowTarget)
   const named = tabs[0]
   const isOpen = deleteTerminalRowTarget !== null && named !== undefined
   const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
@@ -92,12 +104,14 @@ export function ConfirmDeleteTerminalRowDialog() {
     const foreground = terminalForeground(t)
     return foreground === null ? [] : [{ id: t.id, tab: t.label, foreground }]
   })
-  const one = tabs.length === 1
+  const total = tabs.length + closing.length
+  const one = total === 1
+  const forceStop = closing.length > 0
 
   async function handleConfirm() {
     if (!deleteTerminalRowTarget) return
     const target = deleteTerminalRowTarget
-    const done = await confirm((accepted) => deleteTerminalRow(target, accepted))
+    const done = await confirm((accepted) => deleteTerminalRow(target, accepted, forceStop))
     if (done) closeDeleteTerminalRow()
   }
 
@@ -108,23 +122,24 @@ export function ConfirmDeleteTerminalRowDialog() {
       vanished={named === undefined}
       onClose={closeDeleteTerminalRow}
       row={named === undefined ? null : { terminalId: named.id }}
-      title={<>{renderProse(closeTerminalProse(named?.label ?? "", tabs.length))}</>}
+      title={<>{renderProse(closeTerminalProse(named?.label ?? "", total))}</>}
       cancelLabel="Cancel"
       safeRef={cancelRef}
       confirm={guardedConfirmAction({
-        verb: one ? "Close terminal" : `Close ${tabs.length} tabs`,
+        verb: one ? "Close terminal" : `Close ${total} tabs`,
         blockers,
         pending,
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {running.length > 0 || blockers?.length || refusal !== null ? (
+      {running.length > 0 || forceStop || blockers?.length || refusal !== null ? (
         <>
-          {running.length > 0 ? (
+          {running.length > 0 || forceStop ? (
             <DialogCallout kind="destroys">
               {running.map(({ id, tab, foreground }) => (
                 <p key={id}>{renderProse(terminalRunningProse(foreground, tab))}</p>
               ))}
+              {forceStop ? <p>{renderProse(rowClosingTabsProse(closing.length))}</p> : null}
             </DialogCallout>
           ) : null}
           {blockers?.length ? <AttachedSection blockers={blockers} /> : null}

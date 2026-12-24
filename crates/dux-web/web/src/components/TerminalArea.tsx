@@ -113,6 +113,7 @@ function TerminalRowLane({
       rowId={row.rowId}
       owner={target.owner}
       tabs={row.tabs}
+      closing={row.closing}
       activeTerminal={target.terminalId}
       maxTabs={bootstrap?.agent_tabs_max}
       unlisted={row.unlisted}
@@ -267,6 +268,7 @@ export function TerminalArea() {
           target: selectedTarget,
           session: stackSession,
           terminals: spine?.terminals ?? [],
+          closingTerminals: spine?.closing_terminals,
           stackLayouts,
           stackTerminals,
           stackTabs,

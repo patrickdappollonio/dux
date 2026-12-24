@@ -153,6 +153,7 @@ function AgentlessTerminalScreen({
             rowId={row.rowId}
             owner={owner}
             tabs={row.tabs}
+            closing={row.closing}
             activeTerminal={terminalId}
             maxTabs={duxState.bootstrap?.agent_tabs_max}
             unlisted={row.unlisted}
@@ -404,6 +405,7 @@ function AgentTerminalScreen({
     target: selectedTarget,
     session,
     terminals: spine?.terminals ?? [],
+    closingTerminals: spine?.closing_terminals,
     stackLayouts: duxState.stackLayouts,
     stackTerminals: duxState.stackTerminals,
     stackTabs: duxState.stackTabs,
@@ -456,6 +458,7 @@ function AgentTerminalScreen({
     <DockStrip
       sessionId={session.id}
       terminals={model.dock}
+      closing={model.dockClosing}
       activeTerminal={model.activeTerminal}
       unlisted={model.unlistedTerminal}
     />

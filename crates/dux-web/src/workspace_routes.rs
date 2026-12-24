@@ -10,8 +10,10 @@
 //! `GET /api/v1/terminals` lists every terminal flat and owner-tagged,
 //! standalone ones included, each with `remote_viewers`: the browsers with its
 //! row open. Only those driving it, or that lost their connection while driving
-//! it, hold up closing it. The thin reads answer from the engine at the request;
-//! the workspace document is the last one pushed.
+//! it, hold up closing it. `GET /api/v1/closing-terminals` lists, the same way,
+//! the terminals a person closed whose shell has not exited yet, which
+//! `/api/v1/terminals` leaves out. The thin reads answer from the engine at the
+//! request; the workspace document is the last one pushed.
 //!
 //! `GET /api/v1/sessions` also lists, after the live agents, each agent a
 //! followed delete is still removing, with `"removing": true` and no terminals.
@@ -28,7 +30,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use dux_core::viewmodel::{ProjectView, SessionView, TerminalOwnerView, TerminalView};
+use dux_core::viewmodel::{
+    ClosingTerminalView, ProjectView, SessionView, TerminalOwnerView, TerminalView,
+};
 use serde::Serialize;
 
 use crate::rest_common::{DuxPath as Path, id_within_bound, unknown_session};
@@ -41,6 +45,10 @@ pub(crate) struct SessionWithTerminals {
     #[serde(flatten)]
     session: SessionView,
     terminals: Vec<TerminalView>,
+    /// The agent's terminals a person closed whose shell has not exited yet;
+    /// present only on the live rows of `GET /api/v1/sessions` that have any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    closing_terminals: Vec<ClosingTerminalView>,
     /// Set only on `GET /api/v1/sessions`, for an agent a delete is still removing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     removing: bool,
@@ -55,9 +63,16 @@ impl SessionWithTerminals {
         Self {
             session,
             terminals,
+            closing_terminals: Vec::new(),
             removing: false,
             remote_viewers: None,
         }
+    }
+
+    /// This row with the agent's closing terminals.
+    fn with_closing_terminals(mut self, closing: Vec<ClosingTerminalView>) -> Self {
+        self.closing_terminals = closing;
+        self
     }
 
     /// This row with its count of browsers, from the attachment registry.
@@ -119,6 +134,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/sessions", get(get_sessions))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/terminals", get(get_terminals))
+        .route("/api/v1/closing-terminals", get(get_closing_terminals))
 }
 
 async fn get_workspace(State(state): State<AppState>) -> Response {
@@ -197,6 +213,15 @@ impl TerminalWithViewers {
     }
 }
 
+/// Every terminal a person closed whose shell has not exited yet, flat and
+/// owner-tagged, in manual order, as the command line lists them.
+async fn get_closing_terminals(State(state): State<AppState>) -> Response {
+    match state.engine.spine().await {
+        Ok(spine) => Json(spine.closing_terminals).into_response(),
+        Err(unanswered) => unanswered.into_response(),
+    }
+}
+
 /// Every terminal, flat and owner-tagged, in manual order: the one thin read
 /// that lists standalone terminals, which own nothing to nest under.
 async fn get_terminals(State(state): State<AppState>) -> Response {
@@ -217,12 +242,28 @@ async fn get_sessions(State(state): State<AppState>) -> Response {
     match state.engine.spine().await {
         Ok(spine) => {
             let (mut by_session, _) = nest_terminals_by_owner(spine.terminals);
+            let mut closing_by_session: std::collections::HashMap<
+                String,
+                Vec<ClosingTerminalView>,
+            > = std::collections::HashMap::new();
+            for terminal in spine.closing_terminals {
+                match &terminal.owner {
+                    TerminalOwnerView::Session { session_id } => closing_by_session
+                        .entry(session_id.clone())
+                        .or_default()
+                        .push(terminal),
+                    // Nested under no agent: the agent reads answer what one agent has.
+                    TerminalOwnerView::Project { .. } | TerminalOwnerView::Standalone { .. } => {}
+                }
+            }
             let sessions: Vec<SessionWithTerminals> = spine
                 .sessions
                 .into_iter()
                 .map(|session| {
                     let terminals = by_session.remove(&session.id).unwrap_or_default();
+                    let closing = closing_by_session.remove(&session.id).unwrap_or_default();
                     SessionWithTerminals::new(session, terminals)
+                        .with_closing_terminals(closing)
                         .counting_viewers(state.engine.attachments())
                 })
                 .collect();
@@ -237,6 +278,7 @@ async fn get_sessions(State(state): State<AppState>) -> Response {
                 .map(|session| SessionWithTerminals {
                     session,
                     terminals: Vec::new(),
+                    closing_terminals: Vec::new(),
                     removing: true,
                     remote_viewers: None,
                 })

@@ -73,6 +73,15 @@ export function forceConnectedQuery(
   return `${first ? "?" : "&"}force_connected=${keys}`
 }
 
+/** The query of a close: going ahead over the blockers a dialog showed, and with
+ * `forceStop` force-stopping a terminal or tab already closing, whose close
+ * without it answers that it is already closing. */
+export function closeQuery(accepted: readonly string[] | null, forceStop: boolean): string {
+  const query = forceConnectedQuery(accepted, true)
+  if (!forceStop) return query
+  return `${query}${query === "" ? "?" : "&"}force_stop=true`
+}
+
 /** The blockers in the body of an `attached` refusal, or `null` when the body
  * names none. */
 export function attachedBlockers(body: unknown): AttachedBlocker[] | null {
@@ -106,7 +115,7 @@ export function attachedEntries(
       : undefined
     const label =
       target.kind === "tab"
-        ? session && tabProseLabel(session.tabs, target.id)
+        ? session && tabProseLabel(session.tabs, target.id, session.closing_tabs)
         : spine?.terminals.find((t) => t.id === target.id)?.label
     return {
       device: deviceLabel(blocker.device),

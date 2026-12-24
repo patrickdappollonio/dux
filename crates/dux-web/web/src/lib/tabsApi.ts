@@ -1,6 +1,6 @@
 // REST client for provider-tab lifecycle (PTY bytes use the dedicated socket).
 
-import { forceConnectedQuery } from "./attached"
+import { closeQuery, forceConnectedQuery } from "./attached"
 import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
 import { type Accepted, acceptedOr, send } from "./reply"
 
@@ -17,8 +17,9 @@ export interface CreatedTab {
 }
 
 /** What a tab close dux took came to. `promoted` names the tab that took the
- * slot when the close ended at once and the closed tab held it, before the
- * workspace spine shows it. */
+ * slot when the closed tab held it, before the workspace spine shows it, whether
+ * the close ended at once or its record still runs while the tab's program shuts
+ * down. */
 export interface ClosedTab {
   accepted: Accepted
   promoted: string | null
@@ -43,9 +44,7 @@ async function closeTab(path: string): Promise<ClosedTab> {
   const accepted = acceptedOr(outcome, actionError)
   const { body } = outcome
   const promoted =
-    accepted.kind === "made" && typeof body === "object" && body !== null && "promoted" in body
-      ? body.promoted
-      : null
+    typeof body === "object" && body !== null && "promoted" in body ? body.promoted : null
   return { accepted, promoted: typeof promoted === "string" ? promoted : null }
 }
 
@@ -67,11 +66,17 @@ export const tabsApi = {
       provider === undefined ? {} : { provider },
     ),
   // Closing the last live tab detaches the agent; closing the slot tab promotes
-  // the leftmost sibling. Refused with 400 when it is the agent's only tab.
-  remove: (sessionId: string, tabId: string, accepted: readonly string[] | null = null) =>
+  // the leftmost sibling. Refused with 400 when it is the agent's only tab. A tab
+  // already closing is force-stopped with `forceStop`, else told it is closing.
+  remove: (
+    sessionId: string,
+    tabId: string,
+    accepted: readonly string[] | null = null,
+    forceStop = false,
+  ) =>
     closeTab(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}` +
-        forceConnectedQuery(accepted, true),
+        closeQuery(accepted, forceStop),
     ),
   // Clears the tab's conversation and starts a new one in it.
   newConversation: (sessionId: string, tabId: string) =>

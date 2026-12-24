@@ -139,10 +139,25 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       session && (session.slot_tab_id ?? session.id) === tid
         ? session.tabs.find((t) => t.id !== tid)?.id
         : undefined
-    const body = promoted === undefined ? { detached } : { detached, promoted }
+    const said = promoted === undefined ? { detached } : { detached, promoted }
+    // A tab whose program runs closes under a record that waits for the program
+    // to exit, and the 202 carries what the close did beside the record.
+    const running = session?.tabs.some((t) => t.id === tid && t.has_live_process) ?? false
+    const body = running
+      ? {
+          id: "op-close",
+          kind: "tab.close",
+          state: "running",
+          message: "",
+          created: [],
+          removed: [tid],
+          parts: [],
+          ...said,
+        }
+      : said
     return {
       ok: true,
-      status: 200,
+      status: running ? 202 : 200,
       json: async () => body,
       text: async () => JSON.stringify(body),
       headers: { get: () => null },

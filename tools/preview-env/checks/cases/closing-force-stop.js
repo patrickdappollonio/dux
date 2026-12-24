@@ -1,0 +1,71 @@
+// A terminal tab whose shell ignores the signals a close sends stays in its
+// row's strip as Closing; its menu holds Force stop… alone, which asks first
+// with Cancel focused, and confirming stops it so its pill leaves. The row gets
+// its second tab through the API, and the undo is registered before it is made.
+const { addTab, closeAddedTabsAfter, standaloneRow, stripWith } = require("../terminalRows.js")
+
+const STUBBORN = "trap '' HUP TERM INT"
+
+module.exports = {
+  protects:
+    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, its menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it.",
+  async run(ctx, H) {
+    const { rowId, hash, first } = await standaloneRow(H)
+    await closeAddedTabsAfter(ctx, H, rowId)
+    ctx.after(async () => {
+      const left = (await H.lib.get("/api/v1/workspace")).closing_terminals || []
+      for (const t of left.filter((c) => c.row && c.row.id === rowId)) {
+        await H.lib.api("DELETE", `/api/v1/terminals/${t.id}?force_stop=true&force_connected=true`).catch(() => {})
+      }
+    })
+    await addTab(H, rowId)
+    const second = (await H.lib.get("/api/v1/terminals")).find(
+      (t) => t.row && t.row.id === rowId && t.id !== first,
+    )
+    H.expect(second, "the row should hold the tab just added; it does not")
+
+    // Make the new tab's shell ignore the close, then go back to the first tab
+    // so the close below is one from elsewhere that leaves the view where it is.
+    const dev = await H.device(ctx, "computer")
+    await H.goto(dev, `#/terminal/${second.id}`)
+    await H.drive(dev)
+    await dev.page.keyboard.type(`${STUBBORN}\n`)
+    await H.sleep(500)
+    await H.goto(dev, hash)
+    await H.drive(dev)
+    await H.lib.api("DELETE", `/api/v1/terminals/${second.id}`)
+
+    const pills = await stripWith(H, dev.page, 2, "the strip to show the open tab and the closing one")
+    H.expect(
+      pills.some((p) => / · Closing$/.test(p.text)),
+      `the closed tab should read Closing in the strip; the pills read ${pills.map((p) => `"${p.text}"`).join(", ")}`,
+    )
+
+    await H.press(dev, { name: "^Terminal actions$", selector: "button", within: "[data-closing-pill]" })
+    const items = await dev.page.evaluate(() =>
+      [...document.querySelectorAll('[role="menuitem"]')]
+        .filter((el) => el.getBoundingClientRect().width > 0)
+        .map((el) => (el.textContent || "").trim()),
+    )
+    H.expect(
+      items.length === 1 && items[0] === "Force stop…",
+      `the closing tab's menu should hold Force stop… alone; it holds ${items.map((i) => `"${i}"`).join(", ")}`,
+    )
+    await H.press(dev, { name: "^Force stop…$", selector: "[role=menuitem]" })
+    const d = await H.waitForDialog(dev, "^Force-stop terminal .+\\?$")
+    const focus = await H.focused(dev.page)
+    H.expect(
+      focus.name === "Cancel" && !focus.typed,
+      `the "${d.name}" dialog should open with focus on its Cancel button; focus is on ${focus.what}`,
+    )
+    await H.press(dev, { name: "^Force-stop$", selector: "button", within: H.DIALOG })
+    await H.waitForNoDialog(dev, "the force-stop dialog once the tab has stopped")
+
+    await stripWith(H, dev.page, 1, "the strip to drop the force-stopped tab")
+    const closing = (await H.lib.get("/api/v1/workspace")).closing_terminals || []
+    H.expect(
+      !closing.some((c) => c.id === second.id),
+      "after Force-stop the server should no longer list the tab as closing",
+    )
+  },
+}

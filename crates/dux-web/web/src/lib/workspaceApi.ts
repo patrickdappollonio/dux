@@ -4,6 +4,7 @@ import type { AgentWorkspaceWire } from "@/lib/agentWorkspace"
 import { stripBidiControls } from "@/lib/bidi"
 import type {
   AgentTabView,
+  ClosingTerminalView,
   PrView,
   ProjectView,
   SessionView,
@@ -28,8 +29,12 @@ export interface Spine {
   /** Every agent session, in display order. */
   sessions: SessionView[]
   /** All companion terminals ordered by `sort_order`, each carrying its own
-   * tagged `owner` rather than inheriting ownership from a parent collection. */
+   * tagged `owner` rather than inheriting ownership from a parent collection. A
+   * closed terminal is in `closing_terminals` instead. */
   terminals: TerminalView[]
+  /** The terminals a person closed whose shell has not exited yet, in the same
+   * base order. Absent when none. */
+  closing_terminals?: ClosingTerminalView[]
   /** Core-computed sidebar grouping (projects, sessions, and orphans). */
   sidebar: SidebarModel
 }

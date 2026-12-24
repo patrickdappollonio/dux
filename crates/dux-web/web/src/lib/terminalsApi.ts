@@ -1,6 +1,6 @@
 // REST client for terminal lifecycle (PTY bytes use the dedicated socket).
 
-import { forceConnectedQuery } from "./attached"
+import { closeQuery } from "./attached"
 import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
 import { type Accepted, acceptedOr, send } from "./reply"
 
@@ -44,27 +44,41 @@ export const terminalsApi = {
       "POST",
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/terminals`,
     ),
-  remove: (sessionId: string, terminalId: string, accepted: readonly string[] | null = null) =>
+  // Every close of a terminal or row already closing force-stops it with
+  // `forceStop`, and is told it is already closing without.
+  remove: (
+    sessionId: string,
+    terminalId: string,
+    accepted: readonly string[] | null = null,
+    forceStop = false,
+  ) =>
     close(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/terminals/${encodeURIComponent(terminalId)}` +
-        forceConnectedQuery(accepted, true),
+        closeQuery(accepted, forceStop),
     ),
   createForProject: (projectId: string) =>
     request<CreatedTerminal>(
       "POST",
       `/api/v1/projects/${encodeURIComponent(projectId)}/terminals`,
     ),
-  removeForProject: (projectId: string, terminalId: string, accepted: readonly string[] | null = null) =>
+  removeForProject: (
+    projectId: string,
+    terminalId: string,
+    accepted: readonly string[] | null = null,
+    forceStop = false,
+  ) =>
     close(
       `/api/v1/projects/${encodeURIComponent(projectId)}/terminals/${encodeURIComponent(terminalId)}` +
-        forceConnectedQuery(accepted, true),
+        closeQuery(accepted, forceStop),
     ),
   createStandalone: () =>
     request<CreatedTerminal>("POST", "/api/v1/terminals"),
-  removeStandalone: (terminalId: string, accepted: readonly string[] | null = null) =>
-    close(
-      `/api/v1/terminals/${encodeURIComponent(terminalId)}` + forceConnectedQuery(accepted, true),
-    ),
+  removeStandalone: (
+    terminalId: string,
+    accepted: readonly string[] | null = null,
+    forceStop = false,
+  ) =>
+    close(`/api/v1/terminals/${encodeURIComponent(terminalId)}` + closeQuery(accepted, forceStop)),
   addRowTab: (rowId: string) =>
     request<CreatedTerminal>(
       "POST",
@@ -78,10 +92,8 @@ export const terminalsApi = {
       `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/reorder`,
       { terminal_ids: terminalIds },
     ),
-  removeRow: (rowId: string, accepted: readonly string[] | null = null) =>
-    close(
-      `/api/v1/terminal-rows/${encodeURIComponent(rowId)}` + forceConnectedQuery(accepted, true),
-    ),
+  removeRow: (rowId: string, accepted: readonly string[] | null = null, forceStop = false) =>
+    close(`/api/v1/terminal-rows/${encodeURIComponent(rowId)}` + closeQuery(accepted, forceStop)),
   // Global runtime-only order (resets on restart); `terminalIds` must be a strict
   // permutation of all current terminal ids or the server rejects it.
   reorder: (terminalIds: string[]) =>

@@ -327,26 +327,60 @@ pub(crate) fn recorded_answer_applying(
     done: impl FnOnce(WireCommandOutcome) -> Response,
 ) -> Response {
     match result {
-        Ok(mut outcome) if outcome.not_made.is_some() => {
-            if let Some(record) = &outcome.operation_id {
-                state.engine.operations().discard(record);
-            }
-            // The answer names no record it discarded.
-            outcome.operation = None;
-            let error = not_made(outcome);
-            let half_saved = error.reason == dux_core::answer::Reason::HalfSaved;
-            let answer = crate::answer::Answer::from(crate::engine_actor::WireFailure::from(error));
-            match applied.filter(|_| half_saved) {
-                Some(applied) => answer.done([applied]).into_response(),
-                None => answer.into_response(),
-            }
-        }
+        Ok(outcome) if outcome.not_made.is_some() => declined(state, outcome, applied),
         Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
         Ok(outcome) => {
             let record = outcome.operation.clone();
             settled_or_accepted(record.as_deref(), |_| done(outcome))
         }
         Err(failure) => refusal(failure),
+    }
+}
+
+/// [`recorded_answer`] for a change that did part of its work at dispatch and
+/// says what in `made`: the whole `200` body when its record ended succeeded at
+/// dispatch, and beside the record in the `202` while the rest still runs or the
+/// client follows it, so a client learns it at once either way.
+pub(crate) fn recorded_answer_carrying<T: serde::Serialize>(
+    state: &crate::server::AppState,
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
+    made: impl FnOnce(&WireCommandOutcome) -> T,
+) -> Response {
+    match result {
+        Ok(outcome) if outcome.not_made.is_some() => declined(state, outcome, None),
+        Ok(outcome) => {
+            let carried = made(&outcome);
+            match outcome.operation.as_deref() {
+                Some(record) if !operation.asked() && record.state == OperationState::Succeeded => {
+                    (StatusCode::OK, axum::Json(carried)).into_response()
+                }
+                Some(record) => crate::answer::record_carrying(record, &carried),
+                None => crate::answer::accepted_without_record(),
+            }
+        }
+        Err(failure) => refusal(failure),
+    }
+}
+
+/// The refusal a change the engine declined answers with; its record goes and is
+/// not named, and a half-saved one names `applied` in `x-dux-done`.
+fn declined(
+    state: &crate::server::AppState,
+    mut outcome: WireCommandOutcome,
+    applied: Option<dux_core::answer::DonePart>,
+) -> Response {
+    if let Some(record) = &outcome.operation_id {
+        state.engine.operations().discard(record);
+    }
+    // The answer names no record it discarded.
+    outcome.operation = None;
+    let error = not_made(outcome);
+    let half_saved = error.reason == dux_core::answer::Reason::HalfSaved;
+    let answer = crate::answer::Answer::from(crate::engine_actor::WireFailure::from(error));
+    match applied.filter(|_| half_saved) {
+        Some(applied) => answer.done([applied]).into_response(),
+        None => answer.into_response(),
     }
 }
 
@@ -405,6 +439,22 @@ pub(crate) fn settled_or_accepted(
     match record {
         Some(record) if record.state == OperationState::Succeeded => done(record),
         record => operation_accepted(record),
+    }
+}
+
+/// `force_stop=true` on a close: a terminal or tab already closing has its
+/// program force-stopped now. Without it, closing one answers that it is already
+/// closing, so a stale polite close from another device stops nothing early.
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ForceStopQuery {
+    #[serde(default)]
+    force_stop: bool,
+}
+
+impl ForceStopQuery {
+    /// Whether the close asked to force-stop a target already closing.
+    pub(crate) fn asked(&self) -> bool {
+        self.force_stop
     }
 }
 

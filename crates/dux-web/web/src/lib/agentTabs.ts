@@ -1,7 +1,8 @@
 import { chip, type Prose } from "./prose"
 import type { Spine } from "./workspaceApi"
 import { reorderById } from "./reorder"
-import type { AgentTabView, SessionView } from "./types"
+import { closingTabsOf, stripLabels } from "./closing"
+import type { AgentTabView, ClosingTabView, SessionView } from "./types"
 import type { SelectedTarget } from "./store"
 import { workspaceProjectId } from "@/lib/agentWorkspace"
 
@@ -116,36 +117,35 @@ export function agentTabSocketGone(
 }
 
 export function shouldShowTabStrip(
-  tabs: AgentTabView[],
+  tabs: readonly { id: string }[],
   alwaysShow = false,
 ): boolean {
   return alwaysShow || tabs.length >= 2
 }
 
 /** Disambiguates repeated provider names by creation order (strip order breaks ties)
- *  so dragging does not rename tabs; mirrors `dux_core::agent_tabs::tab_labels`. */
-export function tabLabels(tabs: AgentTabView[]): string[] {
-  return tabs.map((tab, i) => {
-    const created = tab.created_at_ms ?? 0
-    const older = tabs.filter(
-      (other, j) =>
-        other.provider === tab.provider &&
-        ((other.created_at_ms ?? 0) < created ||
-          ((other.created_at_ms ?? 0) === created && j < i)),
-    ).length
-    return older === 0 ? tab.provider : `${tab.provider} ${older + 1}`
-  })
+ *  so dragging does not rename tabs; mirrors `dux_core::agent_tabs::tab_labels`.
+ *  Pass the agent's `closing` tabs so an open tab keeps its number while a tab
+ *  closed before it is still drawn (`stripLabels`). */
+export function tabLabels(
+  tabs: readonly AgentTabView[],
+  closing: readonly ClosingTabView[] = [],
+): string[] {
+  return stripLabels(tabs, closing).open
 }
 
-/** Capitalized strip label for `tabId` (or `undefined` if absent); mirrors
- *  `dux_core::agent_tabs::prose_tab_label` / `Engine::tab_prose_label`. */
+/** Capitalized strip label for `tabId`, open or closing (or `undefined` if
+ *  absent); mirrors `dux_core::agent_tabs::prose_tab_label` / `Engine::tab_prose_label`. */
 export function tabProseLabel(
-  tabs: AgentTabView[],
+  tabs: readonly AgentTabView[],
   tabId: string,
+  closing: readonly ClosingTabView[] = [],
 ): string | undefined {
-  const i = tabs.findIndex((t) => t.id === tabId)
-  if (i < 0) return undefined
-  const label = tabLabels(tabs)[i]
+  const labels = stripLabels(tabs, closing)
+  const open = tabs.findIndex((t) => t.id === tabId)
+  const shut = closing.findIndex((t) => t.id === tabId)
+  const label = open >= 0 ? labels.open[open] : shut >= 0 ? labels.closing[shut] : undefined
+  if (label === undefined) return undefined
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
@@ -194,7 +194,7 @@ export function slotSuccessorLabel(
 ): string | undefined {
   if (!session || !tab || !isFirstTab(session, tab.id)) return undefined
   const successor = session.tabs.find((t) => t.id !== tab.id)
-  return successor ? tabProseLabel(session.tabs, successor.id) : undefined
+  return successor ? tabProseLabel(session.tabs, successor.id, closingTabsOf(session)) : undefined
 }
 
 /** Default tab to focus when opening a session (deep links override in `store.ts`);
