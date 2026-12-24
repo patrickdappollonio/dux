@@ -125,7 +125,8 @@ function expectLayoutClean(H, label, m) {
 }
 
 // Rewrites `acme/infra` to a long repository name on this page only, so the
-// check exercises a middle match without mutating the seeded workspace.
+// narrow cases get lines far wider than the box without mutating the seeded
+// workspace.
 async function installLongRepoRewrite(page, longRepo) {
   await page.evaluateOnNewDocument((repo) => {
     const patch = (text) => (text.includes("acme/infra") ? text.replaceAll("acme/infra", repo) : text)
@@ -177,38 +178,9 @@ module.exports = {
     H.expect(fix, "the seeded workspace should have fix-login-redirect; it does not")
     await ensurePullRequest(ctx, H, fix)
 
-    // Seeded pull request at narrow (244px) and wide (400px) sidebar widths.
+    // Wide sidebar (400px), seeded pull request: both lines fit untouched with no ellipsis.
     const dev = await H.device(ctx, "computer")
     await H.goto(dev, "")
-    await dragSidebarTo(dev, 244, H)
-
-    // Match at the end: cuts the far left, keeps "acme/infra" whole, leading "…" only.
-    await typeSearch(dev, "infra", H)
-    const narrowEnd = await readSearchLine(dev, fix.id, "infra", H)
-    expectLayoutClean(H, 'narrow "infra"', narrowEnd)
-    H.expect(
-      narrowEnd.text.startsWith("…") && !narrowEnd.text.endsWith("…"),
-      `narrow "infra" should put an ellipsis only on its hidden left side; got "${narrowEnd.text}"`,
-    )
-    H.expect(
-      narrowEnd.text.includes("from acme/infra"),
-      `narrow "infra" should keep the words next to the match ("from acme/infra"); got "${narrowEnd.text}"`,
-    )
-
-    // Match near the start: keeps "Pull request #77" whole, cuts only the tail.
-    await typeSearch(dev, "#77", H)
-    const narrowStart = await readSearchLine(dev, fix.id, "#77", H)
-    expectLayoutClean(H, 'narrow "#77"', narrowStart)
-    H.expect(
-      !narrowStart.text.startsWith("…") && narrowStart.text.endsWith("…"),
-      `narrow "#77" should keep the start whole and put an ellipsis only at the tail; got "${narrowStart.text}"`,
-    )
-    H.expect(
-      narrowStart.text.startsWith("Pull request #77 from "),
-      `narrow "#77" should keep "Pull request #77 from " intact; got "${narrowStart.text}"`,
-    )
-
-    // Wide sidebar: both lines fit untouched with no ellipsis.
     await dragSidebarTo(dev, 400, H)
     await typeSearch(dev, "infra", H)
     const wideEnd = await readSearchLine(dev, fix.id, "infra", H)
@@ -226,12 +198,29 @@ module.exports = {
       `wide "#77" should show the full uncut line; got "${wideStart.text}"`,
     )
 
-    // Long repository name: middle match cuts both sides, end match cuts left, start cuts right.
+    // Narrow sidebar (244px) with a long repository name. At this width the
+    // seeded lines are within a few pixels of the box's width, and the fonts
+    // decide which side they fall on; lines far wider than the box are cut
+    // whatever the fonts measure.
     const longDev = await H.device(ctx, "computer")
     await installLongRepoRewrite(longDev.page, LONG_REPO)
     await H.goto(longDev, "")
     await dragSidebarTo(longDev, 244, H)
 
+    // Match near the start: keeps "Pull request #77 from " whole, cuts only the tail.
+    await typeSearch(longDev, "#77", H)
+    const start = await readSearchLine(longDev, fix.id, "#77", H)
+    expectLayoutClean(H, 'long repo "#77"', start)
+    H.expect(
+      !start.text.startsWith("…") && start.text.endsWith("…"),
+      `long repo "#77" should keep the start whole and put an ellipsis only at the tail; got "${start.text}"`,
+    )
+    H.expect(
+      start.text.startsWith("Pull request #77 from "),
+      `long repo "#77" should keep "Pull request #77 from " intact; got "${start.text}"`,
+    )
+
+    // Match in the middle: cuts both sides, keeps the text next to the match.
     await typeSearch(longDev, "observability", H)
     const mid = await readSearchLine(longDev, fix.id, "observability", H)
     expectLayoutClean(H, 'long repo "observability"', mid)
@@ -244,6 +233,7 @@ module.exports = {
       `long repo "observability" should keep adjacent text ("platform-observability"); got "${mid.text}"`,
     )
 
+    // Match at the end: cuts the far left only, keeps the text next to the match.
     await typeSearch(longDev, "service", H)
     const end = await readSearchLine(longDev, fix.id, "service", H)
     expectLayoutClean(H, 'long repo "service"', end)
