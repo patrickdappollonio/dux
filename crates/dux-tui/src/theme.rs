@@ -424,6 +424,21 @@ impl RoundEnds {
             ..Style::default()
         }
     }
+
+    /// Blank every end in `area`, for a repaint that recolors cells and so
+    /// takes away the fill an end closed, which would leave it a bare half
+    /// circle where the plain look's pad goes blank.
+    pub(crate) fn blank_in(self, buf: &mut ratatui::buffer::Buffer, area: ratatui::layout::Rect) {
+        let area = area.intersection(buf.area);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.symbol() == self.left || cell.symbol() == self.right {
+                    cell.set_symbol(" ");
+                }
+            }
+        }
+    }
 }
 
 /// `text` filled in `fill` and as wide as `" {text} "`: between `ends` when

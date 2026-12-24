@@ -176,18 +176,14 @@ fn blank_stranded_ends(
     else {
         return;
     };
-    let buf = frame.buffer_mut();
     let top = usize::from(list.y) + above;
     let bottom = (top + heights[selected]).min(usize::from(list.bottom()));
-    for y in top..bottom {
-        let y = u16::try_from(y).unwrap_or(u16::MAX);
-        for x in list.left()..list.right() {
-            let cell = &mut buf[(x, y)];
-            if cell.symbol() == ends.left || cell.symbol() == ends.right {
-                cell.set_symbol(" ");
-            }
-        }
-    }
+    let rows = Rect {
+        y: u16::try_from(top).unwrap_or(u16::MAX),
+        height: u16::try_from(bottom.saturating_sub(top)).unwrap_or(u16::MAX),
+        ..list
+    };
+    ends.blank_in(frame.buffer_mut(), rows);
 }
 
 /// Whole items that fit in `height` rows starting at `offset`: the scroll

@@ -16480,6 +16480,9 @@ impl App {
                 cell.set_bg(self.theme.overlay_dim_bg);
             }
         }
+        if let Some(ends) = self.theme.round_ends() {
+            ends.blank_in(buf, area);
+        }
     }
 }
 
@@ -35183,6 +35186,45 @@ mod tests {
                 assert_eq!(first.bg, app.theme.scroll_indicator_bg);
                 assert_eq!(last.bg, app.theme.scroll_indicator_bg);
             }
+        }
+    }
+
+    /// A modal's dimming over a chip, the lines-below badge and the idle
+    /// screen's tip label leaves no half circle behind: the fill it closed is
+    /// gone, so the end goes blank as a plain pad does, and the words stay.
+    #[test]
+    fn the_dimming_under_a_modal_leaves_no_rounded_end_behind() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Paragraph;
+
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        app.part_snapshots.main.buf.scrollback_offset = 41;
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                app.render_ascii_logo(frame, Rect::new(0, 0, 80, 20));
+                app.render_terminal_scrollback_indicator(
+                    frame,
+                    (CenterPart::Main, Rect::new(0, 20, 40, 2)),
+                    dux_core::pty::ScreenBuffer::Primary,
+                );
+                Paragraph::new(Line::from(crate::app::components::name_chip(
+                    "feat/login",
+                    &app.theme,
+                )))
+                .render(Rect::new(0, 23, 40, 1), frame.buffer_mut());
+                app.render_dim_overlay(frame);
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let drawn: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect();
+        for label in [" Tip ", " 41 lines below ", " feat/login "] {
+            assert!(drawn.contains(label), "{label:?} is not drawn between blanks");
         }
     }
 
