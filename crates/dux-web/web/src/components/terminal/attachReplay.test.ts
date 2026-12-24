@@ -461,3 +461,171 @@ describe("the SGR colon form is respelled on the way in", () => {
     expect(term.log).toEqual(["write:replay", "drain", "reset", "write:fresh"])
   })
 })
+
+describe("the output hold", () => {
+  // The machine with a hold-aware resize side: `resizeHeld` records each call,
+  // so a test sees when the resize hold is taken and when it is let go.
+  function holdSetup(holdCapBytes?: number) {
+    const term = new TermFake()
+    const resizeHeld: boolean[] = []
+    const ended: string[] = []
+    const attach = createAttachReplay({
+      term: term as unknown as Terminal,
+      replayGeneration: () => null,
+      needsFirstFrameResize: () => false,
+      firstFrameLanded: () => {},
+      holdResize: (held) => resizeHeld.push(held),
+      holdCapBytes,
+    })
+    attach.outputHold.onEnded((reason) => ended.push(reason))
+    // Past the first open's replay, so what follows is live output.
+    attach.noteOpen()
+    attach.onBytes(bytes("replay"))
+    term.pump()
+    term.log.length = 0
+    return { term, attach, hold: attach.outputHold, resizeHeld, ended }
+  }
+
+  it("writes nothing while held, then everything in arrival order on release", () => {
+    const { term, attach, hold } = holdSetup()
+    hold.hold()
+    expect(hold.held()).toBe(true)
+    attach.onBytes(bytes("a"))
+    attach.onBytes(bytes("b"))
+    attach.onBytes(bytes("c"))
+    expect(term.log).toEqual([])
+    hold.release()
+    expect(hold.held()).toBe(false)
+    expect(term.log).toEqual(["write:a", "write:b", "write:c", "drain"])
+    // Output after the release goes straight through again.
+    attach.onBytes(bytes("d"))
+    expect(term.log.at(-1)).toBe("write:d")
+  })
+
+  it("lets resizes go only once the released bytes have parsed, at the size they were drawn for", () => {
+    const { term, attach, hold, resizeHeld } = holdSetup()
+    hold.hold()
+    expect(resizeHeld).toEqual([true])
+    attach.onBytes(bytes("a"))
+    hold.release()
+    expect(resizeHeld).toEqual([true])
+    term.pump()
+    expect(resizeHeld).toEqual([true, false])
+  })
+
+  it("keeps the resize hold when a new hold starts before the released bytes parse", () => {
+    const { term, hold, resizeHeld } = holdSetup()
+    hold.hold()
+    hold.release()
+    hold.hold()
+    term.pump()
+    expect(resizeHeld).toEqual([true, true])
+    expect(hold.held()).toBe(true)
+    // Two releases in flight let go once, when the later one's bytes parse.
+    hold.release()
+    hold.hold()
+    hold.release()
+    term.pump()
+    expect(resizeHeld).toEqual([true, true, true, false])
+  })
+
+  it("touches neither the terminal nor the resize hold when nobody holds", () => {
+    const { term, attach, hold, resizeHeld, ended } = holdSetup()
+    hold.release()
+    attach.onBytes(bytes("live"))
+    attach.noteOpen()
+    attach.onBytes(bytes("replay-2"))
+    term.pump()
+    expect(term.log).toEqual(["write:live", "drain", "reset", "write:replay-2"])
+    expect(resizeHeld).toEqual([])
+    expect(ended).toEqual([])
+  })
+
+  it("ends itself past the cap in bytes, writes everything once, and says why", () => {
+    const { term, attach, hold, resizeHeld, ended } = holdSetup(8)
+    hold.hold()
+    attach.onBytes(bytes("1234"))
+    attach.onBytes(bytes("5678"))
+    // Exactly at the cap still holds.
+    expect(term.log).toEqual([])
+    expect(ended).toEqual([])
+    attach.onBytes(bytes("9"))
+    expect(hold.held()).toBe(false)
+    expect(ended).toEqual(["cap"])
+    expect(term.log).toEqual(["write:1234", "write:5678", "write:9", "drain"])
+    term.pump()
+    expect(resizeHeld).toEqual([true, false])
+    attach.onBytes(bytes("after"))
+    expect(term.log.at(-1)).toBe("write:after")
+  })
+
+  it("counts the cap per hold, not across holds", () => {
+    const { term, attach, hold, ended } = holdSetup(8)
+    hold.hold()
+    attach.onBytes(bytes("123456"))
+    hold.release()
+    hold.hold()
+    attach.onBytes(bytes("123456"))
+    expect(hold.held()).toBe(true)
+    expect(ended).toEqual([])
+    expect(term.log).toEqual(["write:123456", "drain"])
+  })
+
+  it("ends on a reconnect: held bytes land before the drain and reset, the replay after, none twice", () => {
+    const { term, attach, hold, resizeHeld, ended } = holdSetup()
+    hold.hold()
+    attach.onBytes(bytes("held-1"))
+    attach.onBytes(bytes("held-2"))
+    expect(attach.noteOpen()).toMatchObject({ firstOpen: false })
+    expect(hold.held()).toBe(false)
+    expect(ended).toEqual(["reconnect"])
+    attach.onBytes(bytes("replay-2"))
+    attach.onBytes(bytes("raced"))
+    term.pump()
+    term.pump()
+    expect(term.log).toEqual([
+      "write:held-1",
+      "write:held-2",
+      // The held bytes' own drain, which lets the resize hold go.
+      "drain",
+      // The reconnect's drain, then its reset and replay.
+      "drain",
+      "reset",
+      "write:replay-2",
+      "write:raced",
+    ])
+    expect(resizeHeld).toEqual([true, false])
+  })
+
+  it("holds a reconnect's replay that arrives during a hold and applies it as the replay on release", () => {
+    const { term, attach, hold } = holdSetup()
+    attach.noteOpen()
+    hold.hold()
+    attach.onBytes(bytes("replay-2"))
+    attach.onBytes(bytes("live"))
+    term.pump()
+    expect(term.log).toEqual([])
+    hold.release()
+    term.pump()
+    expect(term.log).toEqual([
+      "drain",
+      "drain",
+      "reset",
+      "write:replay-2",
+      "write:live",
+    ])
+    expect(attach.replayInFlight()).toBe(true)
+  })
+
+  it("ends on teardown: held bytes are written once and the resize hold is left to the teardown", () => {
+    const { term, attach, hold, resizeHeld, ended } = holdSetup()
+    hold.hold()
+    attach.onBytes(bytes("held"))
+    attach.dispose()
+    expect(hold.held()).toBe(false)
+    expect(term.log).toEqual(["write:held"])
+    term.pump()
+    expect(resizeHeld).toEqual([true])
+    expect(ended).toEqual([])
+  })
+})

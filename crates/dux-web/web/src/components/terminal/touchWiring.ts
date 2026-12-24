@@ -183,13 +183,13 @@ export function registerTerminalTouchWiring(
     scrollAllowed: () => scrollAllowed(options),
     onGestureReset: () => {
       selection.end()
-      options.resize.setHolding(false)
+      options.resize.setHolding(false, "touch")
     },
     onGestureFinished: () => options.resize.flushHeld(),
     onLongPress: (touch) => selection.begin(touch),
     onSelectMove: (touch) => selection.extend(touch),
     onScrollStart: () => {
-      options.resize.setHolding(true)
+      options.resize.setHolding(true, "touch")
       options.term.textarea?.blur()
       options.composeInputRef.current?.blur()
     },

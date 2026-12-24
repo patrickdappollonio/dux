@@ -560,6 +560,33 @@ describe("the resize coordinator's gesture hold", () => {
   })
 })
 
+describe("the resize coordinator's holders", () => {
+  it("lets no holder release another: the fit and the sends wait for the last one to let go", () => {
+    // A layout animation holds the pane while a finger lands and lifts on it.
+    const { term, fit, coord, sent } = setup()
+    coord.start(document.createElement("div"))
+    settleFirstFrame(coord, sent)
+    const before = fit.fits
+    coord.setHolding(true, "layout")
+    coord.setHolding(true, "touch")
+    coord.resyncToForeground()
+    term.regrid(30, 100)
+    vi.advanceTimersByTime(500)
+    coord.setHolding(false, "touch")
+    coord.flushHeld()
+    vi.advanceTimersByTime(500)
+    expect(fit.fits).toBe(before)
+    expect(sent).toEqual([])
+
+    coord.setHolding(false, "layout")
+    coord.flushHeld()
+    expect(fit.fits).toBe(before + 1)
+    expect(sent).toEqual([{ rows: 30, cols: 100 }])
+    vi.advanceTimersByTime(500)
+    expect(sent).toEqual([{ rows: 30, cols: 100 }])
+  })
+})
+
 describe("the resize coordinator's debounce hold", () => {
   it("performs NO refit during an observer burst, then exactly one fit+send at the settle", () => {
     // A divider drag. The refit must not run per animation frame while the send

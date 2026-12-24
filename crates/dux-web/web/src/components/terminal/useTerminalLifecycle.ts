@@ -31,7 +31,7 @@ import type {
 } from "./channels"
 import { isForeground, type HandshakeOwner } from "@/lib/ptyOwnership"
 import { createResizeCoordinator } from "./resizeCoordinator"
-import { createAttachReplay } from "./attachReplay"
+import { createAttachReplay, type OutputHold } from "./attachReplay"
 import { plainBounce } from "./plainBounce"
 import { registerTerminalInputWiring } from "./inputWiring"
 import { registerTerminalTouchWiring } from "./touchWiring"
@@ -93,6 +93,8 @@ export type TerminalLifecyclePorts = {
   readRowConfirmed: () => boolean
   // Populated by this hook; caller reports on-screen visibility transitions.
   onScreenChangeRef: RefObject<((onScreen: boolean) => void) | null>
+  // Populated by this hook with the terminal's output hold while it is mounted.
+  outputHoldRef?: RefObject<OutputHold | null>
 }
 
 export function useTerminalLifecycle(
@@ -143,6 +145,7 @@ export function useTerminalLifecycle(
     isOwnerRendered,
     readRowConfirmed,
     onScreenChangeRef,
+    outputHoldRef,
   } = ports
 
   const beatRef = useRef<Heartbeat | null>(null)
@@ -248,7 +251,12 @@ export function useTerminalLifecycle(
       replayGeneration: () => pty.replayGeneration,
       needsFirstFrameResize: resize.needsFirstFrameResize,
       firstFrameLanded: resize.firstFrameLanded,
+      holdResize: (held) => {
+        resize.setHolding(held, "select")
+        if (!held) resize.flushHeld()
+      },
     })
+    if (outputHoldRef) outputHoldRef.current = attach.outputHold
     pty.onBytes((bytes) => attach.onBytes(bytes))
     // An unconfirmed run retires the replay high-water mark because replay
     // generation counters restart with the server process.
@@ -335,9 +343,9 @@ export function useTerminalLifecycle(
 
     // Hold fits during animated layout gestures so they coalesce into one resize on settle.
     const unregisterLayoutGesture = registerLayoutGestureHolder({
-      hold: () => resize.setHolding(true),
+      hold: () => resize.setHolding(true, "layout"),
       release: () => {
-        resize.setHolding(false)
+        resize.setHolding(false, "layout")
         resize.flushHeld()
       },
     })
@@ -346,6 +354,10 @@ export function useTerminalLifecycle(
       if (onScreenChangeRef.current !== null) onScreenChangeRef.current = null
       stopAuthResync()
       unregisterLayoutGesture()
+      attach.dispose()
+      if (outputHoldRef?.current === attach.outputHold) {
+        outputHoldRef.current = null
+      }
       disposeTerminalLifecycle({
         resize,
         takeoverIntent,

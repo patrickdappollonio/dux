@@ -17,6 +17,9 @@ const JIGGLE_STEP_MS = 60
 /// The settle window before a foreground return re-asserts the size.
 const FOREGROUND_RESYNC_MS = 150
 
+/// Who holds fits and sends; each holder lets go only of its own hold.
+export type ResizeHolder = "touch" | "layout" | "select"
+
 export type ResizeCoordinatorDeps = {
   term: Terminal
   fit: FitAddon
@@ -53,8 +56,9 @@ export type ResizeCoordinator = {
   resyncToForeground: () => void
   // True once any resize frame has been written to the socket since noteOpen.
   sizeSentSinceOpen: () => boolean
-  // Touch-gesture hold: setHolding suspends fit/send; flushHeld releases them once.
-  setHolding: (holding: boolean) => void
+  // While any holder holds, fit/send are suspended; flushHeld releases them once
+  // the last holder has let go, and does nothing before.
+  setHolding: (holding: boolean, holder?: ResizeHolder) => void
   flushHeld: () => void
   sendOwned: (rows: number, cols: number) => boolean
   // Refits in owner mode or recomputes viewer shrink after bundled fonts load.
@@ -102,7 +106,8 @@ export function createResizeCoordinator(
   // True while a debounced send holds local fits; cleared only when sendSize runs.
   let debouncePending = false
   let heldResizeSend: (() => void) | null = null
-  let holding = false
+  const holders = new Set<ResizeHolder>()
+  const holding = () => holders.size > 0
   let sizeSentSinceOpen = false
   // Recorded in both modes so a demotion can adopt the PTY grid immediately.
   let remoteGrid: Grid | null = null
@@ -157,8 +162,8 @@ export function createResizeCoordinator(
 
   const sendSize = () => {
     debouncePending = false
-    // Hand any parked debounce fit over to the gesture hold so the pair stays atomic.
-    if (holding) {
+    // Hand any parked debounce fit over to the hold so the pair stays atomic.
+    if (holding()) {
       resizeHeldByGesture = true
       if (fitHeldByDebounce) {
         fitHeldByDebounce = false
@@ -182,7 +187,7 @@ export function createResizeCoordinator(
   }
 
   const fitOrHold = () => {
-    if (holding) {
+    if (holding()) {
       fitHeldByGesture = true
       return
     }
@@ -194,7 +199,7 @@ export function createResizeCoordinator(
   }
 
   const fitAndSend = (send: () => void) => {
-    if (holding) {
+    if (holding()) {
       fitHeldByGesture = true
       // First-wins so a later plain resize cannot overwrite a parked first-open jiggle.
       heldResizeSend = heldResizeSend ?? send
@@ -311,10 +316,12 @@ export function createResizeCoordinator(
       }, FOREGROUND_RESYNC_MS)
     },
     sizeSentSinceOpen: () => sizeSentSinceOpen,
-    setHolding(next) {
-      holding = next
+    setHolding(next, holder = "touch") {
+      if (next) holders.add(holder)
+      else holders.delete(holder)
     },
     flushHeld() {
+      if (holding()) return
       const pendingSend = heldResizeSend
       heldResizeSend = null
       // Clear both fit flags so the pending debounce settle does not fit a second time.
