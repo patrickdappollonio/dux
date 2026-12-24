@@ -1527,7 +1527,7 @@ mod tests {
         // marks the shared in-flight gate; cancelling restores the browser.
         let mut app = test_app(default_bindings());
         let root = PathBuf::from(&app.engine.projects[0].path);
-        let outside = tempdir().expect("outside tempdir");
+        let outside = dux_core::test_scratch::ScratchDir::new();
         let typed = outside.path().join("plain");
         std::fs::create_dir_all(&typed).expect("typed dir");
         std::fs::create_dir_all(typed.join("node_modules")).expect("candidate dir");

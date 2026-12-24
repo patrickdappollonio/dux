@@ -2945,7 +2945,7 @@ pub(crate) mod tests {
              to be taken before the fanout can empty the map it is read from"
         );
 
-        let folder = tempfile::tempdir().unwrap();
+        let folder = dux_core::test_scratch::ScratchDir::new();
         let web_clone = a_clone_op(&mut app, dux_core::engine::CloneAskedBy::Browser);
         app.engine
             .worker_tx

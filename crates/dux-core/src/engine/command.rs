@@ -1332,6 +1332,12 @@ impl Engine {
             worktrees: self.worktree_ops().clone(),
             moves: self.checkout_move_guard(),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let in_test_folders: Vec<crate::test_scratch::BackgroundGit> = request
+            .git_folders()
+            .into_iter()
+            .map(|folder| crate::test_scratch::admit_background_git(folder, "a create-agent job"))
+            .collect();
         let reaction = self.spawn_command_worker(
             CommandWorkerSpec {
                 label: "create-agent".into(),
@@ -1343,6 +1349,8 @@ impl Engine {
                 panic_event: Some(create_worker_panic_event(&request, op_id_panic)),
             },
             move |tx| {
+                #[cfg(any(test, feature = "test-support"))]
+                let _in_test_folders = in_test_folders;
                 crate::agent_job::run_create_agent_job(
                     *request,
                     paths,

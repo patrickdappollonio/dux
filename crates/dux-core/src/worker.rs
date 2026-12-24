@@ -1041,6 +1041,28 @@ impl CreateAgentRequest {
         }
     }
 
+    /// Test builds only: the project's repository and the worktree the request names,
+    /// the folders its create runs git in.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn git_folders(&self) -> Vec<&std::path::Path> {
+        match self {
+            Self::NewProject { project, .. }
+            | Self::PullRequest { project, .. }
+            | Self::ForkSession { project, .. } => vec![std::path::Path::new(&project.path)],
+            Self::ExistingManagedWorktree {
+                project,
+                worktree_path,
+                ..
+            }
+            | Self::ExternalWorktree {
+                project,
+                worktree_path,
+                ..
+            } => vec![std::path::Path::new(&project.path), worktree_path],
+            Self::Standalone { .. } | Self::StandaloneInNewFolder { .. } => Vec::new(),
+        }
+    }
+
     /// The project id this request belongs to, or `None` for a standalone agent,
     /// which belongs to no project.
     pub fn project_id(&self) -> Option<&str> {

@@ -192,7 +192,7 @@ fn probe(engine: &mut Engine, id: &str) -> crate::git::FolderRepoStatus {
 /// hand outside dux's folder on branch `mine`, and an engine holding the
 /// project, which has a startup command and an environment of its own.
 struct Life {
-    root: tempfile::TempDir,
+    root: crate::test_scratch::ScratchDir,
     repo: PathBuf,
     origin: PathBuf,
     mine: PathBuf,
@@ -202,7 +202,7 @@ struct Life {
 
 impl Life {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_scratch::ScratchDir::new();
         let repo = root.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
