@@ -75,6 +75,7 @@ const FULL: StatusBarPlan = {
   readOnly: false,
   size: 1536,
   dimensions: null,
+  duration: null,
   editing: true,
   language: true,
   encoding: null,
@@ -236,6 +237,7 @@ describe("the editor status bar", () => {
         readOnly: false,
         size: null,
         dimensions: null,
+        duration: null,
         editing: false,
         language: false,
         encoding: null,
@@ -263,6 +265,22 @@ describe("the editor status bar", () => {
     )
     expect(screen.getByText("640 × 480")).toBeTruthy()
     expect(container.textContent).toBe("logo.png640 × 480")
+  })
+
+  it("carries the path, the length and the picture size for a video", () => {
+    const { container } = renderBar(
+      {
+        ...FULL,
+        path: "demo/clip.mp4",
+        size: null,
+        dimensions: { width: 1280, height: 720 },
+        duration: 95.5,
+        editing: false,
+        language: false,
+      },
+      null,
+    )
+    expect(container.textContent).toBe("demo/clip.mp41:351280 × 720")
   })
 
   it("leaves out the editor's items when Monaco is not what is on screen", () => {

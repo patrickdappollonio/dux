@@ -222,6 +222,15 @@ describe("editor tabs store slice", () => {
     expect(mod.getSnapshot().editorTabs["agent:s1"].tabs[0].mode).toBe("file")
   })
 
+  it("a video or audio file clicked in the Changes pane opens as the file on disk, never a diff", async () => {
+    const mod = await loadStore()
+    mod.openEditor(agentRoot("s1"), "demo/clip.mp4", "diff")
+    expect(mod.getSnapshot().editorTabs["agent:s1"].tabs[0].mode).toBe("file")
+    mod.editorOpenFile(agentRoot("s1"), "demo/song.flac", { mode: "diff" })
+    const tabs = mod.getSnapshot().editorTabs["agent:s1"].tabs
+    expect(tabs.find((t) => t.path === "demo/song.flac")?.mode).toBe("file")
+  })
+
   it("an svg path still honors diff mode (it is a text tab, not an image tab)", async () => {
     const mod = await loadStore()
     mod.openEditor(agentRoot("s1"), "icons/logo.svg", "diff")

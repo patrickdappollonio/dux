@@ -41,6 +41,7 @@ use crate::server::AppState;
 
 /// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
 /// cap (images run larger than source), but bounded so one request cannot buffer a blob.
+/// A video or audio file is never buffered, only sent a part at a time, so it has none.
 const MAX_RAW_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -1204,6 +1205,20 @@ fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiff
     }
 }
 
+/// What the raw route answers with: a whole file read into memory (an image, under
+/// [`MAX_RAW_BYTES`]), or a video or audio file opened to be sent a range at a time.
+enum RawFile {
+    Whole {
+        mime: &'static str,
+        bytes: Vec<u8>,
+    },
+    Media {
+        file: std::fs::File,
+        len: u64,
+        media_type: &'static str,
+    },
+}
+
 enum RawReadError {
     Outside,
     GitInternal,
@@ -1245,83 +1260,117 @@ fn raw_read_error_response(err: &RawReadError, path: &str) -> Response {
     }
 }
 
-/// Serve a file's raw bytes for the markdown preview's relative-image proxy, bounded
-/// by the tree-list permit; containment is checked twice so nothing outside the root
-/// is served, and the Content-Type is guessed from the extension.
+/// Serve a file's raw bytes for the markdown preview's relative-image proxy, the
+/// editor's picture and its player, bounded by the tree-list permit; containment is
+/// checked twice so nothing outside the root is served, and the Content-Type is
+/// guessed from the extension. A video or audio file answers the `Range` header.
 async fn read_raw<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
+    headers: axum::http::HeaderMap,
     DuxQuery(q): DuxQuery<RawQuery>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let path = q.path;
     let path_for_err = path.clone();
-    let _permit = match tree_list_permit(&state).await {
+    let permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
     };
-    let result = tokio::task::spawn_blocking(
-        move || -> Result<(&'static str, Vec<u8>), (RawReadError, bool)> {
-            let work = || -> Result<(&'static str, Vec<u8>), RawReadError> {
-                // Use the read-permissive resolver so symlinked images reach this proxy, but
-                // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
-                let (abs, is_git, is_outside) =
-                    dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)
-                        .map_err(RawReadError::Other)?;
+    let result = tokio::task::spawn_blocking(move || -> Result<RawFile, (RawReadError, bool)> {
+        let work = || -> Result<RawFile, RawReadError> {
+            // Use the read-permissive resolver so symlinked images reach this proxy, but
+            // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
+            let (abs, is_git, is_outside) =
+                dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)
+                    .map_err(RawReadError::Other)?;
 
-                // Stage 1: reject straight away a path the resolver found escaping the worktree
-                // through a symlink; the image proxy serves nothing outside the worktree.
-                if is_outside {
+            // Stage 1: reject straight away a path the resolver found escaping the worktree
+            // through a symlink; the image proxy serves nothing outside the worktree.
+            if is_outside {
+                return Err(RawReadError::Outside);
+            }
+
+            // Also refuse .git/ internals: they are not renderable image assets.
+            if is_git {
+                return Err(RawReadError::GitInternal);
+            }
+
+            let meta = std::fs::symlink_metadata(&abs)
+                .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
+            // Resolve symlinks to get the real target for the size check and read.
+            let real = if meta.file_type().is_symlink() {
+                std::fs::canonicalize(&abs)
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?
+            } else {
+                abs.clone()
+            };
+
+            // Stage 2: re-check containment after following a leaf symlink, in case the
+            // link was swapped between the resolver call and the canonicalize above.
+            if meta.file_type().is_symlink() {
+                let wt_real = std::fs::canonicalize(&worktree)
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
+                if !real.starts_with(&wt_real) {
                     return Err(RawReadError::Outside);
                 }
+            }
 
-                // Also refuse .git/ internals: they are not renderable image assets.
-                if is_git {
-                    return Err(RawReadError::GitInternal);
-                }
+            // A video or song is opened, not read: the browser asks for it a
+            // range at a time, so its size is no limit.
+            if let Some(media_type) = crate::media_files::media_type_for_path(&path) {
+                let file =
+                    dux_core::worktree_file::open_nofollow(&real).map_err(RawReadError::Other)?;
+                let len = file
+                    .metadata()
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?
+                    .len();
+                return Ok(RawFile::Media {
+                    file,
+                    len,
+                    media_type,
+                });
+            }
 
-                let meta = std::fs::symlink_metadata(&abs)
-                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
-                // Resolve symlinks to get the real target for the size check and read.
-                let real = if meta.file_type().is_symlink() {
-                    std::fs::canonicalize(&abs)
-                        .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?
-                } else {
-                    abs.clone()
-                };
-
-                // Stage 2: re-check containment after following a leaf symlink, in case the
-                // link was swapped between the resolver call and the canonicalize above.
-                if meta.file_type().is_symlink() {
-                    let wt_real = std::fs::canonicalize(&worktree)
-                        .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
-                    if !real.starts_with(&wt_real) {
-                        return Err(RawReadError::Outside);
-                    }
-                }
-
-                let real_meta = std::fs::metadata(&real)
-                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
-                if real_meta.len() > MAX_RAW_BYTES {
-                    return Err(RawReadError::TooLarge {
-                        size: real_meta.len(),
-                    });
-                }
-                // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
-                // above and the read: a swap to a symlink fails the open instead of following it.
-                let bytes =
-                    dux_core::worktree_file::read_nofollow(&real).map_err(RawReadError::Other)?;
-                Ok((mime_for_path(&path), bytes))
-            };
-            work().map_err(|e| {
-                let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
-                (e, non_utf8)
+            let real_meta =
+                std::fs::metadata(&real).map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
+            if real_meta.len() > MAX_RAW_BYTES {
+                return Err(RawReadError::TooLarge {
+                    size: real_meta.len(),
+                });
+            }
+            // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
+            // above and the read: a swap to a symlink fails the open instead of following it.
+            let bytes =
+                dux_core::worktree_file::read_nofollow(&real).map_err(RawReadError::Other)?;
+            Ok(RawFile::Whole {
+                mime: mime_for_path(&path),
+                bytes,
             })
-        },
-    )
+        };
+        work().map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
+    })
     .await;
+    // Held only while the file is checked and opened: a media body streams for as
+    // long as the person plays it.
+    drop(permit);
     match result {
-        Ok(Ok((mime, bytes))) => (
+        Ok(Ok(RawFile::Media {
+            file,
+            len,
+            media_type,
+        })) => crate::media_files::media_response(
+            file,
+            len,
+            media_type,
+            headers
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok()),
+        ),
+        Ok(Ok(RawFile::Whole { mime, bytes })) => (
             [
                 (header::CONTENT_TYPE, mime),
                 // Working-copy content can change between views, so this response is not
@@ -3840,6 +3889,98 @@ mod tests {
                     .is_some_and(|segs| segs.iter().any(|s| s["name"] == "huge.bin")),
                 "{body}"
             );
+        }
+
+        fn raw_get(path: &str, range: Option<&str>) -> Request<axum::body::Body> {
+            let mut req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/sessions/s1/files/raw?path={path}"));
+            if let Some(range) = range {
+                req = req.header(axum::http::header::RANGE, range);
+            }
+            req.body(axum::body::Body::empty()).unwrap()
+        }
+
+        fn clip_bytes(len: usize) -> Vec<u8> {
+            (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+        }
+
+        #[tokio::test]
+        async fn a_media_file_is_served_whole_with_its_type_and_ranges_offered() {
+            let (_tmp, wt, app) = router_with_session();
+            let bytes = clip_bytes(1000);
+            std::fs::write(wt.join("clip.mp4"), &bytes).unwrap();
+
+            let resp = app.oneshot(raw_get("clip.mp4", None)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(header(&resp, "content-type"), Some("video/mp4"));
+            assert_eq!(header(&resp, "accept-ranges"), Some("bytes"));
+            assert_eq!(header(&resp, "content-length"), Some("1000"));
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body.as_ref(), bytes.as_slice());
+        }
+
+        /// The file is past the cap on other raw files, so this also proves a long
+        /// video plays: only the part asked for is read.
+        #[tokio::test]
+        async fn a_range_in_the_middle_of_a_large_media_file_answers_with_that_part() {
+            use std::io::{Seek, SeekFrom, Write};
+            let (_tmp, wt, app) = router_with_session();
+            let len = crate::file_routes::MAX_RAW_BYTES * 2;
+            let middle = len / 2;
+            let mut file = std::fs::File::create(wt.join("long.webm")).unwrap();
+            file.set_len(len).unwrap();
+            file.seek(SeekFrom::Start(middle)).unwrap();
+            file.write_all(b"0123456789").unwrap();
+            drop(file);
+
+            let range = format!("bytes={}-{}", middle + 2, middle + 6);
+            let resp = app
+                .oneshot(raw_get("long.webm", Some(&range)))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(header(&resp, "content-type"), Some("video/webm"));
+            assert_eq!(
+                header(&resp, "content-range"),
+                Some(format!("bytes {}-{}/{len}", middle + 2, middle + 6).as_str())
+            );
+            assert_eq!(header(&resp, "content-length"), Some("5"));
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body.as_ref(), b"23456");
+        }
+
+        #[tokio::test]
+        async fn a_range_past_the_end_of_a_media_file_answers_416_with_the_length() {
+            let (_tmp, wt, app) = router_with_session();
+            std::fs::write(wt.join("song.mp3"), clip_bytes(1000)).unwrap();
+
+            let resp = app
+                .oneshot(raw_get("song.mp3", Some("bytes=1000-")))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+            assert_eq!(header(&resp, "content-range"), Some("bytes */1000"));
+        }
+
+        #[tokio::test]
+        async fn a_media_path_that_leaves_the_folder_is_refused() {
+            let (tmp, wt, app) = router_with_session();
+            let outside = tmp.path().join("private.mp4");
+            std::fs::write(&outside, clip_bytes(100)).unwrap();
+            std::os::unix::fs::symlink(&outside, wt.join("escape.mp4")).unwrap();
+            std::fs::create_dir_all(wt.join(".git")).unwrap();
+            std::fs::write(wt.join(".git/inside.mp4"), clip_bytes(100)).unwrap();
+
+            for path in ["escape.mp4", ".git/inside.mp4", "../private.mp4"] {
+                let resp = app
+                    .clone()
+                    .oneshot(raw_get(path, Some("bytes=0-9")))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{path}");
+                assert_eq!(header(&resp, "content-range"), None, "{path}");
+            }
         }
 
         #[tokio::test]

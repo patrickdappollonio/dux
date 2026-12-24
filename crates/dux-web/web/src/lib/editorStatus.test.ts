@@ -134,6 +134,8 @@ function input(over: Partial<StatusBarInput>): StatusBarInput {
     readOnly: false,
     image: false,
     imageDims: null,
+    media: false,
+    mediaFacts: null,
     fileReady: true,
     binary: false,
     preview: false,
@@ -157,6 +159,7 @@ describe("what the status bar carries in each state", () => {
       readOnly: false,
       size: null,
       dimensions: null,
+      duration: null,
       editing: false,
       language: false,
       encoding: null,
@@ -173,6 +176,7 @@ describe("what the status bar carries in each state", () => {
       readOnly: false,
       size: 2048,
       dimensions: null,
+      duration: null,
       editing: true,
       language: true,
       encoding: null,
@@ -210,6 +214,7 @@ describe("what the status bar carries in each state", () => {
       readOnly: false,
       size: null,
       dimensions: { width: 64, height: 32 },
+      duration: null,
       editing: false,
       language: false,
       encoding: null,
@@ -229,6 +234,50 @@ describe("what the status bar carries in each state", () => {
         }),
       ).dimensions,
     ).toBeNull()
+  })
+
+  it("carries the path, the length and a video's picture size once the browser reports them", () => {
+    const video = input({
+      tab: { path: "demo/clip.mp4", mode: "file" },
+      media: true,
+      fileReady: false,
+      size: null,
+    })
+    expect(planStatusBar(video)).toEqual({
+      path: "demo/clip.mp4",
+      dirty: false,
+      readOnly: false,
+      size: null,
+      dimensions: null,
+      duration: null,
+      editing: false,
+      language: false,
+      encoding: null,
+      mixedEol: false,
+      eol: null,
+      readOnlyReason: null,
+    })
+    const known = planStatusBar({
+      ...video,
+      mediaFacts: { path: "demo/clip.mp4", duration: 95.5, width: 1280, height: 720 },
+    })
+    expect(known.duration).toBe(95.5)
+    expect(known.dimensions).toEqual({ width: 1280, height: 720 })
+  })
+
+  it("gives a song its length and no picture size, and never another file's facts", () => {
+    const song = input({ tab: { path: "song.mp3", mode: "file" }, media: true })
+    expect(
+      planStatusBar({ ...song, mediaFacts: { path: "song.mp3", duration: 61, width: 0, height: 0 } }),
+    ).toMatchObject({ duration: 61, dimensions: null })
+    expect(
+      planStatusBar({ ...song, mediaFacts: { path: "old.mp3", duration: 61, width: null, height: null } }),
+    ).toMatchObject({ duration: null, dimensions: null })
+    // A stream with no known end reports an infinite length.
+    expect(
+      planStatusBar({ ...song, mediaFacts: { path: "song.mp3", duration: Infinity, width: null, height: null } })
+        .duration,
+    ).toBe(null)
   })
 
   it("carries the path and the size for a binary file, and nothing Monaco would report", () => {
@@ -262,6 +311,7 @@ describe("what the status bar carries in each state", () => {
       readOnly: false,
       size: null,
       dimensions: null,
+      duration: null,
       editing: false,
       language: true,
       encoding: null,

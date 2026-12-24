@@ -929,7 +929,12 @@ async fn assert_answer_contract(request: Request, next: Next) -> Response {
     let uri = request.uri().clone();
     let response = next.run(request).await;
     let status = response.status();
-    if status == StatusCode::SWITCHING_PROTOCOLS || status == StatusCode::NOT_MODIFIED {
+    // HTTP's own answers to a protocol request header (an upgrade, a revalidation,
+    // a byte range past the end), which carry no dux reason.
+    if status == StatusCode::SWITCHING_PROTOCOLS
+        || status == StatusCode::NOT_MODIFIED
+        || status == StatusCode::RANGE_NOT_SATISFIABLE
+    {
         return response;
     }
     if status == StatusCode::ACCEPTED {

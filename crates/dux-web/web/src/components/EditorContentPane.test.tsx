@@ -24,7 +24,7 @@ function pane(path: string) {
       root={agentRoot("s1")}
       tab={tab(path)}
       buffer={{ path, draft: "", fileError: null } as unknown as TabBuffer}
-      image={false}
+      viewer={null}
       fileReady
       binary={false}
       diffReady
@@ -38,6 +38,7 @@ function pane(path: string) {
       onMonacoReady={() => {}}
       onEditorChange={() => {}}
       onImageDims={() => {}}
+      onMediaFacts={() => {}}
       writeBlocked={null}
     />
   )
@@ -61,7 +62,7 @@ describe("EditorContentPane", () => {
         root={agentRoot("s1")}
         tab={tab("src/gone.ts")}
         buffer={{ path: "src/gone.ts", draft: "", fileError: gone } as unknown as TabBuffer}
-        image={false}
+        viewer={null}
         fileReady={false}
         binary={false}
         diffReady={false}
@@ -75,11 +76,52 @@ describe("EditorContentPane", () => {
         onMonacoReady={() => {}}
         onEditorChange={() => {}}
         onImageDims={() => {}}
+      onMediaFacts={() => {}}
         writeBlocked={null}
       />,
     )
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toBe("src/gone.ts is not in this folder; it may have been removed or moved.")
     expect(alert.querySelector("code")?.textContent).toBe("src/gone.ts")
+  })
+
+  it("opens a video or a song in dux's player, never the editor or the binary refusal", () => {
+    for (const [path, viewer] of [
+      ["demo/clip.mp4", "video"],
+      ["demo/song.flac", "audio"],
+    ] as const) {
+      const { container, unmount } = render(
+        <EditorContentPane
+          root={agentRoot("s1")}
+          // A tab left in diff mode by stale state still gets the player.
+          tab={{ ...tab(path), mode: "diff" }}
+          buffer={{ path, draft: "", fileError: null, binary: true } as unknown as TabBuffer}
+          viewer={viewer}
+          fileReady
+          binary
+          diffReady
+          preview={false}
+          language={undefined}
+          renderPreview={() => null}
+          onRetryFile={() => {}}
+          onRetryDiff={() => {}}
+          onDraftChange={() => {}}
+          onSave={() => {}}
+          onMonacoReady={() => {}}
+          onEditorChange={() => {}}
+          onImageDims={() => {}}
+          onMediaFacts={() => {}}
+          writeBlocked={null}
+        />,
+      )
+      const media = container.querySelector(viewer) as HTMLMediaElement
+      expect(media.getAttribute("src"), path).toBe(
+        `/api/v1/sessions/s1/files/raw?path=${encodeURIComponent(path)}`,
+      )
+      expect(media.hasAttribute("controls")).toBe(false)
+      expect(screen.queryByText(/binary/)).toBeNull()
+      expect(screen.queryByText(/editing/)).toBeNull()
+      unmount()
+    }
   })
 })

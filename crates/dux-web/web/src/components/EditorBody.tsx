@@ -98,8 +98,8 @@ import {
   parseExplorerLayout,
   serializeExplorerLayout,
 } from "@/lib/editorLayout"
-import { isImagePreviewPath, previewKind } from "@/lib/editorPreview"
-import { planStatusBar, type ImageDimensions } from "@/lib/editorStatus"
+import { opensInViewer, previewKind, viewerForPath, type FileViewer } from "@/lib/editorPreview"
+import { planStatusBar, type ImageDimensions, type MediaFacts } from "@/lib/editorStatus"
 import { goToEditorSpot, readEditorSpot, type SpotEditor } from "@/lib/editorSpot"
 import { DEFAULT_EDITOR_VIEW, type EditorViewState } from "@/lib/routeQuery"
 import {
@@ -158,6 +158,7 @@ import {
 } from "@/components/EditorStatusBar"
 import { InlineCode } from "@/components/ui/inline-code"
 import { ImageZoomViewer } from "@/components/ImageZoomViewer"
+import { MediaPlayer } from "@/components/MediaPlayer"
 import { svgIntrinsicSize } from "@/lib/imageZoom"
 import { FileStatusIcon } from "@/components/FileStatusIcon"
 import { HeaderButton } from "@/components/HeaderButton"
@@ -407,6 +408,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   const [codeEditor, setCodeEditor] = useState<LiveCodeEditor | null>(null)
   // Tagged with path so a loading image does not display the previous image's size.
   const [imageDims, setImageDims] = useState<ImageDimensions | null>(null)
+  // Tagged with path the same way, for the player's length and picture size.
+  const [mediaFacts, setMediaFacts] = useState<MediaFacts | null>(null)
 
   // Persisted in pixels rather than via useDefaultLayout (which stores percentages
   // and yields different widths in overlay vs. standalone); read once at mount.
@@ -494,9 +497,10 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Raster images bypass /read (which caps at 5 MiB) and render directly from
-  // /raw; SVGs stay text tabs so they can be edited in Monaco.
-  const isImageTab = tabIsImage(activeTab)
+  // Raster images, video and audio bypass /read (which caps at 5 MiB) and load
+  // directly from /raw; SVGs stay text tabs so they can be edited in Monaco.
+  const viewer = tabViewer(activeTab)
+  const isViewerTab = viewer !== null
   const activePreviewKind = tabPreviewKind(activeTab)
   const fileReady = bufferIsFileReady(activeTab, activeBuffer)
   const binary = readyBufferFlag(fileReady, activeBuffer?.binary)
@@ -509,7 +513,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   // Local editors spawn on the server, so they are only offered on local hosts.
   const localAccess = isLocalAccessHost(window.location.hostname)
 
-  const languageTabPath = languagePath(activeTab, isImageTab)
+  const languageTabPath = languagePath(activeTab, isViewerTab)
   useEffect(() => {
     if (languageTabPath === null) return
     let cancelled = false
@@ -689,8 +693,10 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     tab: activeTab === null ? null : { path: activeTab.path, mode: activeTab.mode },
     dirty,
     readOnly,
-    image: isImageTab,
+    image: viewer === "image",
     imageDims,
+    media: viewer === "video" || viewer === "audio",
+    mediaFacts,
     fileReady,
     binary,
     preview: showPreview,
@@ -935,7 +941,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     if (view.line === null && view.top === null) return
     if (arrivedViewRef.current === view) return
     const path = activeTab.path
-    if (isImageTab || binary || showPreview) {
+    if (isViewerTab || binary || showPreview) {
       arrivedViewRef.current = view
       editorConsumeArrival(root, path)
       return
@@ -960,7 +966,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     })
     return () => sub.dispose()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeView, activeTab?.id, codeEditor, fileReady, binary, showPreview, isImageTab])
+  }, [routeView, activeTab?.id, codeEditor, fileReady, binary, showPreview, isViewerTab])
 
   // Dispose and prune by the set of open paths so preview replacement and every
   // tab-scoped cache observe the same snapshot.
@@ -1299,7 +1305,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       showPreview && activeTab?.mode === "file" ? "Edit" : "Preview"
     return (
       <>
-        {activeTab && !isImageTab && showViewSwitch && (
+        {activeTab && !isViewerTab && showViewSwitch && (
           <ButtonGroup className="shrink-0 max-md:hidden" aria-label="View mode">
             <SimpleTooltip content="File">
               <HeaderButton
@@ -1354,7 +1360,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   }
 
   function renderSaveAction(): React.ReactNode {
-    if (activeTab?.mode !== "file" || isImageTab) return null
+    if (activeTab?.mode !== "file" || isViewerTab) return null
     // Keep ExplainedWhenDisabled mounted unconditionally so Save does not remount
     // when this page gains or loses the row.
     return (
@@ -1402,7 +1408,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
               return !keep
             }}
           >
-            {!isImageTab && showViewSwitch && (
+            {!isViewerTab && showViewSwitch && (
               <>
                 <DropdownMenuItem
                   aria-current={activeTab.mode === "file" ? "true" : undefined}
@@ -1866,7 +1872,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   root={root}
                   tab={activeTab}
                   buffer={activeBuffer}
-                  image={isImageTab}
+                  viewer={viewer}
                   fileReady={fileReady}
                   binary={binary}
                   diffReady={diffReady}
@@ -1882,6 +1888,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   }}
                   onEditorChange={setCodeEditor}
                   onImageDims={setImageDims}
+                  onMediaFacts={setMediaFacts}
                   writeBlocked={writeBlocked}
                 />
               </div>
@@ -2055,8 +2062,8 @@ function shouldStartExplorerCollapsed(
   return phone ? fileOpen : (stored ?? false)
 }
 
-function tabIsImage(tab: EditorTab | null): boolean {
-  return tab !== null && isImagePreviewPath(tab.path)
+function tabViewer(tab: EditorTab | null): FileViewer | null {
+  return tab === null ? null : viewerForPath(tab.path)
 }
 
 function tabPreviewKind(tab: EditorTab | null): ReturnType<typeof previewKind> {
@@ -2083,8 +2090,8 @@ function previewableFileIsReady(ready: boolean, binary: boolean): boolean {
   return ready && !binary
 }
 
-function languagePath(tab: EditorTab | null, image: boolean): string | null {
-  return tab !== null && !image ? tab.path : null
+function languagePath(tab: EditorTab | null, inViewer: boolean): string | null {
+  return tab !== null && !inViewer ? tab.path : null
 }
 
 function hasLanguageChoices(
@@ -2138,7 +2145,7 @@ function diffEditorIsShown(
 ): boolean {
   return (
     tab?.mode === "diff" &&
-    !isImagePreviewPath(tab.path) &&
+    !opensInViewer(tab.path) &&
     diffReady &&
     !buffer?.diffHead &&
     !(buffer?.diff?.binary ?? false) &&
@@ -2206,7 +2213,7 @@ interface EditorContentPaneProps {
   root: EditorRoot
   tab: EditorTab | null
   buffer: TabBuffer | undefined
-  image: boolean
+  viewer: FileViewer | null
   fileReady: boolean
   binary: boolean
   diffReady: boolean
@@ -2220,12 +2227,13 @@ interface EditorContentPaneProps {
   onMonacoReady: (monaco: MonacoInstance) => void
   onEditorChange: (editor: LiveCodeEditor | null) => void
   onImageDims: (dims: ImageDimensions | null) => void
+  onMediaFacts: (facts: MediaFacts | null) => void
   writeBlocked: string | null
 }
 
 // Exported for its test.
 export function EditorContentPane(props: EditorContentPaneProps) {
-  const { root, tab, image, onImageDims } = props
+  const { root, tab, viewer, onImageDims, onMediaFacts } = props
   if (tab === null) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -2233,8 +2241,19 @@ export function EditorContentPane(props: EditorContentPaneProps) {
       </div>
     )
   }
-  // Images have no text buffer and win even if stale state says "diff".
-  if (image) {
+  // Images, video and audio have no text buffer and win even if stale state says "diff".
+  if (viewer === "video" || viewer === "audio") {
+    return (
+      <MediaPlayer
+        key={tab.path}
+        src={fileApi.rawUrl(root, tab.path)}
+        path={tab.path}
+        kind={viewer}
+        onFacts={onMediaFacts}
+      />
+    )
+  }
+  if (viewer === "image") {
     return (
       <ImagePreviewPane
         key={tab.path}

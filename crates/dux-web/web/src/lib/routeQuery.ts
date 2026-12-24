@@ -2,7 +2,7 @@
 // Kept free of the store so the store can read it at module init.
 
 import { REOPEN_CHOICES } from "./editorEncoding"
-import { isImagePreviewPath, previewKind } from "./editorPreview"
+import { opensInViewer, previewKind } from "./editorPreview"
 
 // Editor view state encoded in the URL query; `line` (cursor) and `top`
 // (first visible line) are 1-based line numbers.
@@ -99,7 +99,7 @@ export function canonicalEditorView(
   path: string | null,
   view: EditorViewState | undefined,
 ): EditorViewState | undefined {
-  if (view === undefined || path === null || isImagePreviewPath(path)) return undefined
+  if (view === undefined || path === null || opensInViewer(path)) return undefined
   const fileMode = mode === "file"
   const next: EditorViewState = {
     preview: view.preview && previewKind(path) !== null,

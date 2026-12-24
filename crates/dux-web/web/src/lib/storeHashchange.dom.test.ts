@@ -173,7 +173,11 @@ describe("a plain hash anchor drives the router", () => {
       })
       expect(window.location.hash).toBe("#/editor/agent/s1/file/a.ts")
       expect(history.length).toBe(length)
-      expect(mod.getSnapshot().editorRoute).toMatchObject({ mode: "file", path: "a.ts" })
+      // The route is filled in once the workspace has loaded, which can land
+      // after the flag the wait above is for.
+      await vi.waitFor(() => {
+        expect(mod.getSnapshot().editorRoute).toMatchObject({ mode: "file", path: "a.ts" })
+      })
     })
 
     it("is rewritten in place when a link arrives on it", async () => {

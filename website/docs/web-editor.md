@@ -449,6 +449,35 @@ at, dragging pans a picture bigger than the pane, and a double-click or double-t
 from Fit to 100% at that spot, and from any other zoom back to Fit. SVG previews zoom the same way, and every file opens
 fitted again.
 
+## Video and audio
+
+Video files (MP4, M4V, WebM, MOV and OGV) and audio files (MP3, WAV, OGG, OGA, M4A, AAC,
+FLAC, Opus and WebA) skip the editor too and open in dux's own player, in any editor: an
+agent's worktree, a terminal's folder, on a computer or a phone. As with images there is nothing
+to save, no preview toggle and no diff view, and clicking a changed video in the Changes pane
+plays the file as it is on disk right now. The status bar shows the path, the length, and for
+a video its size in pixels.
+
+![The player on a song in the editor, part-way through: the file's name above the control bar, and the length in the status bar.](/screens/editor-media-player.png)
+
+A video is fitted to the pane without stretching; a song shows its name instead of a picture.
+Nothing plays until you press **Play**, and it stops when you open another file or close
+the editor. Under the picture sits the control bar:
+
+- **Play** and **Pause**, which turns into a replay button once the file reaches its end (the last frame stays on screen).
+- A seek bar that shows how much has played and how much has loaded. Click or drag anywhere on it to jump; pointing at it shows the time at that spot.
+- The current time and the length.
+- **Mute**, and a volume slider beside it on a computer. On a phone, use the phone's own volume buttons.
+- **Playback speed**, a menu from half speed to double.
+
+While the player has the keyboard focus, the keyboard plays, pauses, skips and sets the
+volume the way a browser's own player does.
+
+A long video plays without waiting for the whole file, and you can jump anywhere in it at
+once; there is no size limit. Which formats actually play depends on your browser: a file
+whose format it cannot decode, or a damaged one, shows a short explanation instead of the
+player, with **Download** to save it and open it elsewhere, and **Retry**.
+
 ## Diffs against HEAD
 
 This one is for agent worktrees; a terminal-rooted editor has no Diff button.

@@ -32,7 +32,7 @@ import {
   type LaneOp,
 } from "@/lib/editorLane"
 import type { EditorTab } from "@/lib/editorTabs"
-import { isImagePreviewPath } from "@/lib/editorPreview"
+import { opensInViewer } from "@/lib/editorPreview"
 import { encodingLabel } from "@/lib/editorEncoding"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { chip, endProse, prose, type Prose } from "@/lib/prose"
@@ -147,7 +147,7 @@ export function useEditorFileReads({
 
   useEffect(() => {
     if (!activeTab || activeTab.mode !== "file") return
-    if (isImagePreviewPath(activeTab.path)) {
+    if (opensInViewer(activeTab.path)) {
       const tabId = activeTab.id
       setBuffers((prev) => {
         if (!prev.has(tabId)) return prev

@@ -464,14 +464,16 @@ pub(crate) fn open_regular_nofollow(
     Ok(f)
 }
 
-/// [`read_nofollow`] plus the `fstat` of the descriptor the bytes came from,
-/// taken before the read so a mid-read write only makes a fresh buffer look stale.
-pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, std::fs::Metadata)> {
+/// Open `abs_path` for reading as [`read_nofollow`] does, for a caller that reads
+/// it a part at a time.
+///
+/// # Errors
+///
+/// Fails when the path is a symlink, is not a regular file, or cannot be opened.
+pub fn open_nofollow(abs_path: &Path) -> anyhow::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
-    use std::io::Read;
 
-    // O_NOFOLLOW | O_RDONLY, and only ever a regular file.
-    let mut f = open_regular_nofollow(abs_path, OFlags::RDONLY, Mode::empty(), |e| {
+    open_regular_nofollow(abs_path, OFlags::RDONLY, Mode::empty(), |e| {
         if e == rustix::io::Errno::LOOP {
             anyhow::Error::new(WorktreeFileRefused::Symlink {
                 path: abs_path.display().to_string(),
@@ -480,7 +482,15 @@ pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, st
             anyhow::Error::new(std::io::Error::from(e))
                 .context(format!("open {}", abs_path.display()))
         }
-    })?;
+    })
+}
+
+/// [`read_nofollow`] plus the `fstat` of the descriptor the bytes came from,
+/// taken before the read so a mid-read write only makes a fresh buffer look stale.
+pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, std::fs::Metadata)> {
+    use std::io::Read;
+
+    let mut f = open_nofollow(abs_path)?;
     let meta = f.metadata()?;
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
