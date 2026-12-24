@@ -93,8 +93,8 @@ impl Engine {
             Command::BeginDeleteSession { session_id, .. } => self.agent_admission(session_id),
             Command::RemoveProject { project_id, .. }
             | Command::DeleteProject { project_id, .. } => self.project_admission(project_id),
-            Command::DeleteTerminal { terminal_id } => self.terminal_admission(terminal_id),
-            Command::DeleteTerminalRow { row_id } => self.terminal_row_admission(row_id),
+            Command::DeleteTerminal { terminal_id, .. } => self.terminal_admission(terminal_id),
+            Command::DeleteTerminalRow { row_id, .. } => self.terminal_row_admission(row_id),
             Command::UpdateMacros { .. }
             | Command::ChangeConfigSet(
                 ConfigSetChange::ReplaceMacros { .. }
@@ -136,8 +136,12 @@ impl Engine {
         }
     }
 
-    /// A terminal's close.
+    /// A terminal's close. One already closing is admitted with nothing: the
+    /// record of the close that made it so holds its key until it is reaped.
     pub(crate) fn terminal_admission(&self, terminal_id: &str) -> Admission {
+        if self.closing_state(terminal_id).is_some() {
+            return Self::nothing();
+        }
         Admission {
             wants: self.terminal_wants(terminal_id),
             takes: vec![Hold::exclusive(InFlightKey::Terminal(
@@ -207,15 +211,19 @@ impl Engine {
                     takes: holds,
                 })
             }
-            WireCommand::CloseAgentTab { session_id, tab_id }
+            WireCommand::CloseAgentTab {
+                session_id, tab_id, ..
+            }
             | WireCommand::StopAgentTab { session_id, tab_id }
             | WireCommand::MakeAgentTabFirst { session_id, tab_id } => {
                 Some(self.tab_admission(session_id, TabId::new(tab_id.clone())))
             }
-            WireCommand::DeleteTerminal { terminal_id } => {
+            WireCommand::DeleteTerminal { terminal_id, .. } => {
                 Some(self.terminal_admission(terminal_id))
             }
-            WireCommand::DeleteTerminalRow { row_id } => Some(self.terminal_row_admission(row_id)),
+            WireCommand::DeleteTerminalRow { row_id, .. } => {
+                Some(self.terminal_row_admission(row_id))
+            }
             WireCommand::UpdateMacros { .. }
             | WireCommand::SetMacro { .. }
             | WireCommand::RemoveMacro { .. } => Some(Self::whole(InFlightKey::MacroList)),
@@ -227,8 +235,12 @@ impl Engine {
         }
     }
 
-    /// A change to one tab of `session_id`: the tab, and its agent shared.
+    /// A change to one tab of `session_id`: the tab, and its agent shared. A tab
+    /// already closing is admitted with nothing, as a closing terminal is.
     pub fn tab_admission(&self, session_id: &str, tab_id: TabId) -> Admission {
+        if self.closing_state(tab_id.as_str()).is_some() {
+            return Self::nothing();
+        }
         Admission {
             wants: vec![
                 Hold::exclusive(InFlightKey::Tab(tab_id.clone())),
@@ -243,6 +255,13 @@ impl Engine {
     pub fn inside_admission(&self, owner: &TerminalOwner) -> Admission {
         Admission {
             wants: self.owner_wants(owner),
+            takes: Vec::new(),
+        }
+    }
+
+    fn nothing() -> Admission {
+        Admission {
+            wants: Vec::new(),
             takes: Vec::new(),
         }
     }

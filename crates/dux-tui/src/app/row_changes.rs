@@ -249,6 +249,7 @@ impl App {
         }
         Some(self.engine.apply(Command::DeleteTerminal {
             terminal_id: terminal_id.to_string(),
+            force: false,
         }))
     }
 
@@ -292,6 +293,7 @@ impl App {
     pub(crate) fn row_close_terminal_row(&mut self, row_id: &str) -> Result<EventReaction> {
         self.engine.apply(Command::DeleteTerminalRow {
             row_id: row_id.to_string(),
+            force: false,
         })
     }
 

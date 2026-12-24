@@ -530,16 +530,16 @@ impl App {
     }
 
     /// Apply one reaper pass: dispatch worktree removals waiting on a dead
-    /// process, and deliver completed detach outcomes to the status line.
+    /// process, and deliver completed detach and close outcomes to the status line.
     pub(crate) fn apply_reaped_terminations(&mut self) {
         let reaped = self.engine.reap_terminating_ptys();
         for removal in reaped.removals {
             self.mark_frame_dirty();
             let _busy = self.engine.dispatch_deferred_worktree_removal(removal);
         }
-        // A detach request's spinner is retired by what happened to the child, not
-        // by a timer; the reaper is the only place that knows how it ended.
-        for outcome in reaped.detach_finals {
+        // A detach's or a close's spinner is retired by what happened to the child,
+        // not by a timer; the reaper is the only place that knows how it ended.
+        for outcome in reaped.finals {
             self.mark_frame_dirty();
             let routing = self.companion_routing();
             let reaction = outcome.into_reaction();
@@ -963,7 +963,7 @@ impl App {
             }
 
             EventReaction::DeleteTerminalView(view) => {
-                self.apply_delete_terminal_view(*view);
+                self.apply_delete_terminal_view(&view);
             }
 
             EventReaction::ServerFlipPreflightReady {
@@ -1644,7 +1644,7 @@ impl App {
         }
     }
 
-    fn apply_delete_terminal_view(&mut self, view: DeleteTerminalView) {
+    fn apply_delete_terminal_view(&mut self, view: &DeleteTerminalView) {
         let shown = self.active_terminal_id.as_deref() == Some(view.terminal_id.as_str());
         self.rebuild_left_items();
         if shown {
@@ -1657,9 +1657,6 @@ impl App {
                 self.fullscreen_overlay = FullscreenOverlay::None;
             }
             self.land_beside_a_closed_terminal(&view.terminal_id);
-        }
-        if let Some(label) = view.label {
-            self.set_info(dux_core::engine::closed_terminal_notice(&label));
         }
     }
 

@@ -875,6 +875,7 @@ pub(crate) fn agent_state_word(
         RowState::Idle => "Idle",
         RowState::Detached => "Detached",
         RowState::Exited => "Exited",
+        RowState::Closing => "Closing",
     }
 }
 
@@ -896,7 +897,8 @@ fn agent_row_mark(
         | RowState::Failed
         | RowState::Idle
         | RowState::Detached
-        | RowState::Exited => AgentRowMark::Steady,
+        | RowState::Exited
+        | RowState::Closing => AgentRowMark::Steady,
     }
 }
 
@@ -15470,7 +15472,11 @@ impl App {
             dux_core::pty_owners::RowKey::Terminal(_)
         );
         TerminalRowContent {
-            facts: dux_core::row_state::TerminalRowFacts { working, typing },
+            facts: dux_core::row_state::TerminalRowFacts {
+                working,
+                typing,
+                closing: false,
+            },
             spinner,
             display_title: row.display_title.as_deref(),
             owner_name: &row.owner_name,
@@ -19073,6 +19079,7 @@ mod tests {
                         facts: dux_core::row_state::TerminalRowFacts {
                             working: true,
                             typing: false,
+                            closing: false,
                         },
                         spinner: '⠇',
                         display_title: Some("cargo test"),
@@ -19154,6 +19161,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: false,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⡆',
                 display_title: None,
@@ -19193,6 +19201,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: true,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⠇',
                 display_title: Some("cargo test"),
@@ -19246,6 +19255,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: true,
                     typing: true,
+                    closing: false,
                 },
                 spinner: '⠋',
                 display_title: Some("vim"),
@@ -19283,6 +19293,7 @@ mod tests {
                 facts: dux_core::row_state::TerminalRowFacts {
                     working: false,
                     typing: false,
+                    closing: false,
                 },
                 spinner: '⡆',
                 display_title: None,
@@ -26902,6 +26913,7 @@ mod tests {
                     facts: dux_core::row_state::TerminalRowFacts {
                         working: false,
                         typing: false,
+                        closing: false,
                     },
                     spinner: '⡆',
                     display_title: None,

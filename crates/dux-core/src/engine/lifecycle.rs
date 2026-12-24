@@ -252,6 +252,9 @@ pub struct TerminatingPty {
     /// The agent this PTY belonged to, captured when it started terminating.
     /// `None` for a project or standalone terminal.
     pub owner: Option<TerminatingOwner>,
+    /// What a surface draws in its place, set only when a person closed this
+    /// very terminal or tab.
+    pub closing: Option<super::ClosingShell>,
     /// Declared LAST so it fires after `client` has dropped. See
     /// [`PtyGoneNotice`].
     pub gone: PtyGoneNotice,
@@ -265,6 +268,7 @@ impl std::fmt::Debug for TerminatingPty {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("owner", &self.owner)
+            .field("closing", &self.closing)
             .field("gone", &self.gone)
             .finish_non_exhaustive()
     }
@@ -680,14 +684,14 @@ pub enum ForceDetachOutcome {
 }
 
 /// What one [`Engine::reap_terminating_ptys`] pass produced: worktree removals
-/// that may run now, and the finals that retire completed detaches' spinners.
+/// that may run now, and the finals that retire completed detaches' and closes' spinners.
 #[derive(Debug, Default)]
 pub struct ReapedTerminations {
     /// Worktree removals that may run now that their agent's processes are
     /// gone.
     pub removals: Vec<DeferredWorktreeRemoval>,
-    /// The finals of detach requests whose last process is gone.
-    pub detach_finals: Vec<crate::engine::ResolvedFinal>,
+    /// The finals of detaches and closes whose last process is gone.
+    pub finals: Vec<crate::engine::ResolvedFinal>,
 }
 
 /// The status key correlating a detach request's busy with the reaper's final.
@@ -1373,8 +1377,38 @@ impl Engine {
         &mut self,
         terminal_id: &str,
     ) -> Option<(String, crate::pty::SignalTargets)> {
+        self.move_terminal_to_terminating(terminal_id, super::closing::ClosedBy::Owner)
+    }
+
+    /// A person's close of terminal `terminal_id`: `SIGTERMed` and moved into the
+    /// terminating set as Closing, still a tab of its row until it is reaped.
+    pub(crate) fn begin_person_close_terminal(&mut self, terminal_id: &str) -> Option<String> {
+        let (label, targets) =
+            self.move_terminal_to_terminating(terminal_id, super::closing::ClosedBy::Person)?;
+        targets.terminate();
+        Some(label)
+    }
+
+    fn move_terminal_to_terminating(
+        &mut self,
+        terminal_id: &str,
+        by: super::closing::ClosedBy,
+    ) -> Option<(String, crate::pty::SignalTargets)> {
         let term = self.companion_terminals.remove(terminal_id)?;
-        self.clear_terminal_runtime(terminal_id);
+        let by_person = by == super::closing::ClosedBy::Person;
+        let closing = by_person.then(|| {
+            super::ClosingShell::Terminal(super::ClosingTerminal {
+                owner: term.owner.clone(),
+                label: term.label.clone(),
+                sort_order: term.sort_order,
+                created_at: term.created_at,
+            })
+        });
+        if by_person {
+            self.forget_terminal_activity(terminal_id);
+        } else {
+            self.clear_terminal_runtime(terminal_id);
+        }
         let label = term.label.clone();
         let owner = match term.owner.as_ref() {
             crate::model::TerminalOwnerRef::Session(session_id) => Some(TerminatingOwner {
@@ -1393,6 +1427,7 @@ impl Engine {
             id: terminal_id.to_string(),
             label: label.clone(),
             owner,
+            closing,
             gone: PtyGoneNotice::default(),
         });
         Some((label, targets))
@@ -1406,7 +1441,19 @@ impl Engine {
         label: String,
         owner: Option<TerminatingOwner>,
     ) -> bool {
-        match self.move_provider_to_terminating(tab_id, label, owner) {
+        self.begin_close_provider_as(tab_id, label, owner, None)
+    }
+
+    /// [`Self::begin_close_provider`] with what a surface draws in the tab's
+    /// place, `Some` only for a person's close of that very tab.
+    pub(crate) fn begin_close_provider_as(
+        &mut self,
+        tab_id: &TabIdRef,
+        label: String,
+        owner: Option<TerminatingOwner>,
+        closing: Option<super::ClosingShell>,
+    ) -> bool {
+        match self.move_provider_to_terminating_as(tab_id, label, owner, closing) {
             Some(targets) => {
                 targets.terminate();
                 true
@@ -1423,6 +1470,16 @@ impl Engine {
         label: String,
         owner: Option<TerminatingOwner>,
     ) -> Option<crate::pty::SignalTargets> {
+        self.move_provider_to_terminating_as(tab_id, label, owner, None)
+    }
+
+    fn move_provider_to_terminating_as(
+        &mut self,
+        tab_id: &TabIdRef,
+        label: String,
+        owner: Option<TerminatingOwner>,
+        closing: Option<super::ClosingShell>,
+    ) -> Option<crate::pty::SignalTargets> {
         let client = self.providers.remove(tab_id)?;
         let targets = client.signal_targets();
         let deadline = Instant::now() + self.individual_close_grace();
@@ -1433,6 +1490,7 @@ impl Engine {
             id: tab_id.as_str().to_string(),
             label,
             owner,
+            closing,
             gone: PtyGoneNotice::default(),
         });
         Some(targets)
@@ -1728,7 +1786,7 @@ impl Engine {
 
         // Detach barrier: one request covers every tab the agent had, so its outcome
         // waits for the LAST and a force-close anywhere makes the whole one forced.
-        let mut detach_finals = Vec::new();
+        let mut finals = Vec::new();
         if !self.pending_detachments.is_empty() {
             for id in &reaped_ids {
                 for detach in &mut self.pending_detachments {
@@ -1759,7 +1817,7 @@ impl Engine {
                 } else {
                     crate::engine::Final::clear()
                 };
-                detach_finals.push(
+                finals.push(
                     crate::engine::ResolvedFinal::new(
                         detach_status_key(&detach.session_id),
                         outcome,
@@ -1769,10 +1827,11 @@ impl Engine {
             }
             self.pending_detachments = still_pending;
         }
+        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids));
 
         ReapedTerminations {
             removals: dispatch,
-            detach_finals,
+            finals,
         }
     }
 
@@ -9051,6 +9110,7 @@ mod tests {
             id: "t1".to_string(),
             label: "scratch".to_string(),
             owner: None,
+            closing: None,
             gone: crate::engine::PtyGoneNotice::default(),
         });
 
@@ -9074,7 +9134,7 @@ mod tests {
             Vec::<crate::engine::lifecycle::DeferredWorktreeRemoval>::new()
         );
         assert_eq!(
-            reaped.detach_finals,
+            reaped.finals,
             Vec::<crate::engine::status_op::ResolvedFinal>::new()
         );
     }
@@ -9436,6 +9496,7 @@ mod tests {
                 session_id: "s1".to_string(),
                 provider: Some(crate::model::ProviderKind::new("codex")),
             }),
+            closing: None,
             gone: crate::engine::PtyGoneNotice::default(),
         });
 
@@ -9548,6 +9609,7 @@ mod tests {
                 id: id.to_string(),
                 label: "feat".to_string(),
                 owner: None,
+                closing: None,
                 gone: crate::engine::PtyGoneNotice::default(),
             });
         }
@@ -9664,8 +9726,8 @@ mod tests {
         let deadline = Instant::now() + within;
         loop {
             let reaped = engine.reap_terminating_ptys();
-            if !reaped.detach_finals.is_empty() {
-                return reaped.detach_finals;
+            if !reaped.finals.is_empty() {
+                return reaped.finals;
             }
             assert!(
                 Instant::now() < deadline,
@@ -9801,8 +9863,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let finals = loop {
             let reaped = engine.reap_terminating_ptys();
-            if !reaped.detach_finals.is_empty() {
-                break reaped.detach_finals;
+            if !reaped.finals.is_empty() {
+                break reaped.finals;
             }
             assert!(Instant::now() < deadline, "the detached agent never reaped");
             sleep(Duration::from_millis(20));
@@ -9847,7 +9909,7 @@ mod tests {
 
         // Nothing is due before the deadline: the child is alive and ignoring.
         assert!(
-            engine.reap_terminating_ptys().detach_finals.is_empty(),
+            engine.reap_terminating_ptys().finals.is_empty(),
             "the outcome must wait out the grace, not pre-empt it"
         );
 

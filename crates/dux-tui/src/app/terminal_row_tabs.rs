@@ -332,10 +332,7 @@ mod tests {
     }
 
     fn tabs(app: &App, row: &str) -> Vec<String> {
-        app.engine
-            .terminal_rows
-            .get(row)
-            .map_or_else(Vec::new, |row| row.tabs.clone())
+        app.open_terminal_row_tabs(row)
     }
 
     fn draw(app: &mut App) -> String {
@@ -619,7 +616,7 @@ mod tests {
         let (mut app, row) = app_with_a_terminal_row(1);
         app.execute_command("close-tab").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
-        assert!(app.engine.terminal_rows.get(&row).is_none());
+        assert!(app.engine.terminal_row_is_closing(&row));
         assert_eq!(terminal_items(&app), Vec::<usize>::new());
     }
 
@@ -638,7 +635,7 @@ mod tests {
 
         app.execute_command("close-terminal-tabs").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
-        assert!(app.engine.terminal_rows.get(&row).is_none());
+        assert!(app.engine.terminal_row_is_closing(&row));
         assert_eq!(terminal_items(&app), Vec::<usize>::new());
         assert!(
             status(&app).contains("its other 2 tabs"),

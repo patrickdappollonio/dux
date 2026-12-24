@@ -269,6 +269,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         pending_group_removals: Vec::new(),
         pending_folder_removals: Vec::new(),
         pending_detachments: Vec::new(),
+        pending_closes: Vec::new(),
         pending_tab_restarts: Vec::new(),
         project_writes_in_flight: 0,
         unsaved_branch_drifts: std::collections::HashMap::new(),

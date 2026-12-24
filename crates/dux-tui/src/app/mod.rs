@@ -5507,6 +5507,7 @@ impl App {
             pending_group_removals: Vec::new(),
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
+            pending_closes: Vec::new(),
             pending_tab_restarts: Vec::new(),
             project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
@@ -8170,10 +8171,11 @@ impl App {
                 Some((first.clone(), row.to_string()))
             })
             .collect();
-        // A row that closed has no tab left to show.
+        // A row that closed, or whose every tab is closing, has no tab left to show.
         let engine = &self.engine;
         self.terminal_row_shown.retain(|row, _| {
-            engine.terminal_rows.get(row).is_some() || engine.companion_terminals.contains_key(row)
+            (engine.terminal_rows.get(row).is_some() && !engine.terminal_row_is_closing(row))
+                || engine.companion_terminals.contains_key(row)
         });
         self.left_list.built = true;
         self.ensure_selectable_left_item();
@@ -8461,7 +8463,7 @@ impl App {
     }
 
     /// `row` as the list names it now. A terminal row is named by its first
-    /// tab, so when that tab closed or moved the row goes by its new first tab.
+    /// open tab, so when that tab closed or moved the row goes by its new first open tab.
     fn terminal_row_moved_to(&self, row: LeftRow) -> LeftRow {
         let LeftRow::Terminal(first) = &row else {
             return row;
@@ -8472,7 +8474,12 @@ impl App {
         self.left_terminal_rows
             .get(first)
             .and_then(|row_id| self.engine.terminal_rows.get(row_id))
-            .and_then(|moved| moved.tabs.first())
+            .and_then(|moved| {
+                moved
+                    .tabs
+                    .iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+            })
             .map_or(row, |first| LeftRow::Terminal(first.clone()))
     }
 
@@ -9259,15 +9266,20 @@ impl App {
         self.engine.companion_terminals.len()
     }
 
-    /// The project and standalone terminal rows of the agents list, each by its first tab, in the
-    /// rows' own order; the list orders them with the agents.
+    /// The project and standalone terminal rows of the agents list, each by its first open tab,
+    /// in the rows' own order; the list orders them with the agents.
     pub(crate) fn list_terminal_ids(&self) -> Vec<String> {
         let mut rows: Vec<(u64, String)> = self
             .engine
             .terminal_rows
             .iter()
-            .filter_map(|(_, row)| Some((row.sort_order, row.tabs.first()?.clone())))
-            .filter(|(_, first)| self.engine.companion_terminals.contains_key(first))
+            .filter_map(|(_, row)| {
+                let first = row
+                    .tabs
+                    .iter()
+                    .find(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))?;
+                Some((row.sort_order, first.clone()))
+            })
             .collect();
         // A list terminal the engine put in no row stands as a row of its own.
         rows.extend(

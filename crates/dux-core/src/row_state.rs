@@ -4,8 +4,8 @@
 use crate::engine::tab_status::TurnFailure;
 use crate::model::SessionStatus;
 
-/// A row's resolved state, in priority order. Terminals produce only `Typing`,
-/// `Busy` and `Idle`, since a live PTY cannot be detached or exited.
+/// A row's resolved state, in priority order. Terminals produce only `Closing`,
+/// `Typing`, `Busy` and `Idle`, since a live PTY cannot be detached or exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
     /// The agent is asking for attention.
@@ -24,6 +24,8 @@ pub enum RowState {
     Detached,
     /// The agent's provider exited on its own.
     Exited,
+    /// A person closed it and its program has not exited yet.
+    Closing,
 }
 
 /// What an agent row's live state is decided from, beside its status.
@@ -46,6 +48,8 @@ pub struct TerminalRowFacts {
     pub working: bool,
     /// Someone is typing into it.
     pub typing: bool,
+    /// Every tab of it is closing.
+    pub closing: bool,
 }
 
 /// The agent-row state ladder: needs-attention wins, then a failure nobody has
@@ -74,11 +78,17 @@ pub fn agent_row_state(status: SessionStatus, facts: AgentRowFacts) -> RowState 
     }
 }
 
-/// The terminal-row state ladder: typing outranks busy (running) outranks idle.
-/// A terminal has no needs-attention/detached/exited states.
+/// The terminal-row state ladder: closing outranks typing outranks busy
+/// (running) outranks idle. A terminal has no needs-attention/detached/exited states.
 pub fn terminal_row_state(facts: TerminalRowFacts) -> RowState {
-    let TerminalRowFacts { working, typing } = facts;
-    if typing {
+    let TerminalRowFacts {
+        working,
+        typing,
+        closing,
+    } = facts;
+    if closing {
+        RowState::Closing
+    } else if typing {
         RowState::Typing
     } else if working {
         RowState::Busy
@@ -251,21 +261,24 @@ mod tests {
         assert_eq!(
             terminal_row_state(TerminalRowFacts {
                 working: false,
-                typing: false
+                typing: false,
+                closing: false,
             }),
             RowState::Idle
         );
         assert_eq!(
             terminal_row_state(TerminalRowFacts {
                 working: true,
-                typing: false
+                typing: false,
+                closing: false,
             }),
             RowState::Busy
         );
         assert_eq!(
             terminal_row_state(TerminalRowFacts {
                 working: false,
-                typing: true
+                typing: true,
+                closing: false,
             }),
             RowState::Typing
         );
@@ -273,9 +286,19 @@ mod tests {
         assert_eq!(
             terminal_row_state(TerminalRowFacts {
                 working: true,
-                typing: true
+                typing: true,
+                closing: false,
             }),
             RowState::Typing
+        );
+        // A row whose every tab is closing reads Closing, whatever it last did.
+        assert_eq!(
+            terminal_row_state(TerminalRowFacts {
+                working: true,
+                typing: true,
+                closing: true,
+            }),
+            RowState::Closing
         );
     }
 }

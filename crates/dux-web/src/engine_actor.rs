@@ -3599,9 +3599,9 @@ impl EngineService {
         for removal in reaped.removals {
             let _busy = engine.dispatch_deferred_worktree_removal(removal);
         }
-        // A detach spinner is retired by what happened to the child, not by a timer:
-        // only the reaper knows whether the agent went on its own or was forced.
-        for outcome in reaped.detach_finals {
+        // A detach's or a close's spinner is retired by what happened to the child, not
+        // by a timer: only the reaper knows whether it went on its own or was forced.
+        for outcome in reaped.finals {
             self.note_mutation();
             for status in dux_core::wire::wire_statuses_from_reaction(&outcome.into_reaction()) {
                 let _ = self.status.send(status);

@@ -1567,10 +1567,17 @@ impl Engine {
             foreground_cmd: t.foreground_cmd.clone(),
             sort_order: row.map_or(t.sort_order, |(_, row)| row.sort_order),
             list_after: row.and_then(|(_, row)| row.list_after.clone()),
-            row: row.map(|(row_id, row)| TerminalRowPlaceView {
-                id: row_id.to_string(),
-                tab_index: row.tabs.iter().position(|tab| tab == id).unwrap_or(0),
-                tab_count: row.tabs.len(),
+            row: row.map(|(row_id, row)| {
+                let open: Vec<&String> = row
+                    .tabs
+                    .iter()
+                    .filter(|tab| self.companion_terminals.contains_key(tab.as_str()))
+                    .collect();
+                TerminalRowPlaceView {
+                    id: row_id.to_string(),
+                    tab_index: open.iter().position(|tab| *tab == id).unwrap_or(0),
+                    tab_count: open.len(),
+                }
             }),
             created_at: t.created_at.to_rfc3339(),
             // The wall clock of the last activity, recorded when it happened so every

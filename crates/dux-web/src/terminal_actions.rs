@@ -448,7 +448,10 @@ async fn delete_terminal_row(
     if let Err(response) = open_terminal_row(&state, &row).await {
         return *response;
     }
-    let command = WireCommand::DeleteTerminalRow { row_id: row };
+    let command = WireCommand::DeleteTerminalRow {
+        row_id: row,
+        force: false,
+    };
     dispatch_close(&state, command, &headers, &operation, &force, &client).await
 }
 
@@ -462,7 +465,10 @@ async fn dispatch_delete(
     force: &ForceConnectedQuery,
     client: &crate::server::SocketClient,
 ) -> Response {
-    let command = WireCommand::DeleteTerminal { terminal_id: tid };
+    let command = WireCommand::DeleteTerminal {
+        terminal_id: tid,
+        force: false,
+    };
     dispatch_close(state, command, headers, operation, force, client).await
 }
 

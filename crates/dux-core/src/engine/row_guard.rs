@@ -234,8 +234,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         } => recreate_row_change(session_id, (*restart_tabs).into()),
         // Ends the programs it names, each in the agent or terminal it runs under.
         WireCommand::StopProgramsAndDeleteWorktree { target } => programs_row_change(target),
-        WireCommand::DeleteTerminal { terminal_id } => RowChange::Pty(terminal_id.clone()),
-        WireCommand::DeleteTerminalRow { row_id }
+        WireCommand::DeleteTerminal { terminal_id, .. } => RowChange::Pty(terminal_id.clone()),
+        WireCommand::DeleteTerminalRow { row_id, .. }
         | WireCommand::ReorderTerminalRowTabs { row_id, .. } => {
             RowChange::TerminalRow(row_id.clone())
         }

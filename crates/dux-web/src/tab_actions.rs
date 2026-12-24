@@ -254,6 +254,7 @@ async fn delete_tab(
     let command = WireCommand::CloseAgentTab {
         session_id: id.clone(),
         tab_id: tab,
+        force: false,
     };
     let result = match dispatch_guarded(
         &state,
