@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { RetryButton } from "@/components/ui/retry-button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
-import { apiFetch, isAuthInterruption } from "@/lib/apiFetch"
+import { isAuthInterruption } from "@/lib/apiFetch"
 import type { MediaFacts } from "@/lib/editorStatus"
 import type { MediaKind } from "@/lib/mediaKinds"
 import {
@@ -47,6 +47,7 @@ import {
   type PlayerTrouble,
 } from "@/lib/mediaPlayer"
 import { chip, prose, renderProse, type Prose } from "@/lib/prose"
+import { send, type Outcome } from "@/lib/reply"
 import { cn } from "@/lib/utils"
 
 interface MediaPlayerProps {
@@ -81,18 +82,27 @@ function baseName(path: string): string {
 // MediaError's code for a download that broke off.
 const MEDIA_ERR_NETWORK = 2
 
+// How long the player waits for dux to say what became of the file.
+const CHECK_TIMEOUT_MS = 10_000
+
 // Asks dux for the file's first byte: whether it is still there, and which
 // version it is now.
 async function checkMediaFile(src: string): Promise<MediaFileCheck> {
-  let resp: Response
+  let outcome: Outcome
   try {
-    resp = await apiFetch(src, { headers: { Range: "bytes=0-0" }, cache: "no-store" })
+    outcome = await send("GET", src, {
+      change: false,
+      headers: { Range: "bytes=0-0" },
+      timeoutMs: CHECK_TIMEOUT_MS,
+    })
   } catch (e) {
-    return { kind: isAuthInterruption(e) ? "signedOut" : "unreachable" }
+    if (isAuthInterruption(e)) return { kind: "signedOut" }
+    throw e
   }
-  if (resp.status === 401) return { kind: "signedOut" }
-  if (resp.status === 404) return { kind: "gone" }
-  return { kind: "file", version: resp.ok ? resp.headers.get("etag") : null }
+  if (outcome.kind === "no-answer") return { kind: "unreachable" }
+  if (outcome.kind === "auth") return { kind: "signedOut" }
+  if (outcome.reason === "unknown") return { kind: "gone" }
+  return { kind: "file", version: outcome.taken ? (outcome.reply.headers?.get("etag") ?? null) : null }
 }
 
 function PlayerAttempt({
