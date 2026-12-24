@@ -12,6 +12,9 @@ const LONG = "0123456789".repeat(10)
 const BLOCK = String.raw`\342\226\210`
 const CHECK = String.raw`\342\234\223`
 const MARKED = "✓ check mark"
+const WIDE = String.raw`\344\270\255`
+// A wide character, two cells, before a blank and a word.
+const WIDE_ROW = "中 wide"
 // The blocks' row as its text starts, and the column after its last character.
 const BLOCK_ROW = "█ █"
 const ROW_ENDS = { [BLOCK_ROW]: 9 }
@@ -19,8 +22,9 @@ const ROW_ENDS = { [BLOCK_ROW]: 9 }
 // holding this long line and the terminal has its full height again.
 // Content starts on the fifth row, below the pane's flap. The blocks are at
 // columns 0, 2, and 4 to 6 (three beside each other), 8, with spaces between;
-// the row after them starts with a check mark, a glyph, before a run of letters.
-const PROGRAM = String.raw`sleep 1; stty size > ${SIZE}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\n${CHECK} check mark\nend\n'; touch ${READY}`
+// the row after them starts with a check mark, a glyph, before a run of letters,
+// and the next one with a wide character.
+const PROGRAM = String.raw`sleep 1; stty size > ${SIZE}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\n${CHECK} check mark\n${WIDE} wide\nend\n'; touch ${READY}`
 // How much brighter than one highlight a pixel over plain background may read
 // (of 255) before it counts as two highlights over each other.
 const BRIGHTER = 4
@@ -225,15 +229,16 @@ async function edges(ctx, H, dev, grid, scale) {
     const wantLeft = found.blocks.find((b) => Math.abs(b[0] - (boxes.left + from * cellW) * scaleToPx) <= 3)
     const wantRight = found.blocks.find((b) => Math.abs(b[1] - (boxes.left + (to + 1) * cellW) * scaleToPx) <= 3)
     H.expect(wantLeft && wantRight, `the drawn blocks ${tag} should start at column ${from} and end after column ${to}; the picture shows runs ${JSON.stringify(found.blocks)}`)
-    if (blank !== null) full = found.selectedAcross[probeX - found.bandLeft]
-    H.expect(full > 20, `the highlight over a blank cell ${tag} should be visible against the background; it reads ${full}`)
+    if (blank !== null) full = found.selectedAcross[probeX - found.bandLeft] - found.plainAcross[probeX - found.bandLeft]
+    H.expect(full > 20, `the highlight over a blank cell ${tag} should be visible against the background; it adds ${full}`)
     // The highlight's right end lies over plain background, where a pixel it
-    // half covers reads half of the full highlight, so its overshoot past the
-    // block is the coverage added up rather than the number of pixels touched.
+    // half covers gains half of what the full highlight adds, so its overshoot
+    // past the block is the coverage added up rather than the number of pixels
+    // touched.
     let over = 0
     for (let x = wantRight[1]; x < wantRight[1] + 8; x++) {
       const at = x - found.bandLeft
-      if (found.plainAcross[at] < 10) over += Math.min(1, found.selectedAcross[at] / full)
+      if (found.plainAcross[at] < 10) over += Math.min(1, Math.max(0, found.selectedAcross[at] - found.plainAcross[at]) / full)
     }
     const left = Math.abs(found.highlight[0] - wantLeft[0])
     const short = Math.max(0, wantRight[1] - found.highlight[1])
@@ -254,20 +259,23 @@ async function edges(ctx, H, dev, grid, scale) {
   return problems.length ? problems.join("; ") : null
 }
 
-// Selections that end inside a row, run across rows and start on a glyph before
-// a run: the highlight over the cells past each selected row's last selected
-// cell (none, the blank after a line's last character included), and the
-// brightest pixel of plain background under the highlight (one highlight's,
-// never two over each other). What one highlight reads is taken from the first
-// selection, in the blank between its two words, which lies inside one item.
+// Selections that end inside a row, run across rows, start on a glyph before a
+// run, and cover a wide character alone: the highlight over the cells past each
+// selected row's last selected cell (none, the blank after a line's last
+// character included), the most the highlight adds to a pixel of plain
+// background (one highlight's, never two over each other), and for the wide
+// character where its highlight starts and stops (on its two cells' edges). What
+// one highlight adds is taken from the first selection, in the blank between its
+// two words, which lies inside one item.
 async function outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plain, scale }) {
   const tag = `at scale ${scale}`
   const x = (col) => Math.round((boxes.left + col * cellW) * ratio)
   const problems = []
   let one = null
-  for (const { what, from, to } of [
+  for (const { what, from, to, edges } of [
     { what: "two words of a line", from: ["plain text", 0], to: ["plain text", 9] },
     { what: "the blocks' row and the check mark's row", from: [BLOCK_ROW, 0], to: [MARKED, MARKED.length - 1] },
+    { what: "a wide character", from: [WIDE_ROW, 0], to: [WIDE_ROW, 1], edges: true },
   ]) {
     const rows = await selectCells(dev.page, from[0], from[1], to[0], to[1])
     H.expect(rows !== null, `the rows to select for ${what} ${tag} should be on the screen`)
@@ -284,18 +292,24 @@ async function outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plai
         left: x(row === rows[0] ? from[1] : 0),
         end: x(end),
         right: Math.round((boxes.left + boxes.width) * ratio),
+        edges: edges === true,
       })
     }
     // The blank at column 5 of "plain text line", in the middle of its row.
     const probe = { x: Math.round((boxes.left + 5.5 * cellW) * ratio), y: Math.round((boxes.top + (rows[0] + 0.5) * cellH) * ratio) }
     const found = await S.highlightOutside(dev.page, plain, selected, bands, one, probe)
     one = found.one
-    H.expect(one > 20, `the highlight over the blank between two words ${tag} should be visible against the background; it reads ${one}`)
+    H.expect(one > 20, `the highlight over the blank between two words ${tag} should be visible against the background; it adds ${one}`)
     found.rows.forEach((f, i) => {
       const b = bands[i]
-      ctxLog(ctx, scale, `selecting ${what}, row ${b.row}: ${f.past.toFixed(2)} device px of highlight past its last selected cell${f.pastAt === null ? "" : ` (from x ${f.pastAt}, the cell edge at ${b.end})`}, brightest background under it ${f.brightest.toFixed(1)} against one highlight's ${one.toFixed(1)}`)
+      ctxLog(ctx, scale, `selecting ${what}, row ${b.row}: ${f.past.toFixed(2)} device px of highlight past its last selected cell${f.pastAt === null ? "" : ` (from x ${f.pastAt}, the cell edge at ${b.end})`}, most added over background ${f.brightest.toFixed(1)} against one highlight's ${one.toFixed(1)}`)
+      if (b.edges) {
+        ctxLog(ctx, scale, `selecting ${what}: highlight from x ${f.first} to ${f.last}, the cells from ${b.left} to ${b.end}`)
+        const off = f.first === null ? Infinity : Math.max(Math.abs(f.first - b.left), Math.abs(f.last - b.end))
+        if (off > LIMIT) problems.push(`selecting ${what} ${tag} should highlight its cells from x ${b.left} to ${b.end} within ${LIMIT} device pixel; the highlight runs from x ${f.first} to ${f.last}`)
+      }
       if (f.past > LIMIT) problems.push(`selecting ${what} ${tag} should highlight nothing past row ${b.row}'s last selected cell; ${f.past.toFixed(2)} device px of highlight lie past it, from x ${f.pastAt} where the cell ends at ${b.end}`)
-      if (f.brightest > one + BRIGHTER) problems.push(`selecting ${what} ${tag} should lay one highlight over each cell; at x ${f.brightestAt} of row ${b.row} plain background reads ${f.brightest.toFixed(1)} where one highlight reads ${one.toFixed(1)}, so two highlights lie over each other`)
+      if (f.brightest > one + BRIGHTER) problems.push(`selecting ${what} ${tag} should lay one highlight over each cell; at x ${f.brightestAt} of row ${b.row} plain background gains ${f.brightest.toFixed(1)} where one highlight adds ${one.toFixed(1)}, so two highlights lie over each other`)
     })
   }
   return problems
@@ -306,7 +320,7 @@ const ctxLog = (ctx, scale, line) => ctx.log(`scale ${scale}: ${line}`)
 
 module.exports = {
   protects:
-    "At device scales 2, 3 and 2.625 the select-text overlay's items and rows sit within one device pixel of the terminal's cells, a caret asked for at a cell's middle lands in that cell's item, a selection's highlight starts and ends within one device pixel of the drawn blocks, lies over no cell past a row's last selected cell and nowhere over another highlight, and copying a wrapped line gives the unwrapped line.",
+    "At device scales 2, 3 and 2.625 the select-text overlay's items and rows sit within one device pixel of the terminal's cells, a caret asked for at a cell's middle lands in that cell's item, a selection's highlight starts and ends within one device pixel of the drawn blocks and of a wide character's two cells, lies over no cell past a row's last selected cell and nowhere over another highlight, and copying a wrapped line gives the unwrapped line.",
   async run(ctx, H) {
     S.removeAfter(ctx, H, READY, SIZE)
     // Every scale is measured before the check says which failed, so the

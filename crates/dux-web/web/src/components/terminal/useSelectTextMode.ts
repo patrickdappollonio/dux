@@ -174,26 +174,34 @@ export interface SelectTextModePorts {
   termRef: RefObject<Terminal | null>
   hostRef: RefObject<HTMLDivElement | null>
   outputHoldRef: RefObject<OutputHold | null>
-  /** The message box's frame, whose own press handler leaves the mode; null
-   * while the pane shows none. */
-  messageBox?: () => HTMLElement | null
+  /** The pane's input rows (the terminal key row and the message box), whose
+   * own press handlers leave the mode; null while the pane shows none. */
+  inputRows?: () => HTMLElement | null
 }
 
 /** A popup's backdrop on its way out, which still takes presses while it fades. */
 const CLOSING_BACKDROP = '[data-slot$="-backdrop"][data-closed]'
 
-/** Whether a press landed on a closing popup's backdrop where it lies over `box`. */
-function pressSwallowedOver(event: PointerEvent, box: HTMLElement | null): boolean {
-  if (!box || !(event.target instanceof Element) || !event.target.matches(CLOSING_BACKDROP)) {
-    return false
-  }
-  const r = box.getBoundingClientRect()
-  return (
-    event.clientX >= r.left &&
-    event.clientX <= r.right &&
-    event.clientY >= r.top &&
-    event.clientY <= r.bottom
-  )
+/** The element of `rows` a press that a closing popup's backdrop took lies
+ * over, or null when the backdrop did not take it or it lies elsewhere. */
+function pressSwallowedOver(event: PointerEvent, rows: HTMLElement | null): Element | null {
+  const backdrop = event.target
+  if (!rows || !(backdrop instanceof Element) || !backdrop.matches(CLOSING_BACKDROP)) return null
+  const under = document
+    .elementsFromPoint(event.clientX, event.clientY)
+    .find((el) => el !== backdrop && !el.contains(backdrop))
+  return under !== undefined && rows.contains(under) ? under : null
+}
+
+/** Hands a press the backdrop took to the element it lay over, whose own
+ * handler leaves the mode and sends a key or focuses the message box. */
+function pressThrough(event: PointerEvent, under: Element) {
+  // The backdrop's own default would move focus off the message box again.
+  event.preventDefault()
+  under.dispatchEvent(new PointerEvent("pointerdown", event))
+  // A press straight on a text field focuses it by default, which a
+  // dispatched press does not do.
+  if (isTypingSurfaceElement(under) && under instanceof HTMLElement) under.focus()
 }
 
 export function useSelectTextMode({
@@ -202,7 +210,7 @@ export function useSelectTextMode({
   termRef,
   hostRef,
   outputHoldRef,
-  messageBox,
+  inputRows,
 }: SelectTextModePorts) {
   const [selecting, setSelecting] = useState<{
     id: string
@@ -315,11 +323,15 @@ export function useSelectTextMode({
     const stopFlapWatch = subscribeFlapHidden((folds) => {
       if (folds && flapHoldsControls()) leave()
     })
-    // The menu that turned the mode on fades out over a backdrop that takes a
-    // press meant for the message box under it, which would otherwise leave the
-    // mode on while the menu hands focus to that box.
+    // The menu that turned the mode on fades out over a backdrop that takes
+    // presses meant for the input rows under it, so the press is handed on
+    // here. Once faded, the menu gives focus back to its own trigger unless
+    // focus has moved meanwhile.
     const onPointerDown = (event: PointerEvent) => {
-      if (pressSwallowedOver(event, messageBox?.() ?? null)) leave()
+      const under = pressSwallowedOver(event, inputRows?.() ?? null)
+      if (under === null) return
+      pressThrough(event, under)
+      leave()
     }
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
@@ -335,7 +347,7 @@ export function useSelectTextMode({
       hold.onEnded(() => {})
       hold.release()
     }
-  }, [active, id, termRef, hostRef, outputHoldRef, messageBox])
+  }, [active, id, termRef, hostRef, outputHoldRef, inputRows])
 
   const selectedText = useCallback((): string | null => {
     const root = rootRef.current

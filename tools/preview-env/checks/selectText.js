@@ -206,12 +206,16 @@ async function highlightAgainstBlocks(page, plain, selected, band, probeX, block
 
 // Decodes two pictures taken at device resolution and says, for each row band
 // (device pixels, with `end` where the selection's highlight should stop), how
-// much highlight lies past `end` and how bright the highlight is over plain
-// background before it. Past `end` the highlight is added up as coverage, a
-// pixel it half covers counting half, against what one highlight reads over
-// plain background: `full`, or when it is null what the second picture reads at
-// `probe`, a point of plain background inside one item's highlight. Over plain
-// background a pixel that two highlight boxes cover reads brighter than that.
+// much highlight lies past `end` and how much the highlight adds over plain
+// background before it. Highlight is what the second picture adds to the first,
+// so a pixel of a letter that the selection leaves alone counts for nothing.
+// Past `end` it is added up as coverage, a pixel it half covers counting half,
+// against what one highlight adds over plain background: `full`, or when it is
+// null what the second picture adds at `probe`, a point of plain background
+// inside one item's highlight. Over plain background a pixel that two highlight
+// boxes cover gains more than that. A band marked `edges` also says where its
+// highlight starts and stops: the first and the last column, from 12 pixels
+// before `left`, where it covers half of a pixel or more.
 async function highlightOutside(page, plain, selected, bands, full, probe = null) {
   return page.evaluate(
     async (plainB64, selectedB64, rows, known, at) => {
@@ -229,16 +233,22 @@ async function highlightOutside(page, plain, selected, bands, full, probe = null
         const i = (y * img.width + x) * 4
         return 0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]
       }
-      const one = known ?? lum(s, at.x, at.y)
+      const added = (x, y) => lum(s, x, y) - lum(a, x, y)
+      const one = known ?? added(at.x, at.y)
+      // The most of one highlight that covers a pixel of plain background in column `x`.
+      const coverage = (x, inner) => {
+        let most = 0
+        for (let y = inner.top; y < inner.bottom; y++) {
+          if (lum(a, x, y) < 10) most = Math.max(most, Math.min(1, Math.max(0, added(x, y)) / one))
+        }
+        return most
+      }
       const report = rows.map((b) => {
         const inner = { top: b.top + 3, bottom: b.bottom - 3 }
         let past = 0
         let pastAt = null
         for (let x = b.end; x < b.right; x++) {
-          let most = 0
-          for (let y = inner.top; y < inner.bottom; y++) {
-            if (lum(a, x, y) < 10) most = Math.max(most, Math.min(1, lum(s, x, y) / one))
-          }
+          const most = coverage(x, inner)
           if (most > 0.05 && pastAt === null) pastAt = x
           past += most
         }
@@ -247,14 +257,23 @@ async function highlightOutside(page, plain, selected, bands, full, probe = null
         for (let x = b.left; x < b.end; x++) {
           for (let y = inner.top; y < inner.bottom; y++) {
             if (lum(a, x, y) >= 10) continue
-            const v = lum(s, x, y)
+            const v = added(x, y)
             if (v > brightest) {
               brightest = v
               brightestAt = x
             }
           }
         }
-        return { past, pastAt, brightest, brightestAt }
+        let first = null
+        let last = null
+        if (b.edges) {
+          for (let x = Math.max(0, b.left - 12); x < b.right; x++) {
+            if (coverage(x, inner) < 0.5) continue
+            if (first === null) first = x
+            last = x + 1
+          }
+        }
+        return { past, pastAt, brightest, brightestAt, first, last }
       })
       return { one, rows: report }
     },

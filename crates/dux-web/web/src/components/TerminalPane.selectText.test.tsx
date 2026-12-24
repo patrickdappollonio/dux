@@ -355,13 +355,15 @@ const rect = (left: number, top: number, width: number, height: number) =>
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect
 
 /// Layout as a browser would give it: the screen's box, and an overlay item as
-/// wide as its text, letter-spacing included only when the font obeys it.
+/// wide as its text, letter-spacing included in a run of several characters
+/// only when the font lays runs out to their cells.
 function layout(this: HTMLElement): DOMRect {
   if (this.classList.contains("xterm-screen")) {
     return rect(SCREEN.left, SCREEN.top, SCREEN.width, SCREEN.height)
   }
   if (this.dataset.kind !== undefined) {
-    const spacing = fits ? parseFloat(this.style.letterSpacing || "0") : 0
+    const obeyed = fits || (this.textContent ?? "").length === 1
+    const spacing = obeyed ? parseFloat(this.style.letterSpacing || "0") : 0
     return rect(0, 0, (this.textContent ?? "").length * (ADVANCE + spacing), 10)
   }
   return rect(0, 0, 0, 0)
@@ -523,18 +525,16 @@ function phone() {
 const overlay = () => document.querySelector<HTMLElement>("[data-testid='select-text-overlay']")
 
 /// A press on a menu's backdrop laid over the whole page, open or fading out,
-/// at a point over the message box's frame or above it. Returns the backdrop.
-function pressOnBackdrop({ closed, over }: { closed: boolean; over: boolean }): HTMLElement {
-  const frame = messageBox().parentElement!
-  Object.defineProperty(frame, "getBoundingClientRect", {
-    configurable: true,
-    value: () => rect(0, 500, 300, 40),
-  })
+/// at a point over `under`. Returns the backdrop.
+function pressOnBackdrop({ closed, under }: { closed: boolean; under: Element }): HTMLElement {
   const backdrop = document.createElement("div")
   backdrop.setAttribute("data-slot", "dropdown-menu-backdrop")
   backdrop.setAttribute(closed ? "data-closed" : "data-open", "")
   document.body.appendChild(backdrop)
-  fireEvent.pointerDown(backdrop, { pointerType: "touch", clientX: 150, clientY: over ? 520 : 200 })
+  const stack: Element[] = [backdrop]
+  for (let el: Element | null = under; el !== null; el = el.parentElement) stack.push(el)
+  document.elementsFromPoint = () => stack
+  fireEvent.pointerDown(backdrop, { pointerType: "touch", clientX: 150, clientY: 520 })
   return backdrop
 }
 const host = () => document.querySelector<HTMLElement>("[data-debug-box='xterm-host']")!
@@ -593,6 +593,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  Reflect.deleteProperty(document, "elementsFromPoint")
   vi.useRealTimers()
   cleanup()
   Object.defineProperty(window, "innerWidth", { value: desktopWidth, configurable: true })
@@ -693,6 +694,8 @@ describe("entering", () => {
     expect(row0).toHaveLength(10)
     expect(row0.every((el) => el.dataset.kind === "glyph")).toBe(true)
     expect(row0.map((el) => el.style.width)).toEqual(Array(10).fill("10px"))
+    // Each character's text, and so its highlight, fills its whole cell.
+    expect(row0.map((el) => el.getBoundingClientRect().width)).toEqual(Array(10).fill(10))
   })
 
   it("forwards nothing to a program that tracks the mouse", async () => {
@@ -961,11 +964,50 @@ describe("leaving", () => {
     expectLeft("later")
   })
 
-  it("on a press over the message box that the fading menu's backdrop takes", async () => {
+  it("on a press over the message box that the fading menu's backdrop takes, which focuses it", async () => {
     await entered()
-    const press = pressOnBackdrop({ closed: true, over: true })
+    const press = pressOnBackdrop({ closed: true, under: messageBox() })
     try {
       expectLeft("later")
+      expect(document.activeElement).toBe(messageBox())
+    } finally {
+      press.remove()
+    }
+  })
+
+  it("on a press over the message box's padding that the fading backdrop takes, which focuses it", async () => {
+    await entered()
+    const press = pressOnBackdrop({ closed: true, under: messageBox().parentElement! })
+    try {
+      expectLeft("later")
+      expect(document.activeElement).toBe(messageBox())
+    } finally {
+      press.remove()
+    }
+  })
+
+  it("on a press over a key of the key row that the fading backdrop takes, which is still sent", async () => {
+    await entered()
+    pty().sendInput.mockClear()
+    const press = pressOnBackdrop({ closed: true, under: screen.getByRole("button", { name: "Tab" }) })
+    try {
+      expectLeft("later")
+      const sent = pty().sendInput.mock.calls.map(([b]) => new TextDecoder().decode(b as Uint8Array))
+      expect(sent).toEqual(["\t"])
+    } finally {
+      press.remove()
+    }
+  })
+
+  it("on a press over Send that the fading backdrop takes, which still sends", async () => {
+    await entered()
+    fireEvent.change(messageBox(), { target: { value: "hi" } })
+    pty().sendInput.mockClear()
+    const press = pressOnBackdrop({ closed: true, under: screen.getByRole("button", { name: "Send" }) })
+    try {
+      expectLeft("later")
+      expect(pty().sendInput).toHaveBeenCalled()
+      expect(messageBox()).toHaveProperty("value", "")
     } finally {
       press.remove()
     }
@@ -1148,7 +1190,7 @@ describe("staying in the mode", () => {
 
   it("on a press on a fading backdrop away from the message box", async () => {
     await entered()
-    const press = pressOnBackdrop({ closed: true, over: false })
+    const press = pressOnBackdrop({ closed: true, under: host() })
     try {
       expect(overlay()).not.toBeNull()
     } finally {
@@ -1158,7 +1200,7 @@ describe("staying in the mode", () => {
 
   it("on a press over the message box that an open menu's backdrop takes to close it", async () => {
     await entered()
-    const press = pressOnBackdrop({ closed: false, over: true })
+    const press = pressOnBackdrop({ closed: false, under: messageBox() })
     try {
       expect(overlay()).not.toBeNull()
     } finally {

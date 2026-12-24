@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject } from "react"
+import { type ReactNode, type Ref, type RefObject } from "react"
 import { MonitorSmartphone } from "lucide-react"
 import { AccessoryBar } from "@/components/AccessoryBar"
 import { AGENT_PLACEHOLDER, ComposeBar, TERMINAL_PLACEHOLDER } from "@/components/ComposeBar"
@@ -321,6 +321,8 @@ type TerminalInputRowsProps = {
    * rows make, and at a press into the message box. A bare Escape from the
    * message box runs it in place of being sent, since it was pressed to stop selecting. */
   onUse?: () => void
+  /** Holds the element around both rows, which lays out as if absent. */
+  rowsRef?: Ref<HTMLDivElement>
 }
 
 export function TerminalInputRows({
@@ -330,6 +332,7 @@ export function TerminalInputRows({
   composeInputRef,
   kind,
   onUse,
+  rowsRef,
 }: TerminalInputRowsProps) {
   const used =
     <A extends unknown[], R>(run: (...args: A) => R) =>
@@ -338,7 +341,7 @@ export function TerminalInputRows({
       return run(...args)
     }
   return (
-    <>
+    <div ref={rowsRef} className="contents">
       {accessoryBarShown ? (
         <AccessoryBar
           onEsc={used(() => input.sendSeq(ESC))}
@@ -368,6 +371,6 @@ export function TerminalInputRows({
           }
         />
       ) : null}
-    </>
+    </div>
   )
 }

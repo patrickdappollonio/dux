@@ -111,11 +111,14 @@ async function scenario(ctx, H) {
   ctx.log("a press in the message box left the mode")
 
   // A press into the message box while the menu that turned the mode on still
-  // fades out lands on the menu's backdrop; it leaves the mode all the same.
+  // fades out lands on the menu's backdrop; it leaves the mode all the same and
+  // puts the cursor in the message box.
   await H.sleep(600)
   const swallowed = await pressWhileMenuFades(H, phone, box)
-  ctx.log(`a press over the message box ${swallowed.ms} ms after Select text landed on ${swallowed.target}`)
-  await H.until(() => overlayGone(phone.page), "the mode to end on a press over the message box that the fading menu's backdrop took", { timeout: 3000 })
+  ctx.log(`a press over the message box while the menu faded landed on ${swallowed.target}; the mode ended: ${swallowed.ended}; focus went to ${swallowed.focus}`)
+  H.expect(swallowed.target.startsWith("the closing"), `a press over the message box while the menu fades should land on the menu's closing backdrop; it landed on ${swallowed.target}`)
+  H.expect(swallowed.ended, "the mode should end on a press over the message box that the fading menu's backdrop took")
+  H.expect(swallowed.focus === "the message box", `a press over the message box that the fading menu's backdrop took should put the cursor in the message box; focus is on ${swallowed.focus}`)
   await H.sleep(300)
   const doneAfter = await phone.page.evaluate(() => document.querySelector('[data-testid="pane-select-done"]') !== null)
   H.expect(!doneAfter, "Copy and Done should leave the pane's cluster once a press the fading menu took ends the mode")
@@ -138,34 +141,56 @@ async function scenario(ctx, H) {
   ctx.log(`a watching phone's pane menu offers ${onCard.join(", ")}`)
 }
 
-// Chooses Select text and presses the message box at `box` at once, while the
-// menu still fades out, until the press lands on the menu's closing backdrop
-// (the press can come a moment late and find the backdrop gone). Says what the
-// press landed on and how long after Select text it came.
+// Chooses Select text and presses the message box at `box` while the menu fades
+// out. The fade is slowed to a minute and the fading sheet hidden, so the press
+// lands on the closing backdrop however long the press takes to arrive; then the
+// fade is finished. Says what the press landed on, whether the mode ended and
+// where focus is once the menu is gone.
 async function pressWhileMenuFades(H, dev, box) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await S.openPaneMenu(H, dev)
-    await H.press(dev, { name: "^Select text$", selector: "[role=menuitem]" })
-    const started = Date.now()
-    await dev.page.evaluate(() => {
-      window.__selectPressTarget = null
-      const note = (event) => {
-        const t = event.target
-        window.__selectPressTarget = t.matches('[data-slot$="-backdrop"][data-closed]')
-          ? `the closing ${t.dataset.slot}`
-          : `${t.tagName.toLowerCase()} ${t.dataset.slot || t.getAttribute("aria-label") || ""}`.trim()
-      }
-      document.addEventListener("pointerdown", note, { capture: true, once: true })
-    })
-    await dev.page.touchscreen.tap(box.x, box.y)
-    const ms = Date.now() - started
-    const target = await dev.page.evaluate(() => window.__selectPressTarget)
-    if (target && target.startsWith("the closing")) return { target, ms }
-    // The press reached the message box itself, which leaves the mode; try again.
-    await H.until(() => overlayGone(dev.page), `the mode to end on a press that landed on ${target}`)
-    await H.sleep(600)
-  }
-  H.fail("four presses on the message box right after Select text all came after the menu had faded, so none tried a press the fading menu took")
+  await dev.page.evaluate(() => {
+    const style = document.createElement("style")
+    style.id = "select-check-slow-fade"
+    style.textContent =
+      '[data-closed] { transition-duration: 60s !important; animation-duration: 60s !important; } [data-slot="dropdown-menu-content"][data-closed] { visibility: hidden !important; }'
+    document.head.appendChild(style)
+  })
+  await S.openPaneMenu(H, dev)
+  await H.press(dev, { name: "^Select text$", selector: "[role=menuitem]" })
+  await S.waitForOverlay(H, dev)
+  await H.waitFor(dev.page, () => document.querySelector('[data-slot$="-backdrop"][data-closed]') !== null, "the menu's backdrop to be fading out")
+  await dev.page.evaluate(() => {
+    window.__selectPressTarget = null
+    // The finger's own press, not one dux hands on to what lies under the backdrop.
+    const note = (event) => {
+      if (!event.isTrusted) return
+      document.removeEventListener("pointerdown", note, { capture: true })
+      const t = event.target
+      window.__selectPressTarget = t.matches('[data-slot$="-backdrop"][data-closed]')
+        ? `the closing ${t.dataset.slot}`
+        : `${t.tagName.toLowerCase()} ${t.dataset.slot || t.getAttribute("aria-label") || ""}`.trim()
+    }
+    document.addEventListener("pointerdown", note, { capture: true })
+  })
+  await dev.page.touchscreen.tap(box.x, box.y)
+  await H.sleep(300)
+  const found = await dev.page.evaluate(
+    (overlay) => ({ target: window.__selectPressTarget ?? "nothing", ended: document.querySelector(overlay) === null }),
+    S.OVERLAY,
+  )
+  await dev.page.evaluate(() => {
+    for (const animation of document.getAnimations()) animation.finish()
+    document.getElementById("select-check-slow-fade").remove()
+  })
+  await H.waitFor(dev.page, () => document.querySelector('[data-slot$="-backdrop"]') === null, "the menu's backdrop to be gone once its fade is finished")
+  // The menu hands focus back once it is gone, so focus is read after that.
+  await H.sleep(300)
+  found.focus = await dev.page.evaluate(() => {
+    const focused = document.activeElement
+    if (!focused || focused === document.body) return "nothing"
+    if (focused.matches('textarea[aria-label="Message"]')) return "the message box"
+    return `${focused.tagName.toLowerCase()} ${focused.getAttribute("aria-label") || ""}`.trim()
+  })
+  return found
 }
 
 // The computer's pane menu is the pane header's ⋯; the tab's own ⋯ has the same name.
@@ -190,6 +215,6 @@ const cellWidth = (page) =>
 
 module.exports = {
   protects:
-    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, even one the menu that turned the mode on takes while it fades out, and the entry is absent from the menu of a computer with no touch and of a pane the phone only watches.",
+    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, even one the menu that turned the mode on takes while it fades out, which also puts the cursor in the message box, and the entry is absent from the menu of a computer with no touch and of a pane the phone only watches.",
   run: scenario,
 }

@@ -16,15 +16,14 @@ import {
 
 import type { SelectSnapshot } from "./useSelectTextMode"
 
-/** What the browser's layout decided per row: each item's letter-spacing, and
- * whether a run missed its cells so the row is drawn as single items. */
+/** What the browser's layout decided per row: whether a run missed its cells
+ * so the row is drawn as single items, and the letter-spacing of each item
+ * drawn, null while a row just redrawn as single items waits to be measured. */
 interface RowFit {
-  spacing: number[]
   single: boolean
+  spacing: number[] | null
 }
 
-/** Invisible real text over the terminal's screen, so the device's own
- * selection, handles and Copy work on what the canvas shows. */
 export function SelectTextOverlay({
   snapshot,
   rootRef,
@@ -46,29 +45,34 @@ export function SelectTextOverlay({
 
   // Each item is measured bare, at the width of its own text, spaced out to its
   // cells and measured again; a row whose run still misses is redrawn as single
-  // items before the first paint.
+  // items, which are measured bare and spaced in turn, all before the first paint.
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
+    if (fits?.every((fit) => fit.spacing !== null)) return
     const ratio = window.devicePixelRatio || 1
     const measured = rows.map((row, r): RowFit => {
+      const prior = fits?.[r]
+      if (prior && prior.spacing !== null) return prior
+      const shown = prior?.single ? singleItems(row) : row
       const rowEl = root.children[r]
       const spacing: number[] = []
-      let single = false
-      row.items.forEach((item, i) => {
+      let misses = false
+      shown.items.forEach((item, i) => {
         const el = rowEl?.children[i]
         if (!(el instanceof HTMLElement)) return
         const bare = el.getBoundingClientRect().width
         spacing[i] = itemLetterSpacing(item, bare, pitch.cellWidth)
+        if (prior?.single || item.kind !== "run") return
         el.style.letterSpacing = `${spacing[i]}px`
-        if (item.kind !== "run") return
         const spaced = el.getBoundingClientRect().width
-        single ||= runMissesCells(spaced, item.cells, pitch.cellWidth, ratio)
+        misses ||= runMissesCells(spaced, item.cells, pitch.cellWidth, ratio)
       })
-      return { spacing, single }
+      if (prior?.single) return { single: true, spacing }
+      return misses ? { single: true, spacing: null } : { single: false, spacing }
     })
     setFitted({ rows, pitch, fits: measured })
-  }, [rows, pitch, rootRef])
+  }, [rows, pitch, rootRef, fits])
 
   return (
     <div
@@ -112,7 +116,7 @@ function OverlayRowView({
   return (
     <div data-row={index} style={{ top: span.start, height: span.size }}>
       {shown.items.map((item, i) => {
-        const spacing = fit && !fit.single ? fit.spacing[i] : undefined
+        const spacing = fit?.spacing?.[i]
         return (
           <span
             key={`${fit?.single ? "s" : "r"}${item.col}`}
@@ -120,7 +124,7 @@ function OverlayRowView({
             data-col={item.col}
             data-cells={item.cells}
             style={
-              fit === undefined
+              fit?.spacing == null
                 ? undefined
                 : {
                     marginLeft: spans[i].gap === 0 ? undefined : spans[i].gap,

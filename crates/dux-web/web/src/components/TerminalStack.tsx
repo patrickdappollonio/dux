@@ -730,17 +730,15 @@ function TerminalPart(props: TerminalPartProps) {
   const takeoverCard = cover.kind === "card" || rowWatched
 
   const selectOffered = hasTouch && onScreen && cover.kind === "none" && !rowWatched
-  const selectMessageBox = useCallback(
-    () => composeInputRef.current?.parentElement ?? null,
-    [composeInputRef],
-  )
+  const inputRowsRef = useRef<HTMLDivElement | null>(null)
+  const selectInputRows = useCallback(() => inputRowsRef.current, [])
   const selectText = useSelectTextMode({
     id,
     offered: selectOffered,
     termRef,
     hostRef,
     outputHoldRef,
-    messageBox: selectMessageBox,
+    inputRows: selectInputRows,
   })
   const {
     active: selecting,
@@ -859,6 +857,7 @@ function TerminalPart(props: TerminalPartProps) {
         kind={kind}
         // Output is paused while selecting, so a key or a send would look dead.
         onUse={selecting ? doneSelect : undefined}
+        rowsRef={inputRowsRef}
       />
     ) : null
   const area = stack?.inputArea ?? null
