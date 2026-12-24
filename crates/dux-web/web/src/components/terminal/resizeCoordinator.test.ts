@@ -246,7 +246,7 @@ describe("the resize coordinator's record of what the PTY was told", () => {
     expect(sent).toHaveLength(1)
     // xterm only fires onResize on a real change, but the debounce can be armed
     // by the observer too; the dedupe is what keeps a no-op fit off the wire.
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     vi.advanceTimersByTime(500)
     expect(sent).toHaveLength(1)
   })
@@ -490,7 +490,7 @@ describe("the resize coordinator's gesture hold", () => {
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
     const before = fit.fits
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     // Two direct sends through the two real paths that take one: a reopen's
     // first frame and a foreground return.
     coord.noteOpen(false)
@@ -498,7 +498,7 @@ describe("the resize coordinator's gesture hold", () => {
     coord.resyncToForeground()
     vi.advanceTimersByTime(200)
     expect(fit.fits).toBe(before)
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     expect(fit.fits).toBe(before + 1)
   })
@@ -511,14 +511,14 @@ describe("the resize coordinator's gesture hold", () => {
     term.buffer.active.type = "alternate"
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     // The parked jiggle, from a first open.
     coord.noteOpen(true)
     coord.firstFrameLanded()
     // A plain resize arriving behind it, from a foreground return.
     coord.resyncToForeground()
     vi.advanceTimersByTime(200)
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     // The jiggle survived: one column down, then back at the step.
     expect(sent).toEqual([{ rows: 24, cols: 79 }])
@@ -533,11 +533,11 @@ describe("the resize coordinator's gesture hold", () => {
     const { term, coord, sent } = setup()
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     term.regrid(30, 100)
     vi.advanceTimersByTime(500)
     expect(sent).toEqual([])
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     // Re-armed through the same debounce, so it is a settle window like any
     // other rather than an immediate send.
@@ -551,8 +551,8 @@ describe("the resize coordinator's gesture hold", () => {
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
     const before = fit.fits
-    coord.setHolding(true)
-    coord.setHolding(false)
+    coord.setHolding(true, "touch")
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     vi.advanceTimersByTime(500)
     expect(sent).toEqual([])
@@ -584,6 +584,67 @@ describe("the resize coordinator's holders", () => {
     expect(sent).toEqual([{ rows: 30, cols: 100 }])
     vi.advanceTimersByTime(500)
     expect(sent).toEqual([{ rows: 30, cols: 100 }])
+  })
+})
+
+describe("the resize coordinator while the output is held", () => {
+  it("holds a late font load's refit, then fits once after the release", () => {
+    const { term, fit, coord, sent } = setup()
+    coord.start(document.createElement("div"))
+    settleFirstFrame(coord, sent)
+    const before = fit.fits
+    coord.setHolding(true, "select")
+    fit.next = { rows: 30, cols: 100 }
+    coord.refitForFonts()
+    coord.refitForFonts()
+    expect(fit.fits).toBe(before)
+    expect(term.cols).toBe(80)
+    coord.setHolding(false, "select")
+    coord.flushHeld()
+    expect(fit.fits).toBe(before + 1)
+    expect({ rows: term.rows, cols: term.cols }).toEqual({ rows: 30, cols: 100 })
+  })
+
+  it("holds a watcher's font refit and shrink, then runs them once after the release", () => {
+    const { term, fit, coord, relayouts } = setup({ owner: false })
+    coord.start(document.createElement("div"))
+    relayouts.length = 0
+    coord.setHolding(true, "select")
+    fit.next = { rows: 30, cols: 100 }
+    coord.refitForFonts()
+    expect(fit.fits).toBe(0)
+    expect(relayouts).toEqual([])
+    coord.setHolding(false, "select")
+    coord.flushHeld()
+    expect(fit.fits).toBe(1)
+    expect(relayouts).toEqual([1])
+    expect({ rows: term.rows, cols: term.cols }).toEqual({ rows: 30, cols: 100 })
+  })
+
+  it("holds the fit after open, then fits once after the release", () => {
+    const { term, fit, coord } = setup()
+    coord.setHolding(true, "select")
+    fit.next = { rows: 30, cols: 100 }
+    coord.fitAfterOpen()
+    expect(fit.fits).toBe(0)
+    coord.setHolding(false, "select")
+    coord.flushHeld()
+    expect(fit.fits).toBe(1)
+    expect(term.cols).toBe(100)
+  })
+
+  it("holds a demoted pane's adoption of the driver's grid until the release", () => {
+    const { term, coord, setOwner } = setup({ owner: true })
+    coord.start(document.createElement("div"))
+    coord.noteRemoteGrid({ rows: 40, cols: 120 })
+    coord.setHolding(true, "select")
+    setOwner(false)
+    coord.applyViewerGrid()
+    expect(term.resizes).toBe(0)
+    expect(term.cols).toBe(80)
+    coord.setHolding(false, "select")
+    coord.flushHeld()
+    expect({ rows: term.rows, cols: term.cols }).toEqual({ rows: 40, cols: 120 })
   })
 })
 
@@ -628,13 +689,13 @@ describe("the resize coordinator's debounce hold", () => {
 
     // The finger lands before the debounce settles: the settle must defer to
     // the gesture rather than let the fit escape on its own.
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     fit.next = { rows: 30, cols: 100 }
     vi.advanceTimersByTime(500)
     expect(fit.fits).toBe(before)
     expect(sent).toEqual([])
 
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     expect(fit.fits).toBe(before + 1)
     // The send re-arms through the ordinary debounce, as the gesture hold has
@@ -719,10 +780,10 @@ describe("the resize coordinator's first-frame plan", () => {
     expect(sent).toEqual([{ rows: 24, cols: 79 }])
     // A gesture that starts INSIDE the jiggle window must not catch the
     // continuation's SIGWINCH mid-stream.
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     vi.advanceTimersByTime(60)
     expect(sent).toHaveLength(1)
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     expect(sent).toEqual([
       { rows: 24, cols: 79 },
@@ -751,11 +812,11 @@ describe("the resize coordinator's foreground re-assert", () => {
     const { coord, sent } = setup()
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
-    coord.setHolding(true)
+    coord.setHolding(true, "touch")
     coord.resyncToForeground()
     vi.advanceTimersByTime(500)
     expect(sent).toEqual([])
-    coord.setHolding(false)
+    coord.setHolding(false, "touch")
     coord.flushHeld()
     expect(sent).toEqual([{ rows: 24, cols: 80 }])
   })

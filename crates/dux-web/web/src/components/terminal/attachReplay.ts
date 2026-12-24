@@ -24,13 +24,16 @@ export type AttachReplayDeps = {
   holdCapBytes?: number
 }
 
-/** Why an output hold ended without a release. */
-export type OutputHoldEnd = "cap" | "reconnect"
+/** Why an output hold ended without a release: too much output, the
+ * terminal's first connection, or a reconnection. */
+export type OutputHoldEnd = "cap" | "connect" | "reconnect"
 
 /** Pauses what one terminal shows: while held, incoming bytes queue in order
  * and resizes wait; a release writes the queue and lets the resizes go. */
 export type OutputHold = {
-  hold: () => void
+  /** `settled` is called, while this hold lasts, once everything that arrived
+   * before it is drawn, a reconnect's replay in flight included. */
+  hold: (settled?: () => void) => void
   release: () => void
   held: () => boolean
   /** Registers the callback (last wins) told when the hold ended by itself,
@@ -43,6 +46,9 @@ export const OUTPUT_HOLD_CAP_BYTES = 4 * 1024 * 1024
 
 export type AttachReplay = {
   onBytes: (bytes: Uint8Array) => void
+  /** Runs `run` now, or while output is held, once the bytes held before it
+   * have parsed and before the ones held after it. A reconnect drops it. */
+  inOrder: (run: () => void) => void
   /** Starts a new attach epoch on socket open, returning the epoch and
    * whether this is the initial open (only reconnects reset xterm). */
   noteOpen: () => { firstOpen: boolean; epoch: number }
@@ -60,6 +66,9 @@ export type AttachReplay = {
   dispose: () => void
 }
 
+/** A held chunk, or a grid change that waits its turn among them. */
+type Held = Uint8Array | (() => void)
+
 export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   const { term, replayGeneration, needsFirstFrameResize, firstFrameLanded } =
     deps
@@ -73,7 +82,9 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   let repaintNeedsReset = false
   // Buffers incoming chunks while draining the prior connection before reset.
   let draining = false
-  let heldChunks: Uint8Array[] = []
+  let heldChunks: Held[] = []
+  // Run once the drain in flight has written what it held.
+  let afterDrain: (() => void)[] = []
 
   let firstOpen = true
   // Deliberately persists across epochs: tracks what is already painted on xterm.
@@ -81,9 +92,10 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   let replayWritesInFlight = 0
   let appliedCb: (epoch: number) => void = () => {}
 
-  // Chunks queued by an output hold, already through the SGR normaliser.
+  // Chunks queued by an output hold, already through the SGR normaliser, and
+  // the grid changes between them.
   let outputHeld = false
-  let outputQueue: Uint8Array[] = []
+  let outputQueue: Held[] = []
   let outputQueueBytes = 0
   // Counts holds, so a release's late callback cannot let go of a later hold's resizes.
   let holdCount = 0
@@ -134,12 +146,23 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
     }
   }
 
+  // Runs a queued grid change once what was written before it has parsed.
+  const writeInOrder = (run: () => void, forEpoch: number) => {
+    term.write("", () => {
+      if (forEpoch === epoch && !disposed) run()
+    })
+  }
+
   // Feeds one normalised chunk to the replay machine, which holds it behind a
   // reconnect's drain or applies it as the replay, else writes it.
-  const deliver = (bytes: Uint8Array) => {
+  const deliver = (bytes: Held) => {
     const forEpoch = epoch
     if (draining) {
       heldChunks.push(bytes)
+      return
+    }
+    if (typeof bytes === "function") {
+      writeInOrder(bytes, forEpoch)
       return
     }
     if (awaitingRepaint) {
@@ -162,9 +185,13 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
           draining = false
           // Only the initial replay chunk (index 0) needs focus-report suppression; later chunks are live output.
           chunks.forEach((c, i) => {
-            if (i === 0) writeReplayChunk(c, forEpoch)
+            if (typeof c === "function") writeInOrder(c, forEpoch)
+            else if (i === 0) writeReplayChunk(c, forEpoch)
             else writeChunk(c, forEpoch)
           })
+          const waiting = afterDrain
+          afterDrain = []
+          waiting.forEach((run) => run())
         })
       } else {
         writeReplayChunk(bytes, forEpoch)
@@ -197,11 +224,20 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
   }
 
   const outputHold: OutputHold = {
-    hold() {
-      if (outputHeld) return
-      outputHeld = true
-      holdCount++
-      holdResize(true)
+    hold(settled) {
+      if (!outputHeld) {
+        outputHeld = true
+        holdCount++
+        holdResize(true)
+      }
+      if (!settled) return
+      const forHold = holdCount
+      const settle = () =>
+        term.write("", () => {
+          if (outputHeld && forHold === holdCount) settled()
+        })
+      if (draining) afterDrain.push(settle)
+      else settle()
     },
     release: releaseHold,
     held: () => outputHeld,
@@ -224,14 +260,23 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
       if (outputHeld) flushOutputQueue()
     },
     noteOpen() {
-      // The held bytes belong to the closing stream, so they land before its drain.
-      if (outputHeld) endHold("reconnect")
+      if (outputHeld) {
+        // A stream still owed its replay drew none of what it held, and the
+        // new replay replaces it; delivered, it would pass for that replay.
+        if (awaitingRepaint) {
+          outputQueue = []
+          outputQueueBytes = 0
+        }
+        // The held bytes belong to the closing stream, so they land before its drain.
+        endHold(firstOpen ? "connect" : "reconnect")
+      }
       const wasFirst = firstOpen
       epoch++
       // Reset per-open state; superseded write callbacks will bail on the old epoch.
       awaitingRepaint = true
       draining = false
       heldChunks = []
+      afterDrain = []
       // Drop any incomplete SGR sequence from the dead socket before the fresh replay.
       sgr.reset()
       replayWritesInFlight = 0
@@ -243,6 +288,10 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
         repaintNeedsReset = true
       }
       return { firstOpen: wasFirst, epoch }
+    },
+    inOrder(run) {
+      if (outputHeld) outputQueue.push(run)
+      else run()
     },
     onBytes(raw) {
       const bytes = sgr.push(raw)

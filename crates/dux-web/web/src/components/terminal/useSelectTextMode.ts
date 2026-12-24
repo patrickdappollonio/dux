@@ -178,15 +178,16 @@ export function useSelectTextMode({
       leave()
       if (reason === "cap") notifyInfo(CAP_NOTICE)
     })
-    hold?.hold()
     // xterm parses writes later, so the screen is read once every byte that
-    // came before the hold has landed.
-    term?.write("", () => {
-      if (ended) return
+    // came before the hold has landed, a reconnect's replay in flight included.
+    const readScreen = () => {
+      if (ended || !term) return
       const snapshot = host ? readSnapshot(term, host) : null
       if (snapshot === null) leave()
       else setSelecting((now) => (now?.id === id ? { id, snapshot } : now))
-    })
+    }
+    if (hold) hold.hold(readScreen)
+    else term?.write("", readScreen)
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return

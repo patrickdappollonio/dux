@@ -617,6 +617,122 @@ describe("the output hold", () => {
     expect(attach.replayInFlight()).toBe(true)
   })
 
+  it("runs a grid change after the held bytes before it and before the ones after it", () => {
+    const { term, attach, hold } = holdSetup()
+    const grids: string[] = []
+    hold.hold()
+    attach.onBytes(bytes("old-size"))
+    attach.inOrder(() => grids.push(`grid after ${term.log.join(",")}`))
+    attach.onBytes(bytes("new-size"))
+    expect(term.log).toEqual([])
+    expect(grids).toEqual([])
+    hold.release()
+    // The grid change rides an empty write between the two, so xterm runs it
+    // once the first has parsed and before it parses the second.
+    expect(term.log).toEqual(["write:old-size", "drain", "write:new-size", "drain"])
+    expect(grids).toEqual([])
+    term.pump()
+    expect(grids).toHaveLength(1)
+  })
+
+  it("runs a grid change at once when nothing is held", () => {
+    const { term, attach } = holdSetup()
+    let ran = 0
+    attach.inOrder(() => ran++)
+    expect(ran).toBe(1)
+    expect(term.log).toEqual([])
+  })
+
+  it("drops a held grid change once a reconnect supersedes its stream", () => {
+    const { term, attach, hold } = holdSetup()
+    let ran = 0
+    hold.hold()
+    attach.onBytes(bytes("held"))
+    attach.inOrder(() => ran++)
+    attach.noteOpen()
+    term.pump()
+    term.pump()
+    expect(ran).toBe(0)
+  })
+
+  it("says the screen has settled once nothing written before the hold is left to parse", () => {
+    const { term, attach, hold } = holdSetup()
+    attach.onBytes(bytes("live"))
+    let settled = 0
+    hold.hold(() => settled++)
+    expect(settled).toBe(0)
+    term.pump()
+    expect(settled).toBe(1)
+    expect(term.log).toEqual(["write:live", "drain"])
+  })
+
+  it("says the screen has settled only after a reconnect's drain in flight has written its replay", () => {
+    const { term, attach, hold } = holdSetup()
+    attach.noteOpen()
+    attach.onBytes(bytes("replay-2"))
+    attach.onBytes(bytes("raced"))
+    const seen: string[][] = []
+    hold.hold(() => seen.push([...term.log]))
+    term.pump()
+    expect(seen).toEqual([])
+    term.pump()
+    expect(seen).toEqual([["drain", "reset", "write:replay-2", "write:raced", "drain"]])
+  })
+
+  it("says nothing settled for a hold that was released first", () => {
+    const { term, hold } = holdSetup()
+    let settled = 0
+    hold.hold(() => settled++)
+    hold.release()
+    term.pump()
+    expect(settled).toBe(0)
+  })
+
+  it("ends a hold taken before the first open as a connect, not a reconnect", () => {
+    const term = new TermFake()
+    const attach = createAttachReplay({
+      term: term as unknown as Terminal,
+      replayGeneration: () => null,
+      needsFirstFrameResize: () => false,
+      firstFrameLanded: () => {},
+    })
+    const ended: string[] = []
+    attach.outputHold.onEnded((reason) => ended.push(reason))
+    attach.outputHold.hold()
+    expect(attach.noteOpen()).toMatchObject({ firstOpen: true })
+    expect(ended).toEqual(["connect"])
+  })
+
+  it("drops what a stream held before its replay was drawn when a reconnect supersedes it, so the new replay is drawn", () => {
+    let gen: number | null = 1
+    const term = new TermFake()
+    const attach = createAttachReplay({
+      term: term as unknown as Terminal,
+      replayGeneration: () => gen,
+      needsFirstFrameResize: () => false,
+      firstFrameLanded: () => {},
+    })
+    const ended: string[] = []
+    attach.outputHold.onEnded((reason) => ended.push(reason))
+    attach.noteOpen()
+    attach.onBytes(bytes("replay-1"))
+    term.pump()
+    term.log.length = 0
+    // A reconnect whose replay arrives while held, then another drop before it is drawn.
+    attach.noteOpen()
+    attach.outputHold.hold()
+    gen = 2
+    attach.onBytes(bytes("replay-2"))
+    attach.noteOpen()
+    expect(ended).toEqual(["reconnect"])
+    // The same generation again, since nothing new was written in between.
+    attach.onBytes(bytes("replay-3"))
+    term.pump()
+    term.pump()
+    expect(term.log).not.toContain("write:replay-2")
+    expect(term.log.slice(-2)).toEqual(["reset", "write:replay-3"])
+  })
+
   it("ends on teardown: held bytes are written once and the resize hold is left to the teardown", () => {
     const { term, attach, hold, resizeHeld, ended } = holdSetup()
     hold.hold()

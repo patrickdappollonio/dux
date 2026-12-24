@@ -211,6 +211,57 @@ vi.mock("@/lib/ptySocket", async (importOriginal) => {
   return { ...actual, PtySocket: FakePtySocket }
 })
 
+/// The pane's resize holds and releases, each with what the terminal had been
+/// written by then, and the output holds its terminals were mounted with.
+const resizeCalls: { call: string; writes: string[] }[] = []
+const mountedHolds: unknown[] = []
+let lifecyclePorts: { outputHoldRef?: { current: unknown } } | null = null
+vi.mock("@/components/terminal/resizeCoordinator", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/terminal/resizeCoordinator")>()
+  const record = (call: string) =>
+    resizeCalls.push({ call, writes: [...(TermStub.instances.at(-1)?.writes ?? [])] })
+  return {
+    ...actual,
+    createResizeCoordinator: (deps: Parameters<typeof actual.createResizeCoordinator>[0]) => {
+      const coord = actual.createResizeCoordinator(deps)
+      return {
+        ...coord,
+        setHolding: (held: boolean, holder: Parameters<typeof coord.setHolding>[1]) => {
+          record(`setHolding ${held} ${holder}`)
+          coord.setHolding(held, holder)
+        },
+        flushHeld: () => {
+          record("flushHeld")
+          coord.flushHeld()
+        },
+      }
+    },
+  }
+})
+vi.mock("@/components/terminal/attachReplay", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/terminal/attachReplay")>()
+  return {
+    ...actual,
+    createAttachReplay: (deps: Parameters<typeof actual.createAttachReplay>[0]) => {
+      const attach = actual.createAttachReplay(deps)
+      mountedHolds.push(attach.outputHold)
+      return attach
+    },
+  }
+})
+vi.mock("@/components/terminal/useTerminalLifecycle", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/terminal/useTerminalLifecycle")>()
+  return {
+    ...actual,
+    useTerminalLifecycle: (...args: Parameters<typeof actual.useTerminalLifecycle>) => {
+      lifecyclePorts = args[1]
+      actual.useTerminalLifecycle(...args)
+    },
+  }
+})
+
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -433,6 +484,9 @@ let spanRect: PropertyDescriptor | undefined
 beforeEach(() => {
   FakePtySocket.instances = []
   TermStub.instances = []
+  resizeCalls.length = 0
+  mountedHolds.length = 0
+  lifecyclePorts = null
   toasts.length = 0
   copied.length = 0
   observers.length = 0
@@ -681,5 +735,35 @@ describe("leaving", () => {
     expect(overlay()).toBeNull()
     expect(host().hasAttribute("inert")).toBe(false)
     expect(toasts.some((t) => t.startsWith("So much output arrived"))).toBe(true)
+  })
+})
+
+describe("the terminal's wiring of the hold", () => {
+  it("holds resizes as the select holder, and lets them go once the held output is written", async () => {
+    renderPane()
+    await enterSelectMode()
+    output("later")
+    fireEvent.click(screen.getByTestId("pane-select-done"))
+    const select = resizeCalls.filter(
+      ({ call }, i) => call.endsWith(" select") || resizeCalls[i - 1]?.call.endsWith("false select"),
+    )
+    expect(select.map(({ call }) => call)).toEqual([
+      "setHolding true select",
+      "setHolding false select",
+      "flushHeld",
+    ])
+    expect(select[0].writes).not.toContain("later")
+    expect(select[1].writes).toContain("later")
+  })
+
+  it("hands the pane its terminal's hold at mount and takes it back at teardown", () => {
+    const pane = renderPane()
+    const ref = lifecyclePorts!.outputHoldRef!
+    expect(ref.current).toBe(mountedHolds.at(-1))
+    pane.switchTo("tab-2")
+    expect(mountedHolds).toHaveLength(2)
+    expect(ref.current).toBe(mountedHolds[1])
+    pane.unmount()
+    expect(ref.current).toBeNull()
   })
 })

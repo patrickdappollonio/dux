@@ -80,9 +80,12 @@ export function registerTerminalSocketCallbacks(
   }
 
   pty.onPtyGrid = (grid, fromHandshake) => {
-    // Adopt the grid before notifying viewerGrid so any replay parses at the PTY's size.
-    resize.noteRemoteGrid(grid, fromHandshake)
-    noteRemotePtyGrid(grid, fromHandshake)
+    // Held output was drawn for the grid before this one, so the grid waits its turn.
+    attach.inOrder(() => {
+      // Adopt the grid before notifying viewerGrid so any replay parses at the PTY's size.
+      resize.noteRemoteGrid(grid, fromHandshake)
+      noteRemotePtyGrid(grid, fromHandshake)
+    })
   }
 
   pty.onOpen = () => {

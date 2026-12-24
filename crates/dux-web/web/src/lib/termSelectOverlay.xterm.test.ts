@@ -100,6 +100,20 @@ describe("screenModel", () => {
     ])
   })
 
+  it("makes a one-cell non-ASCII character an item of its own, never part of a run", async () => {
+    // Each is one cell wide and one UTF-16 unit long, so only the ASCII range
+    // keeps it out of a run.
+    const term = await openTerminal("a\u2500b \u00e9\u00a0c")
+    expect(model(term)[0].items).toEqual([
+      { kind: "run", col: 0, cells: 1, text: "a" },
+      { kind: "glyph", col: 1, cells: 1, text: "\u2500" },
+      { kind: "run", col: 2, cells: 2, text: "b " },
+      { kind: "glyph", col: 4, cells: 1, text: "\u00e9" },
+      { kind: "glyph", col: 5, cells: 1, text: "\u00a0" },
+      { kind: "run", col: 6, cells: 1, text: "c" },
+    ])
+  })
+
   it("leaves out trailing blanks except on a row the next row continues", async () => {
     const term = await openTerminal("hi   \r\nabcde     fgh", 10)
     const rows = model(term)
@@ -138,6 +152,13 @@ describe("copyText", () => {
     const term = await openTerminal("cafe\u0301 au lait")
     const copies = bothCopies(term, { row: 0, item: 0, offset: 0 }, { row: 0, item: 1, offset: 1 })
     expect(copies.overlay).toBe("cafe\u0301")
+    expect(copies.overlay).toBe(copies.xterm)
+  })
+
+  it("copies a no-break space as a space, as the terminal's own selection does", async () => {
+    const term = await openTerminal("a\u00a0b")
+    const copies = bothCopies(term, { row: 0, item: 0, offset: 0 }, { row: 0, item: 2, offset: 1 })
+    expect(copies.overlay).toBe("a b")
     expect(copies.overlay).toBe(copies.xterm)
   })
 

@@ -18,6 +18,8 @@ const JIGGLE_STEP_MS = 60
 const FOREGROUND_RESYNC_MS = 150
 
 /// Who holds fits and sends; each holder lets go only of its own hold.
+/// "select" is the output hold's: while it holds, a grid adopted from the
+/// driver waits too, since the held bytes were drawn for the grid before it.
 export type ResizeHolder = "touch" | "layout" | "select"
 
 export type ResizeCoordinatorDeps = {
@@ -58,18 +60,20 @@ export type ResizeCoordinator = {
   sizeSentSinceOpen: () => boolean
   // While any holder holds, fit/send are suspended; flushHeld releases them once
   // the last holder has let go, and does nothing before.
-  setHolding: (holding: boolean, holder?: ResizeHolder) => void
+  setHolding: (holding: boolean, holder: ResizeHolder) => void
   flushHeld: () => void
   sendOwned: (rows: number, cols: number) => boolean
   // Refits in owner mode or recomputes viewer shrink after bundled fonts load.
   refitForFonts: () => void
   // Records the PTY's reported grid (null leaves the previous grid standing) and
-  // adopts it on handshake (for replay parsing) or whenever in viewer mode.
+  // adopts it on handshake (for replay parsing) or whenever in viewer mode. The
+  // caller delivers it in stream order, so it is adopted even while output is held.
   noteRemoteGrid: (
     grid: Grid | null,
     fromHandshake?: boolean,
   ) => void
-  // Idempotently applies the last recorded remote grid; no-op outside viewer mode.
+  // Idempotently applies the last recorded remote grid; no-op outside viewer
+  // mode, and waits for flushHeld while output is held.
   applyViewerGrid: () => void
   dispose: () => void
 }
@@ -108,6 +112,9 @@ export function createResizeCoordinator(
   let heldResizeSend: (() => void) | null = null
   const holders = new Set<ResizeHolder>()
   const holding = () => holders.size > 0
+  // A font refit and a viewer-grid adoption asked for during a hold, run at flushHeld.
+  let fontRefitHeld = false
+  let viewerGridHeld = false
   let sizeSentSinceOpen = false
   // Recorded in both modes so a demotion can adopt the PTY grid immediately.
   let remoteGrid: Grid | null = null
@@ -142,9 +149,31 @@ export function createResizeCoordinator(
     term.resize(grid.cols, grid.rows)
   }
 
-  const applyViewerGrid = () => {
+  const adoptViewerGrid = () => {
     if (!viewerMode()) return
     adoptRemoteGrid()
+  }
+
+  const applyViewerGrid = () => {
+    if (holders.has("select")) {
+      viewerGridHeld = true
+      return
+    }
+    adoptViewerGrid()
+  }
+
+  const refitForFonts = () => {
+    if (holding()) {
+      fontRefitHeld = true
+      return
+    }
+    if (viewerMode()) {
+      onViewerLayout()
+      // Before the server reports a grid, fit locally for the new font metrics without sending.
+      if (!hasRemoteGrid()) runFit({ evenAsViewer: true })
+      return
+    }
+    runFit()
   }
 
   // Updates dedupe state only after a confirmed write; flagged take-over frames
@@ -269,6 +298,10 @@ export function createResizeCoordinator(
 
   return {
     fitAfterOpen() {
+      if (holding()) {
+        fitHeldByGesture = true
+        return
+      }
       runFit()
     },
     start(observed) {
@@ -316,7 +349,7 @@ export function createResizeCoordinator(
       }, FOREGROUND_RESYNC_MS)
     },
     sizeSentSinceOpen: () => sizeSentSinceOpen,
-    setHolding(next, holder = "touch") {
+    setHolding(next, holder) {
       if (next) holders.add(holder)
       else holders.delete(holder)
     },
@@ -324,6 +357,15 @@ export function createResizeCoordinator(
       if (holding()) return
       const pendingSend = heldResizeSend
       heldResizeSend = null
+      if (viewerGridHeld) {
+        viewerGridHeld = false
+        adoptViewerGrid()
+      }
+      // An owner's font refit is a fit, so it joins the one below.
+      const refitFonts = fontRefitHeld
+      fontRefitHeld = false
+      if (refitFonts && !viewerMode()) fitHeldByGesture = true
+      else if (refitFonts) refitForFonts()
       // Clear both fit flags so the pending debounce settle does not fit a second time.
       if (fitHeldByGesture || fitHeldByDebounce) {
         fitHeldByGesture = false
@@ -337,15 +379,7 @@ export function createResizeCoordinator(
       }
     },
     sendOwned,
-    refitForFonts() {
-      if (viewerMode()) {
-        onViewerLayout()
-        // Before the server reports a grid, fit locally for the new font metrics without sending.
-        if (!hasRemoteGrid()) runFit({ evenAsViewer: true })
-        return
-      }
-      runFit()
-    },
+    refitForFonts,
     noteRemoteGrid(grid, fromHandshake) {
       if (grid) remoteGrid = grid
       // Update owner dedupe to the server-reported grid (confirms flagged take-over resizes).
@@ -365,7 +399,7 @@ export function createResizeCoordinator(
           armInitialFallback()
         }
       } else {
-        applyViewerGrid()
+        adoptViewerGrid()
       }
     },
     applyViewerGrid,
