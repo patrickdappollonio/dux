@@ -35,6 +35,7 @@ pub(crate) fn dux(home: &Path, args: &[&str], input: &str) -> Run {
         .args(args)
         .env("DUX_HOME", home)
         .env_remove("DUX_REMOTE")
+        .env(dux_core::test_scratch::SPAWNED_BY_A_TEST, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -65,23 +66,35 @@ pub(crate) fn scratch_home(prefix: &str, name: &str) -> dux_core::test_scratch::
     dux_core::test_scratch::ScratchDir::from(dir)
 }
 
-/// A dux served in this process by [`serve`].
+/// A dux served in this process by [`serve`], stopped when it drops, also while a
+/// test unwinds.
 pub(crate) struct Serving {
     pub(crate) port: u16,
-    server: std::thread::JoinHandle<anyhow::Result<()>>,
+    server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl Serving {
     /// Stop the serve as a stop signal does and wait for it to end, so nothing
     /// it runs is left in its config folder.
-    pub(crate) fn stop(self) {
+    pub(crate) fn stop(mut self) {
+        match self.signal_and_join() {
+            None | Some(Ok(Ok(()))) => {}
+            Some(Ok(Err(error))) => panic!("dux did not stop cleanly: {error:#}"),
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    fn signal_and_join(&mut self) -> Option<std::thread::Result<anyhow::Result<()>>> {
+        let server = self.server.take()?;
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
             .expect("signal this process");
-        match self.server.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => panic!("dux did not stop cleanly: {error:#}"),
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
+        Some(server.join())
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.signal_and_join();
     }
 }
 
@@ -134,7 +147,10 @@ pub(crate) fn serve(root: &Path) -> Serving {
         if socket.is_some_and(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
             && answers_as_this_dux(port)
         {
-            return Serving { port, server };
+            return Serving {
+                port,
+                server: Some(server),
+            };
         }
         std::thread::sleep(Duration::from_millis(50));
     }

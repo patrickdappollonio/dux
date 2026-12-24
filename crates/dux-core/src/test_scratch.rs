@@ -13,11 +13,13 @@
 //! before the first removal attempt. A stop that fails does not keep the other
 //! stops or the removal from running; the drop then fails the test with what it said.
 //!
-//! Every session database open in a scratch directory is known with the thread and
-//! line that opened it. Once the removal begins none opens there again, since SQLite
-//! would put back the `-wal` and `-shm` files the removal deleted. The removal waits
+//! Every session database the session store opens in a scratch directory is known with
+//! the thread and line that opened it; the web sign-in store's connection is not. Once
+//! the removal begins the session store opens none there again, since SQLite would put
+//! back the `-wal` and `-shm` files the removal deleted. The removal waits
 //! [`OPEN_WAIT`] for those other threads hold and fails the test naming each one still
-//! open; the last one the dropping thread holds removes the directory as it closes.
+//! open; the last one the dropping thread holds removes the directory as it closes, and
+//! one still open when the test process ends fails the process, naming it.
 //!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
@@ -100,10 +102,8 @@ impl ScratchDir {
             .push(Box::new(stop));
     }
 
-    /// Run the stops, close the session databases, and take the directory from `TempDir`,
-    /// whose own removal is one silent attempt. Answers the directory to remove now (`None`
-    /// when the last database the dropping thread holds removes it) and what failed.
-    fn finish(&mut self) -> (Option<PathBuf>, Vec<String>) {
+    /// Run the stops and answer what failed.
+    fn run_stops(&mut self) -> Vec<String> {
         live_dirs().retain(|spelling, _| !self.spellings.contains(spelling));
         let stops = std::mem::take(
             &mut *self
@@ -111,7 +111,7 @@ impl ScratchDir {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let mut failures: Vec<String> = stops
+        stops
             .into_iter()
             .rev()
             .filter_map(
@@ -121,17 +121,25 @@ impl ScratchDir {
                     Err(payload) => Some(panic_message(payload.as_ref())),
                 },
             )
-            .collect();
+            .collect()
+    }
+
+    /// Close the session databases, waiting until `deadline` for the ones other threads
+    /// hold, and take the directory from `TempDir`, whose own removal is one silent attempt.
+    /// Answers the directory to remove now (`None` when the last database the dropping
+    /// thread holds removes it) and why the test fails, if it does.
+    fn close(&mut self, deadline: Instant) -> (Option<Removal>, Option<String>) {
         let Some(path) = self.dir.take().map(tempfile::TempDir::keep) else {
-            return (None, failures);
+            return (None, None);
         };
-        match close_databases(&self.spellings, &path, self.open_wait) {
-            Closed::RemoveNow => (Some(path), failures),
-            Closed::RemovedByLastClose => (None, failures),
-            Closed::StillOpen(message) => {
-                failures.push(message);
-                (Some(path), failures)
-            }
+        let removal = Removal {
+            spellings: self.spellings.clone(),
+            path,
+        };
+        match close_databases(&removal, deadline) {
+            Closed::RemoveNow => (Some(removal), None),
+            Closed::RemovedByLastClose => (None, None),
+            Closed::StillOpen(message) => (Some(removal), Some(message)),
         }
     }
 
@@ -166,6 +174,15 @@ pub fn stop_before_removal_of(
     true
 }
 
+/// The variable a test sets on a dux binary it starts, whose engine runs in a process
+/// that makes no scratch directories.
+pub const SPAWNED_BY_A_TEST: &str = "DUX_SPAWNED_BY_A_TEST";
+
+/// Whether this process is a dux binary a test started, not a test process.
+pub fn spawned_by_a_test() -> bool {
+    std::env::var_os(SPAWNED_BY_A_TEST).is_some()
+}
+
 /// The live scratch directories, by each spelling, with their stops.
 type LiveDirs = HashMap<PathBuf, Weak<Mutex<Vec<Stop>>>>;
 
@@ -190,10 +207,17 @@ enum Closed {
 struct Databases {
     next: u64,
     open: BTreeMap<u64, OpenDb>,
-    /// Every spelling of each scratch directory whose removal has begun.
+    /// Every spelling of each scratch directory whose removal has begun and not ended.
     closing: HashSet<PathBuf>,
     /// Directories to remove once no database is open in any of their spellings.
-    owed: Vec<(Vec<PathBuf>, PathBuf)>,
+    owed: Vec<Removal>,
+}
+
+/// A scratch directory taken from its guard to be removed.
+struct Removal {
+    /// The directory as created and as the file system resolves it, when the two differ.
+    spellings: Vec<PathBuf>,
+    path: PathBuf,
 }
 
 /// One open session database and who opened it.
@@ -262,28 +286,28 @@ pub struct OpenSessionDb(u64);
 
 impl Drop for OpenSessionDb {
     fn drop(&mut self) {
-        let due: Vec<PathBuf> = {
+        let due: Vec<Removal> = {
             let mut dbs = databases();
             dbs.open.remove(&self.0);
             let Databases { open, owed, .. } = &mut *dbs;
             let (due, still_owed) = std::mem::take(owed)
                 .into_iter()
-                .partition(|(spellings, _)| !open.values().any(|db| db.is_in(spellings)));
+                .partition(|removal| !open.values().any(|db| db.is_in(&removal.spellings)));
             *owed = still_owed;
-            due.into_iter().map(|(_, path)| path).collect()
+            due
         };
         A_DATABASE_CLOSED.notify_all();
         if !due.is_empty() {
-            remove_all_by(due, Instant::now() + REMOVAL_WINDOW);
+            remove_all_by(&due, Instant::now() + REMOVAL_WINDOW);
         }
     }
 }
 
-/// Refuse every new session database in the directory `spellings` name, wait at most
-/// `wait` for the ones other threads hold to close, and say what is left to do.
-fn close_databases(spellings: &[PathBuf], path: &Path, wait: Duration) -> Closed {
+/// Refuse every new session database in the directory `removal` names, wait until
+/// `deadline` for the ones other threads hold to close, and say what is left to do.
+fn close_databases(removal: &Removal, deadline: Instant) -> Closed {
+    let Removal { spellings, path } = removal;
     let this_thread = std::thread::current().id();
-    let deadline = Instant::now() + wait;
     let mut dbs = databases();
     dbs.closing.extend(spellings.iter().cloned());
     loop {
@@ -302,7 +326,7 @@ fn close_databases(spellings: &[PathBuf], path: &Path, wait: Duration) -> Closed
                 .map(|db| {
                     format!(
                         "the session database {} was still open when the test folder {} was \
-                         removed, {wait:?} after its removal began: thread {} opened it at {}",
+                         removed, at the end of the wait for it: thread {} opened it at {}",
                         db.path.display(),
                         path.display(),
                         db.thread_name,
@@ -318,11 +342,63 @@ fn close_databases(spellings: &[PathBuf], path: &Path, wait: Duration) -> Closed
             .0;
     }
     if dbs.open.values().any(|db| db.is_in(spellings)) {
-        dbs.owed.push((spellings.to_vec(), path.to_path_buf()));
+        dbs.owed.push(Removal {
+            spellings: spellings.clone(),
+            path: path.clone(),
+        });
+        drop(dbs);
+        fail_the_process_for_folders_still_owed_at_exit();
         Closed::RemovedByLastClose
     } else {
         Closed::RemoveNow
     }
+}
+
+/// Registers, once per process, [`fail_for_folders_still_owed`] to run as the process exits.
+fn fail_the_process_for_folders_still_owed_at_exit() {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        // SAFETY: the handler is a plain `extern "C"` function that lives as long as the
+        // process and does not unwind.
+        if unsafe { libc::atexit(fail_for_folders_still_owed) } != 0 {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "a test folder whose session database outlives the test process would go \
+                 unreported: its exit handler could not be registered"
+            );
+        }
+    });
+}
+
+/// Ends the process with status 1, naming each session database still open, when a
+/// folder waiting for its last database to close is still there as the process exits.
+extern "C" fn fail_for_folders_still_owed() {
+    let dbs = databases();
+    let left: Vec<String> = dbs
+        .owed
+        .iter()
+        .flat_map(|removal| {
+            dbs.open
+                .values()
+                .filter(|db| db.is_in(&removal.spellings))
+                .map(|db| {
+                    format!(
+                        "test scratch directory {} was left behind: the session database {} \
+                         was still open when the test process ended; thread {} opened it at {}",
+                        removal.path.display(),
+                        db.path.display(),
+                        db.thread_name,
+                        db.at
+                    )
+                })
+        })
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let _ = writeln!(std::io::stderr().lock(), "{}", left.join("\n"));
+    // SAFETY: `_exit` ends the process at once, which an exit handler may do and `exit` may not.
+    unsafe { libc::_exit(1) };
 }
 
 /// What a panic said, for a stop that panicked instead of returning `Err`.
@@ -380,10 +456,10 @@ impl From<tempfile::TempDir> for ScratchDir {
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let (path, failures) = self.finish();
-        if let Some(path) = path {
-            remove_all_by(vec![path], Instant::now() + REMOVAL_WINDOW);
-        }
+        let mut failures = self.run_stops();
+        let (removal, failed) = self.close(Instant::now() + self.open_wait);
+        failures.extend(failed);
+        remove_all_by(removal.as_slice(), Instant::now() + REMOVAL_WINDOW);
         fail_for(&failures);
     }
 }
@@ -416,21 +492,40 @@ impl<D: Into<ScratchDir>> From<D> for ScratchDirs {
 
 impl Drop for ScratchDirs {
     fn drop(&mut self) {
-        let mut paths = Vec::new();
-        let mut failures = Vec::new();
+        let mut failures: Vec<String> = self.0.iter_mut().flat_map(ScratchDir::run_stops).collect();
+        let open_wait = self
+            .0
+            .iter()
+            .map(|dir| dir.open_wait)
+            .max()
+            .unwrap_or_default();
+        let deadline = Instant::now() + open_wait;
+        let mut removals = Vec::new();
         for dir in &mut self.0 {
-            let (path, failed) = dir.finish();
-            paths.extend(path);
+            let (removal, failed) = dir.close(deadline);
+            removals.extend(removal);
             failures.extend(failed);
         }
-        remove_all_by(paths, Instant::now() + REMOVAL_WINDOW);
+        remove_all_by(&removals, Instant::now() + REMOVAL_WINDOW);
         fail_for(&failures);
     }
 }
 
-/// Try every path each round until all are gone or `deadline` passes, then name
-/// whatever is left on stderr.
-fn remove_all_by(mut pending: Vec<PathBuf>, deadline: Instant) {
+/// Try every directory each round until all are gone or `deadline` passes, name
+/// whatever is left on stderr, and let session databases open in them again.
+fn remove_all_by(removals: &[Removal], deadline: Instant) {
+    let mut pending: Vec<PathBuf> = removals
+        .iter()
+        .map(|removal| removal.path.clone())
+        .collect();
+    remove_paths_by(&mut pending, deadline);
+    let mut dbs = databases();
+    for spelling in removals.iter().flat_map(|removal| &removal.spellings) {
+        dbs.closing.remove(spelling);
+    }
+}
+
+fn remove_paths_by(pending: &mut Vec<PathBuf>, deadline: Instant) {
     loop {
         let mut last_errors = Vec::new();
         pending.retain(|path| match std::fs::remove_dir_all(path) {
@@ -675,10 +770,19 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the holder opened its database");
 
+        let late = db.clone();
+        let closing = path.clone();
+        let late_opener = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !databases().closing.contains(&closing) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            crate::storage::SessionStore::open_live(&late)
+                .err()
+                .map(|err| err.to_string())
+        });
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(guard)));
-        let refused = crate::storage::SessionStore::open_live(&db)
-            .err()
-            .map(|err| err.to_string());
+        let refused = late_opener.join().expect("the late opener ended");
         let _ = close_tx.send(());
         holder.join().expect("the holder ended");
 
@@ -731,5 +835,97 @@ mod tests {
 
         drop(store);
         assert!(!path.exists(), "the folder outlived its last database");
+        assert!(
+            admit_session_db(&db, std::panic::Location::caller()).is_ok(),
+            "a removed folder's path is still refused"
+        );
+    }
+
+    /// Held together, folders whose databases other threads still hold wait for them
+    /// against one shared deadline, not one wait each.
+    #[test]
+    fn several_folders_with_databases_held_elsewhere_share_one_wait() {
+        let wait = Duration::from_secs(1);
+        let (close_tx, close_rx) = mpsc::channel::<()>();
+        let close_rx = Arc::new(Mutex::new(close_rx));
+        let mut dirs = ScratchDirs::new();
+        let mut holders = Vec::new();
+        for _ in 0..3 {
+            let dir = ScratchDir::new().with_open_wait(wait);
+            let db = dir.path().join("sessions.sqlite3");
+            let (opened_tx, opened_rx) = mpsc::channel();
+            let close_rx = Arc::clone(&close_rx);
+            holders.push(std::thread::spawn(move || {
+                let store = crate::storage::SessionStore::open(&db).expect("open");
+                let _ = opened_tx.send(());
+                let _ = close_rx.lock().expect("the receiver").recv();
+                drop(store);
+            }));
+            opened_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the holder opened its database");
+            dirs.push(dir);
+        }
+
+        let started = Instant::now();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(dirs)));
+        let elapsed = started.elapsed();
+        drop(close_tx);
+        for holder in holders {
+            holder.join().expect("the holder ended");
+        }
+
+        assert!(outcome.is_err(), "the held databases fail the test");
+        assert!(
+            elapsed < wait + wait / 2,
+            "three folders waited {elapsed:?}, more than one shared wait of {wait:?}"
+        );
+    }
+
+    const HOLD_PAST_EXIT_ENV: &str = "DUX_TEST_HOLD_A_DATABASE_PAST_EXIT";
+
+    /// A database opened on the dropping thread and then held by a thread that never
+    /// closes it keeps its folder past the test, so the test process fails as it ends,
+    /// naming the database and the folder.
+    #[test]
+    fn a_database_still_open_when_the_process_ends_fails_the_process() {
+        let parent = ScratchDir::new();
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "test_scratch::tests::hold_a_database_past_the_end_of_the_process",
+                "--ignored",
+            ])
+            .env("TMPDIR", parent.path())
+            .env(HOLD_PAST_EXIT_ENV, "1")
+            .output()
+            .expect("run the helper process");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("was left behind")
+                && stderr.contains("sessions.sqlite3 was still open when the test process ended"),
+            "{stderr}"
+        );
+    }
+
+    /// Run only by `a_database_still_open_when_the_process_ends_fails_the_process`, in a
+    /// process of its own.
+    #[test]
+    #[ignore = "helper process for a_database_still_open_when_the_process_ends_fails_the_process"]
+    fn hold_a_database_past_the_end_of_the_process() {
+        if std::env::var_os(HOLD_PAST_EXIT_ENV).is_none() {
+            return;
+        }
+        let guard = ScratchDir::new();
+        let store = crate::storage::SessionStore::open(&guard.path().join("sessions.sqlite3"))
+            .expect("open");
+        std::thread::spawn(move || {
+            let _store = store;
+            loop {
+                std::thread::park();
+            }
+        });
+        drop(guard);
     }
 }

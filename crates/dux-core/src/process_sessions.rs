@@ -1805,7 +1805,7 @@ impl AgentProcessRegistry {
     ) {
         {
             let mut inner = self.lock();
-            Self::ensure_writer(&mut inner, db_path);
+            self.ensure_writer(&mut inner, db_path);
             inner
                 .pending_folders
                 .insert(row_id.to_string(), crate::worktree_ops::lexical_key(folder));
@@ -1819,12 +1819,14 @@ impl AgentProcessRegistry {
     }
 
     /// Start the writer for `db_path`, if none runs yet.
-    fn ensure_writer(inner: &mut RegistryInner, db_path: &std::path::Path) {
+    fn ensure_writer(&self, inner: &mut RegistryInner, db_path: &std::path::Path) {
         #[cfg(any(test, feature = "test-support"))]
         if inner.saving_stopped {
             return;
         }
         if inner.writer.is_none() {
+            #[cfg(any(test, feature = "test-support"))]
+            self.stop_saving_with_the_test_folder(db_path);
             inner.pending_store = Some(db_path.to_path_buf());
             inner.writer = RegistryWriter::spawn(db_path.to_path_buf());
         }
@@ -1973,11 +1975,12 @@ impl AgentProcessRegistry {
             }
         });
         assert!(
-            registered,
+            registered || crate::test_scratch::spawned_by_a_test(),
             "the session database {} is in no test folder: make the folder with \
              dux_core::test_scratch::ScratchDir, so the process registry's writer stops before \
-             the folder is removed",
-            db_path.display()
+             the folder is removed, or set {} on a dux binary the test starts",
+            db_path.display(),
+            crate::test_scratch::SPAWNED_BY_A_TEST
         );
     }
 
@@ -1991,11 +1994,9 @@ impl AgentProcessRegistry {
     ) -> Option<std::thread::JoinHandle<()>> {
         let loaded = crate::storage::SessionStore::open_live(db_path)
             .and_then(|store| store.load_process_registry());
-        #[cfg(any(test, feature = "test-support"))]
-        self.stop_saving_with_the_test_folder(db_path);
         {
             let mut inner = self.lock();
-            Self::ensure_writer(&mut inner, db_path);
+            self.ensure_writer(&mut inner, db_path);
             match loaded {
                 Ok(stored) => {
                     for entry in stored.into_iter().filter(|e| e.session.is_this_boot()) {
@@ -3551,7 +3552,7 @@ mod tests {
     /// reached the database.
     #[test]
     fn flush_does_not_report_saved_when_the_database_was_busy() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let db = tmp.path().join("sessions.sqlite3");
         drop(crate::storage::SessionStore::open(&db).unwrap());
         // Another connection holds the write lock for longer than the busy
@@ -3760,6 +3761,42 @@ mod tests {
         let _ = AgentProcessRegistry::default().attach_store(&tmp.path().join("sessions.sqlite3"));
     }
 
+    /// A dux binary a test starts makes no test folders, so its registry saves into its
+    /// config folder without failing.
+    #[test]
+    fn a_dux_a_test_starts_saves_into_a_folder_of_no_test() {
+        let parent = crate::test_scratch::ScratchDir::new();
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "process_sessions::tests::attach_a_registry_outside_any_test_folder",
+                "--ignored",
+            ])
+            .env("TMPDIR", parent.path())
+            .env(crate::test_scratch::SPAWNED_BY_A_TEST, "1")
+            .output()
+            .expect("run the helper process");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    /// Run only by `a_dux_a_test_starts_saves_into_a_folder_of_no_test`, in a process of its
+    /// own that stands in for the dux binary.
+    #[test]
+    #[ignore = "helper process for a_dux_a_test_starts_saves_into_a_folder_of_no_test"]
+    fn attach_a_registry_outside_any_test_folder() {
+        if !crate::test_scratch::spawned_by_a_test() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = AgentProcessRegistry::default();
+        let _ = registry.attach_store(&tmp.path().join("sessions.sqlite3"));
+        assert!(registry.stop_saving_for_tests(Duration::from_secs(10)));
+    }
+
     /// The persisted registry entry carries the session's label, so a
     /// refusal after a restart still names WHAT is standing in the folder
     /// (here a project terminal), not "a process dux started".
@@ -3837,5 +3874,27 @@ mod tests {
             registry.lock().writer.is_none(),
             "a writer started after the stop"
         );
+    }
+
+    /// A writer started by keeping a pending removal current, with no database attached,
+    /// is stopped before its test folder goes, so its connection does not hold the folder.
+    #[test]
+    fn a_writer_a_pending_removal_starts_stops_with_the_test_folder() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let path = tmp.path().to_path_buf();
+        let db = path.join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db).unwrap());
+        let registry = AgentProcessRegistry::default();
+        registry.watch_pending("row", &path, &db);
+        registry.register("row", session(4242), &path);
+        assert!(registry.flush(Duration::from_secs(10)), "the writer saved");
+
+        drop(tmp);
+
+        assert!(
+            registry.lock().writer.is_none(),
+            "the writer outlived the folder"
+        );
+        assert!(!path.exists(), "the folder outlived its test");
     }
 }

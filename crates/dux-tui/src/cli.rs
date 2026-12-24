@@ -1250,6 +1250,12 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         record_reset_removals(paths, &removed, report);
         return Err(kept);
     }
+    // A connection another process holds keeps SQLite's write-ahead files beside the database.
+    for suffix in ["-wal", "-shm"] {
+        let mut companion = paths.sessions_db_path.clone().into_os_string();
+        companion.push(suffix);
+        remove_file_with_message(Path::new(&companion), report)?;
+    }
     // No record names them any more, so they are the person's.
     for (path, mark) in &kept_folders {
         dux_core::agent_folders::let_go(path, *mark);
@@ -3163,6 +3169,35 @@ mod tests {
         reset_agent_data(&paths, &mut ResetReport::discarding()).expect("reset");
 
         assert!(!created.path.exists());
+    }
+
+    /// A database another connection still holds when the reset deletes it has its
+    /// write-ahead log and shared-memory index beside it, and they go with it.
+    #[test]
+    fn a_factory_reset_removes_the_databases_write_ahead_files_with_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        drop(SessionStore::open(&paths.sessions_db_path).expect("store"));
+        let holder = rusqlite::Connection::open(&paths.sessions_db_path).expect("holder");
+        holder
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint=0; CREATE TABLE stale (x); INSERT INTO stale VALUES (1);",
+            )
+            .expect("a change not yet written back");
+        let companions = [
+            tmp.path().join("sessions.sqlite3-wal"),
+            tmp.path().join("sessions.sqlite3-shm"),
+        ];
+        assert!(
+            companions.iter().all(|file| file.exists()),
+            "{companions:?}"
+        );
+
+        reset_agent_data(&paths, &mut ResetReport::discarding()).expect("reset");
+
+        let left: Vec<_> = companions.iter().filter(|file| file.exists()).collect();
+        drop(holder);
+        assert!(left.is_empty(), "the reset left {left:?}");
     }
 
     /// A factory reset must not remove a STANDALONE agent's folder, even when
