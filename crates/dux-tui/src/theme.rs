@@ -475,7 +475,8 @@ pub(crate) struct Theme {
     /// The icon set the frame draws with, so a helper that sees only the theme
     /// (a name chip, a key badge) draws the ends that set gives a filled
     /// element. A loaded theme starts in the plain set; the app sets this from
-    /// `[ui] nerd_font_icons` before it draws each frame.
+    /// `[ui] nerd_font_icons` before it draws each frame, and the server status
+    /// screen when it loads its theme.
     pub icons: IconSet,
     /// Base surface color, pre-filled frame-wide so every cell no widget paints
     /// inherits the theme's background instead of the terminal default.

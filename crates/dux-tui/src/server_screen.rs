@@ -428,9 +428,7 @@ impl ServerStatusScreen {
         icons: crate::theme::IconSet,
         activity: ActivityRing,
     ) -> Result<Self> {
-        // The status screen has no status line and the TUI already surfaces the
-        // same warning, so the fallback warning string is dropped here.
-        let (theme, _warning) = crate::theme::load_or_fallback(theme_name, paths);
+        let theme = screen_theme(theme_name, paths, icons);
 
         // `Drop` runs only once `Self` exists, so `enter_terminal` undoes a
         // partial setup itself when it fails.
@@ -1225,6 +1223,16 @@ fn log_line(line: &LogLine, theme: &Theme, glyphs: &Glyphs) -> Line<'static> {
 }
 
 /// The log viewer the screen draws, with the glyphs of `icons`.
+/// The theme the screen draws with, in `icons`, so its key hints are the
+/// terminal UI's.
+fn screen_theme(theme_name: &str, paths: &DuxPaths, icons: crate::theme::IconSet) -> Theme {
+    // The status screen has no status line and the TUI already surfaces the
+    // same warning, so the fallback warning string is dropped here.
+    let (mut theme, _warning) = crate::theme::load_or_fallback(theme_name, paths);
+    theme.icons = icons;
+    theme
+}
+
 fn log_view(activity: &ActivityRing, icons: crate::theme::IconSet) -> LogView {
     LogView::new(activity.capacity(), Glyphs::for_config(icons))
 }
@@ -2455,6 +2463,33 @@ mod tests {
         // A narrow screen drops the scroll hints before the way out.
         let narrow = footer_lines(&theme, &b, ShutdownPhase::Serving, 30);
         assert_eq!(line_text(&narrow[2]), "<Ctrl-c> quit dux entirely");
+    }
+
+    /// With the option on, the screen's key hints are the terminal UI's
+    /// keycaps; with it off, the plain badges.
+    #[test]
+    fn the_screen_draws_its_key_hints_in_the_option_s_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let paths = DuxPaths {
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+            root,
+        };
+        for (icons, way_out) in [
+            (
+                crate::theme::IconSet::Nerd,
+                "\u{E0B6}Ctrl-c\u{E0B4} quit dux entirely",
+            ),
+            (crate::theme::IconSet::Plain, "<Ctrl-c> quit dux entirely"),
+        ] {
+            let theme = screen_theme(dux_core::theme::DEFAULT_THEME_NAME, &paths, icons);
+            let lines = footer_lines(&theme, &bindings(), ShutdownPhase::Serving, 100);
+            assert_eq!(line_text(&lines[2]), way_out, "{icons:?}");
+        }
     }
 
     #[test]
