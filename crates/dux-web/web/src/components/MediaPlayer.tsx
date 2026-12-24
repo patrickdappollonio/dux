@@ -53,7 +53,7 @@ import {
 } from "@/lib/mediaPlayer"
 import { PortalContainer } from "@/lib/portalContainer"
 import { chip, prose, renderProse, type Prose } from "@/lib/prose"
-import { send, type Outcome } from "@/lib/reply"
+import { isEmptyFileRange, send, type Outcome } from "@/lib/reply"
 import { cn } from "@/lib/utils"
 
 interface MediaPlayerProps {
@@ -109,11 +109,7 @@ async function checkMediaFile(src: string): Promise<MediaFileCheck> {
   if (outcome.kind === "auth") return { kind: "signedOut" }
   if (outcome.taken) return { kind: "file", version: outcome.reply.headers?.get("etag") ?? null }
   if (outcome.reason === "unknown") return { kind: "gone" }
-  // HTTP's answer to a range that starts past the end: the first byte of a file
-  // that has none.
-  if (outcome.reply.status === 416 && outcome.reply.headers?.get("content-range") === "bytes */0") {
-    return { kind: "empty" }
-  }
+  if (isEmptyFileRange(outcome)) return { kind: "empty" }
   const body = outcome.body
   const said = typeof body === "object" && body !== null && "message" in body ? outcome.prose : null
   if (outcome.reason === null && said === null) return { kind: "unexplained" }

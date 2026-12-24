@@ -134,7 +134,16 @@ fn a_program_in_the_worktree_is_asked_about_and_stopping_it_finishes_the_delete(
     assert_eq!(program.pid, pid);
     assert_eq!(program.command, "sleep");
     let under = crate::prose::Prose::from_segments(program.under.clone().expect("dux knows"));
-    assert!(under.plain().contains("terminal"), "{}", under.plain());
+    let name = engine.companion_terminals[&terminal_id].label.clone();
+    assert_eq!(
+        under,
+        crate::prose::Prose::new()
+            .quoted(&name)
+            .text(" of project ")
+            .quoted("p1-name"),
+        "{}",
+        under.plain()
+    );
     assert!(
         kept.message()
             .contains(&format!("sleep (pid {pid}, under ")),
