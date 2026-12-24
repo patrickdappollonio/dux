@@ -343,6 +343,26 @@ function PlayerAttempt({
     if (root !== null && document.fullscreenElement === root) root.focus()
   }
 
+  // A press ends with its click, which the browser fires in the same task as the
+  // release; a press let go off its control gets no click there, so the record
+  // goes once that task is over.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function onRelease() {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        pressedInBar.current = null
+      }, 0)
+    }
+    window.addEventListener("pointerup", onRelease, true)
+    window.addEventListener("pointercancel", onRelease, true)
+    return () => {
+      window.removeEventListener("pointerup", onRelease, true)
+      window.removeEventListener("pointercancel", onRelease, true)
+      clearTimeout(timer)
+    }
+  }, [])
+
   // A control pressed with the pointer hands the focus back; one the keyboard,
   // a screen reader or voice control pressed keeps it.
   function returnFocusAfterPress(event: React.MouseEvent<HTMLDivElement>) {

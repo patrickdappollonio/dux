@@ -969,6 +969,30 @@ describe("full screen", () => {
       expect(document.activeElement).toBe(button("Mute"))
     })
 
+    it("leaves the focus on a control a click pressed with no pointer press, after a pointer press on it that was let go elsewhere", () => {
+      stubFullscreen()
+      const { media } = mount()
+      ready(media)
+      enter()
+      playing(media)
+      fireEvent.pointerDown(button("Mute"), { pointerType: "mouse" })
+      fireEvent.pointerUp(document.body, { pointerType: "mouse" })
+      wait(1000)
+      act(() => button("Mute").focus())
+      fireEvent.click(button("Mute"))
+      expect(media.muted).toBe(true)
+      expect(document.activeElement).toBe(button("Unmute"))
+
+      const volume = screen.getByRole("slider", { name: "Volume" })
+      fireEvent.pointerDown(volume, { pointerType: "mouse", button: 0, clientX: 80, pointerId: 1 })
+      fireEvent.pointerUp(volume, { pointerType: "mouse", clientX: 30, clientY: -400, pointerId: 1 })
+      fireEvent.click(document.querySelector("[data-part=stage]") as HTMLElement)
+      wait(1000)
+      act(() => volume.focus())
+      fireEvent.click(volume)
+      expect(document.activeElement).toBe(volume)
+    })
+
     it("hands the focus back to the player after a drag on a track that ends outside the bar, so it rests", () => {
       stubFullscreen()
       const { media } = mount()
