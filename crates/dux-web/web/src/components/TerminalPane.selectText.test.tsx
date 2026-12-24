@@ -229,6 +229,10 @@ vi.mock("@/lib/ptySocket", async (importOriginal) => {
 /// written by then, and the output holds its terminals were mounted with.
 const resizeCalls: { call: string; writes: string[] }[] = []
 const mountedHolds: unknown[] = []
+/// While set, the hold's word that the screen has settled waits in `unsettled`
+/// until a test passes it on.
+let settleByHand = false
+const unsettled: (() => void)[] = []
 let lifecyclePorts: { outputHoldRef?: { current: unknown } } | null = null
 vi.mock("@/components/terminal/resizeCoordinator", async (importOriginal) => {
   const actual =
@@ -259,6 +263,15 @@ vi.mock("@/components/terminal/attachReplay", async (importOriginal) => {
     ...actual,
     createAttachReplay: (deps: Parameters<typeof actual.createAttachReplay>[0]) => {
       const attach = actual.createAttachReplay(deps)
+      const hold = attach.outputHold.hold
+      attach.outputHold.hold = (settled) =>
+        hold(
+          settled &&
+            (() => {
+              if (settleByHand) unsettled.push(settled)
+              else settled()
+            }),
+        )
       mountedHolds.push(attach.outputHold)
       return attach
     },
@@ -354,7 +367,7 @@ const { PaneMenu, PANE_MENU_AGENT_LABEL } = await import("./PaneMenu")
 const { MobileActionFlap } = await import("./MobileActionFlap")
 const { TheaterPill } = await import("./TheaterPill")
 const { setFlapHidden, resetFlapHiddenForTests } = await import("@/lib/flapHidden")
-const { SELECT_SETTLE_MS } = await import("./terminal/useSelectTextMode")
+const { SELECT_SETTLE_MS, SELECT_START_MS } = await import("./terminal/useSelectTextMode")
 const { resetPaneSelectModes } = await import("@/lib/paneSelectMode")
 const { OUTPUT_HOLD_CAP_BYTES } = await import("./terminal/attachReplay")
 
@@ -533,6 +546,8 @@ beforeEach(() => {
   TermStub.instances = []
   resizeCalls.length = 0
   mountedHolds.length = 0
+  settleByHand = false
+  unsettled.length = 0
   lifecyclePorts = null
   toasts.length = 0
   copied.length = 0
@@ -553,6 +568,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   Object.defineProperty(window, "innerWidth", { value: desktopWidth, configurable: true })
   window.getSelection()?.removeAllRanges()
@@ -675,6 +691,41 @@ describe("entering", () => {
     act(() => term().pumpWrites())
     expect(overlay()).not.toBeNull()
     expect(toasts.filter((t) => t.startsWith("Output is paused"))).toHaveLength(1)
+  })
+
+  it("reads the screen only once the hold says what it paused is drawn", async () => {
+    renderPane()
+    settleByHand = true
+    await enterSelectMode()
+    expect(overlay()).toBeNull()
+    expect(toasts.some((t) => t.startsWith("Output is paused"))).toBe(false)
+    act(() => unsettled.splice(0).forEach((settled) => settled()))
+    expect(overlay()).not.toBeNull()
+    expect(toasts.filter((t) => t.startsWith("Output is paused"))).toHaveLength(1)
+  })
+
+  it("is off again, and says so, when the hold does not settle in time", async () => {
+    renderPane()
+    settleByHand = true
+    await openMenu()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      fireEvent.click(menuItem("Select text")!)
+      expect(host().hasAttribute("inert")).toBe(true)
+      act(() => void vi.advanceTimersByTime(SELECT_START_MS - 1))
+      expect(host().hasAttribute("inert")).toBe(true)
+      expect(toasts.some((t) => t.startsWith("Select text could not start"))).toBe(false)
+      act(() => void vi.advanceTimersByTime(1))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(host().hasAttribute("inert")).toBe(false)
+    expect(toasts.some((t) => t.startsWith("Select text could not start"))).toBe(true)
+    output("later")
+    expect(term().writes).toContain("later")
+    // A word that comes after giving up draws nothing.
+    act(() => unsettled.splice(0).forEach((settled) => settled()))
+    expect(overlay()).toBeNull()
   })
 
   it("is off again, and says so, when the screen cannot be read", async () => {

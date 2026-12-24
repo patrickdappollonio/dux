@@ -53,6 +53,9 @@ const NOTHING_SELECTED_NOTICE =
  * page settling (a keyboard going away, a menu closing), not as a resize. */
 export const SELECT_SETTLE_MS = 1000
 
+/** How long the mode waits for the screen to be read before it gives up. */
+export const SELECT_START_MS = 3000
+
 // Popups that take Escape for themselves.
 const POPUP_LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
@@ -208,8 +211,11 @@ export function useSelectTextMode({
     })
     // xterm parses writes later, so the screen is read once every byte that
     // came before the hold has landed, a reconnect's replay in flight included.
+    // A screen still unread by then would leave the terminal inert with nothing over it.
+    const giveUp = setTimeout(fail, SELECT_START_MS)
     hold.hold(() => {
       if (ended) return
+      clearTimeout(giveUp)
       const snapshot = readSnapshot(term, host)
       if (snapshot === null) {
         fail()
@@ -255,6 +261,7 @@ export function useSelectTextMode({
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
       ended = true
+      clearTimeout(giveUp)
       observer?.disconnect()
       stopFlapWatch()
       document.removeEventListener("keydown", onKeyDown, true)
