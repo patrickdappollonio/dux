@@ -455,12 +455,17 @@ The long press has no drag handles, so its selection cannot be adjusted once you
 
 #### Select text
 
-On a device with touch, the terminal pane's menu also has **Select text**. It lays the text on screen over the terminal as selectable text, so your device's own selection works: press and hold on a word, drag the handles, and use the device's own **Copy**, or the **Copy** button that takes the place of the pane's other buttons on a phone.
+On a device with touch, the terminal pane's menu also has **Select text**. It lays the text on screen over the terminal as selectable text, so your device's own selection works: press and hold on a word, drag the handles, and use the device's own **Copy**, or the **Copy** button.
+
+- **On a phone,** **Copy** and **Done** take the place of the pane's other buttons. If you had folded those buttons away, they unfold.
+- **On a tablet or a computer with a touch screen,** the two buttons show only in theater, on the floating pill. Otherwise use your device's own **Copy**, and leave from the pane's menu.
 
 - **Output is paused** while you select, so nothing moves under the handles. dux tells you when the pause starts, and the terminal catches up as soon as you are done.
 - It covers what is **on screen** right now. Scroll to the part you want first, then choose **Select text**.
 - **Done** leaves it, and so does the menu's own entry, which turns into a way out while you select. **Copy** copies and leaves.
-- It also ends when you tap into the message box, press a key in the terminal key row (the key is still sent), send a message, fold the flap away, switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over.
+- With a keyboard, the key that closes menus and dialogs leaves it too. Pressed while you type in the message box, that key only leaves and is not sent to the agent.
+- It also ends when you tap into the message box, press a key in the terminal key row, send a message, run a macro that types into the terminal, drop or paste a file whose path goes into the terminal, fold the flap away, switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over. Whatever you pressed, sent or dropped still reaches the agent.
+- If the connection drops before the text is laid out, it does not start; dux says so, and you can choose **Select text** again.
 - If a lot of output piles up while you select, the terminal catches up and the selection ends; dux says so, and you can choose **Select text** again.
 - What you copy is what the terminal holds: a line that wraps across rows comes out as one line.
 - On some phones the highlight is drawn in the system's own colour rather than the terminal's.

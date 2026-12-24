@@ -11,8 +11,11 @@ import {
 import type { Terminal } from "@xterm/xterm"
 
 import { copyToClipboard } from "@/lib/clipboard"
-import { readFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
+import { readFlapHidden, setFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
+import { POPUP_LAYER } from "@/lib/pageControl"
+import { currentShellLayout } from "@/lib/shellLayout"
+import { getSnapshot } from "@/lib/store"
 import { rowCells, type Cell, type WrappedRow } from "@/lib/termselect"
 import { isTypingSurfaceElement } from "@/lib/theater"
 import {
@@ -56,8 +59,11 @@ export const SELECT_SETTLE_MS = 1000
 /** How long the mode waits for the screen to be read before it gives up. */
 export const SELECT_START_MS = 3000
 
-// Popups that take Escape for themselves.
-const POPUP_LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"]'
+/** Whether the phone's flap is where this page shows Copy and Done: the phone
+ * layout out of theater, where the pill shows them instead. */
+function flapHoldsControls(): boolean {
+  return currentShellLayout() === "phone" && !getSnapshot().theater
+}
 
 /** Whether an Escape is the mode's: no open popup, text field or composition wants it. */
 function escapeLeaves(event: KeyboardEvent): boolean {
@@ -179,13 +185,23 @@ export function useSelectTextMode({
     id: string
     snapshot: SelectSnapshot | null
   } | null>(null)
+  // Entering cut short before the screen was read, by a dropped connection or
+  // a cover, counted so an effect can say so.
+  const [cutShort, setCutShort] = useState(0)
   // Another tab, a cover or leaving the screen ends the mode for good, so it
   // does not come back on its own when the part is offered again.
-  if (selecting !== null && (selecting.id !== id || !offered)) setSelecting(null)
+  if (selecting !== null && (selecting.id !== id || !offered)) {
+    if (selecting.id === id && selecting.snapshot === null) setCutShort((n) => n + 1)
+    setSelecting(null)
+  }
   const active = selecting !== null && selecting.id === id && offered
   const rootRef = useRef<HTMLDivElement | null>(null)
   // What was selected when the finger went down on Copy.
   const pressedRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (cutShort > 0) notifyError(NOT_STARTED_NOTICE)
+  }, [cutShort])
 
   useEffect(() => {
     if (!active) return
@@ -193,6 +209,7 @@ export function useSelectTextMode({
     const term = termRef.current
     const host = hostRef.current
     let ended = false
+    let read = false
     const leave = () => {
       ended = true
       setSelecting(null)
@@ -206,8 +223,14 @@ export function useSelectTextMode({
       return
     }
     hold.onEnded((reason) => {
-      leave()
-      if (reason === "cap") notifyInfo(CAP_NOTICE)
+      if (reason === "cap") {
+        leave()
+        notifyInfo(CAP_NOTICE)
+        return
+      }
+      // A connection that opened again before the screen was read cut entering short.
+      if (read) leave()
+      else fail()
     })
     // xterm parses writes later, so the screen is read once every byte that
     // came before the hold has landed, a reconnect's replay in flight included.
@@ -221,6 +244,7 @@ export function useSelectTextMode({
         fail()
         return
       }
+      read = true
       setSelecting((now) => (now?.id === id ? { id, snapshot } : now))
       notifyInfo(SELECT_PAUSED_NOTICE)
     })
@@ -253,9 +277,10 @@ export function useSelectTextMode({
           })
         : null
     observer?.observe(host)
-    // Folding the flap would hide Copy and Done, so it leaves the mode instead.
-    const stopFlapWatch = subscribeFlapHidden(() => {
-      if (readFlapHidden()) leave()
+    // Folding the flap on this page would hide Copy and Done, so it leaves the
+    // mode instead. Another tab folding its own flap is not a press here.
+    const stopFlapWatch = subscribeFlapHidden((here) => {
+      if (here && readFlapHidden() && flapHoldsControls()) leave()
     })
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
@@ -285,6 +310,8 @@ export function useSelectTextMode({
 
   const enter = useCallback(() => {
     pressedRef.current = null
+    // A folded flap would hide Copy and Done.
+    if (readFlapHidden() && flapHoldsControls()) setFlapHidden(false)
     setSelecting({ id, snapshot: null })
   }, [id])
 
@@ -294,8 +321,8 @@ export function useSelectTextMode({
     pressedRef.current = selectedText()
   }, [selectedText])
 
-  const copy = useCallback(() => {
-    const text = pressedRef.current ?? selectedText()
+  const copy = useCallback((pressed: boolean) => {
+    const text = (pressed ? pressedRef.current : null) ?? selectedText()
     pressedRef.current = null
     if (text === null) {
       notifyInfo(NOTHING_SELECTED_NOTICE)

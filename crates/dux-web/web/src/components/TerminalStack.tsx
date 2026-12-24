@@ -450,6 +450,9 @@ function TerminalPart(props: TerminalPartProps) {
     targetId: props.id,
   })
 
+  // Leaves the select-text mode (a no-op when it is off), for input that is
+  // sent from outside the input rows; set once the mode's hook has run.
+  const leaveSelectRef = useRef<() => void>(() => {})
   const upload = useUploadPipeline({
     id,
     row,
@@ -467,6 +470,7 @@ function TerminalPart(props: TerminalPartProps) {
     fileDropEnabled,
     rowSubject: cardKind,
     rowDriver: () => rowDriverLabel(getSnapshot(), driverPart),
+    beforeTerminalPaste: () => leaveSelectRef.current(),
   })
 
   const viewerRelayoutRef = useTerminalRelayout({
@@ -740,6 +744,9 @@ function TerminalPart(props: TerminalPartProps) {
     copy: copySelect,
     done: doneSelect,
   } = selectText
+  useLayoutEffect(() => {
+    leaveSelectRef.current = doneSelect
+  }, [doneSelect])
   // Layout effect so the menu and the cluster never paint a mode the pane has left.
   useLayoutEffect(() => {
     if (!selectOffered) return
@@ -771,7 +778,12 @@ function TerminalPart(props: TerminalPartProps) {
     () =>
       registerPaneMacroTarget(id, {
         takeoverCard,
-        send: isOwner ? (bytes) => ptyRef.current?.sendInput(bytes) ?? false : null,
+        send: isOwner
+          ? (bytes) => {
+              leaveSelectRef.current()
+              return ptyRef.current?.sendInput(bytes) ?? false
+            }
+          : null,
         compose: composeSinkLive
           ? {
               insert: input.insertComposeText,

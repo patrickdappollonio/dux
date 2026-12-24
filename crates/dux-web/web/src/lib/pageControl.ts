@@ -2,7 +2,8 @@ import { useCallback, useLayoutEffect, useRef } from "react"
 
 // Tracks the last interactive control outside popups so dialogs opened from ephemeral menu items can restore focus.
 // Listens to `pointerdown` as well as `focusin` because Safari taps do not move focus.
-const POPUP_LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"]'
+/** Popups that take focus and Escape for themselves. */
+export const POPUP_LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 const CONTROL = 'button, a[href], input, textarea, select, [tabindex]:not([tabindex="-1"])'
 let lastControl: HTMLElement | null = null
 

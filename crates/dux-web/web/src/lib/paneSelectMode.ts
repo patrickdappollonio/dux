@@ -9,8 +9,9 @@ export interface PaneSelectMode {
   enter: () => void
   /** Keeps the selection as it stands at the press on Copy, for the click that follows. */
   pressCopy: () => void
-  /** Copies the selection kept at the press, else the current one, then leaves the mode. */
-  copy: () => void
+  /** Copies the selection kept at the press when `pressed` (this activation is
+   * that press's click), else the current one, then leaves the mode. */
+  copy: (pressed: boolean) => void
   done: () => void
 }
 

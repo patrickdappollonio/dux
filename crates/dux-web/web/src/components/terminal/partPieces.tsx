@@ -317,7 +317,9 @@ type TerminalInputRowsProps = {
   input: InputSurface
   composeInputRef: RefObject<HTMLTextAreaElement | null>
   kind: TerminalPartProps["kind"]
-  /** Runs before every key and send the rows make, and at a press into the message box. */
+  /** Set while the select-text mode is on: runs before every key and send the
+   * rows make, and at a press into the message box. A bare Escape from the
+   * message box runs it in place of being sent, since it was pressed to stop selecting. */
   onUse?: () => void
 }
 
@@ -357,7 +359,10 @@ export function TerminalInputRows({
           onSend={used(input.sendCompose)}
           onPress={onUse}
           inputRef={composeInputRef}
-          onForwardKey={used(input.sendSeq)}
+          onForwardKey={(seq) => {
+            if (onUse && seq === ESC) onUse()
+            else used(input.sendSeq)(seq)
+          }}
           placeholder={
             kind === "agent" ? AGENT_PLACEHOLDER : TERMINAL_PLACEHOLDER
           }

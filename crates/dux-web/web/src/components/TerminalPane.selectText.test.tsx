@@ -220,6 +220,11 @@ vi.mock("@/lib/suppressViewerReports", async (importOriginal) => {
   return { ...actual, suppressViewerReports: () => {} }
 })
 vi.mock("@/components/MacroPopover", () => ({ MacroPopover: () => null }))
+const uploadDroppedFile = vi.fn()
+vi.mock("@/lib/fileDropApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/fileDropApi")>()
+  return { ...actual, uploadDroppedFile: (...a: unknown[]) => uploadDroppedFile(...a) }
+})
 vi.mock("@/lib/ptySocket", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/ptySocket")>()
   return { ...actual, PtySocket: FakePtySocket }
@@ -295,6 +300,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   return {
     ...actual,
     useDux: () => ({ ...mockState, composeDrafts: actual.useDux().composeDrafts }),
+    getSnapshot: () => ({ ...actual.getSnapshot(), theater: mockState.theater }),
   }
 })
 
@@ -364,9 +370,11 @@ function layout(this: HTMLElement): DOMRect {
 installStubs()
 const { TerminalPane } = await import("./TerminalPane")
 const { PaneMenu, PANE_MENU_AGENT_LABEL } = await import("./PaneMenu")
-const { MobileActionFlap } = await import("./MobileActionFlap")
+const { FlapToggle, MobileActionFlap } = await import("./MobileActionFlap")
 const { TheaterPill } = await import("./TheaterPill")
-const { setFlapHidden, resetFlapHiddenForTests } = await import("@/lib/flapHidden")
+const { FLAP_HIDDEN_KEY, readFlapHidden, setFlapHidden, resetFlapHiddenForTests } =
+  await import("@/lib/flapHidden")
+const { paneMacroTargetFor } = await import("@/lib/paneMacroTarget")
 const { SELECT_SETTLE_MS, SELECT_START_MS } = await import("./terminal/useSelectTextMode")
 const { resetPaneSelectModes } = await import("@/lib/paneSelectMode")
 const { OUTPUT_HOLD_CAP_BYTES } = await import("./terminal/attachReplay")
@@ -551,6 +559,7 @@ beforeEach(() => {
   lifecyclePorts = null
   toasts.length = 0
   copied.length = 0
+  uploadDroppedFile.mockReset()
   observers.length = 0
   touch = true
   fits = true
@@ -739,6 +748,30 @@ describe("entering", () => {
     output("later")
     expect(term().writes).toContain("later")
   })
+
+  it("is off again, and says so, when the pane has no output hold", async () => {
+    renderPane()
+    lifecyclePorts!.outputHoldRef!.current = null
+    await enterSelectMode()
+    expect(overlay()).toBeNull()
+    expect(host().hasAttribute("inert")).toBe(false)
+    expect(toasts.some((t) => t.startsWith("Select text could not start"))).toBe(true)
+  })
+
+  it.each([
+    ["drops", () => pty().onReconnecting()],
+    ["reopens", () => pty().onOpen()],
+  ])("is off again, and says so, when the connection %s before the screen is read", async (_, cut) => {
+    renderPane()
+    settleByHand = true
+    await enterSelectMode()
+    expect(host().hasAttribute("inert")).toBe(true)
+    act(() => cut())
+    expect(host().hasAttribute("inert")).toBe(false)
+    expect(toasts.filter((t) => t.startsWith("Select text could not start"))).toHaveLength(1)
+    act(() => unsettled.splice(0).forEach((settled) => settled()))
+    expect(overlay()).toBeNull()
+  })
 })
 
 describe("entering on a phone", () => {
@@ -759,6 +792,16 @@ describe("entering on a phone", () => {
       expect(screen.getByTestId("pane-select-done")).toBeTruthy()
     },
   )
+
+  it("unfolds a folded flap, so Copy and Done show", async () => {
+    phone()
+    setFlapHidden(true)
+    renderPane()
+    await enterSelectMode()
+    expect(readFlapHidden()).toBe(false)
+    expect(screen.getByTestId("mobile-action-flap").hasAttribute("inert")).toBe(false)
+    expect(screen.getByTestId("pane-select-done")).toBeTruthy()
+  })
 })
 
 describe("copying", () => {
@@ -793,9 +836,22 @@ describe("copying", () => {
     fireEvent.pointerDown(control, { pointerType: "touch" })
     // The phone collapses the page's selection before the click.
     window.getSelection()!.removeAllRanges()
-    fireEvent.click(control)
+    fireEvent.click(control, { detail: 1 })
     expect(copied).toEqual(["cde"])
     expect(overlay()).toBeNull()
+  })
+
+  it("copies the selection as it is at a keyboard Copy, after a press that never became a click", async () => {
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [0, 0, 5])
+    const control = screen.getByTestId("pane-select-copy")
+    // The finger slides off Copy.
+    fireEvent.pointerDown(control, { pointerType: "touch" })
+    fireEvent.pointerCancel(control, { pointerType: "touch" })
+    selectInOverlay([0, 0, 0], [0, 0, 2])
+    fireEvent.click(control, { detail: 0 })
+    expect(copied).toEqual(["ab"])
   })
 
   it("stays in the mode and says why when nothing is selected", async () => {
@@ -868,9 +924,59 @@ describe("leaving", () => {
     expect(pty().sendInput).toHaveBeenCalled()
   })
 
-  it("on folding the flap", async () => {
+  it("on folding the flap with its toggle", async () => {
+    phone()
     await entered()
-    act(() => setFlapHidden(true))
+    render(<FlapToggle still />)
+    fireEvent.click(screen.getByRole("button", { name: "Hide actions" }))
+    expectLeft("later")
+  })
+
+  it("on Escape in the message box, which is not sent", async () => {
+    await entered()
+    pty().sendInput.mockClear()
+    fireEvent.keyDown(messageBox(), { key: "Escape" })
+    expectLeft("later")
+    expect(pty().sendInput).not.toHaveBeenCalled()
+  })
+
+  it("on another key the message box forwards, which still reaches the program", async () => {
+    await entered()
+    pty().sendInput.mockClear()
+    fireEvent.keyDown(messageBox(), { key: "F2" })
+    expectLeft("later")
+    const sent = pty().sendInput.mock.calls.map(([b]) => new TextDecoder().decode(b as Uint8Array))
+    expect(sent).toEqual(["\x1bOQ"])
+  })
+
+  it("on a macro sent to the terminal, which still reaches the program", async () => {
+    await entered()
+    const bytes = new TextEncoder().encode("macro")
+    act(() => void paneMacroTargetFor("s1")!.send!(bytes))
+    expectLeft("later")
+    expect(pty().sendInput).toHaveBeenCalledWith(bytes)
+  })
+
+  it("on a dropped file, whose path still reaches the program", async () => {
+    mockState.bootstrap!.compose_bar = "never"
+    mockState.bootstrap!.file_drop_max_bytes = 1024
+    uploadDroppedFile.mockResolvedValue({
+      path: "/tmp/p1/shot.png",
+      saved_name: "shot.png",
+      requested_name: "shot.png",
+      folder: "/tmp/p1",
+      folder_label: "~/p1",
+      renamed: false,
+    })
+    await entered()
+    const pasted = vi.spyOn(term(), "paste")
+    const pane = screen.getByTestId("terminal-container").closest(".group")!
+    const files = [new File(["x"], "shot.png", { type: "image/png" })]
+    await act(async () => {
+      fireEvent.drop(pane, { dataTransfer: { types: ["Files"], files, dropEffect: "none" } })
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
+    expect(pasted).toHaveBeenCalledWith("/tmp/p1/shot.png ")
     expectLeft("later")
   })
 
@@ -981,6 +1087,41 @@ describe("staying in the mode", () => {
   it("when focus lands in the message box with no press", async () => {
     await entered()
     act(() => messageBox().focus())
+    expect(overlay()).not.toBeNull()
+  })
+
+  it("while Escape closes a dialog", async () => {
+    await entered()
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "dialog")
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.keyDown(dialog, { key: "Escape" })
+      expect(overlay()).not.toBeNull()
+    } finally {
+      dialog.remove()
+    }
+  })
+
+  it("when another browser tab folds its flap", async () => {
+    phone()
+    await entered()
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: FLAP_HIDDEN_KEY, newValue: "1" }))
+    })
+    expect(readFlapHidden()).toBe(true)
+    expect(overlay()).not.toBeNull()
+  })
+
+  it("when the flap folds in theater, where the pill holds Copy and Done", async () => {
+    phone()
+    mockState.theater = true
+    renderPane("s1", "pill")
+    await enterSelectMode()
+    expect(overlay()).not.toBeNull()
+    expect(readFlapHidden()).toBe(false)
+    act(() => setFlapHidden(true))
+    expect(readFlapHidden()).toBe(true)
     expect(overlay()).not.toBeNull()
   })
 })

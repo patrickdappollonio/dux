@@ -1,15 +1,14 @@
 import type * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { POPUP_LAYER } from "@/lib/pageControl"
+
 const OPEN_DELAY_MS = 150
 const CLOSE_DELAY_MS = 300
 
 // Portaled Base UI menus signal openness on their trigger via data-popup-open
 // (aria-expanded is unreliable); aria-haspopup excludes tooltip triggers.
 const OPEN_MENU = "[aria-haspopup][data-popup-open]"
-
-// An overlay outside the panel that owns its own Escape.
-const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
 function menuOpenIn(panel: HTMLElement | null): boolean {
   return panel?.querySelector(OPEN_MENU) != null
@@ -134,11 +133,12 @@ export function useSidebarFloat(enabled: boolean) {
         suppressed.current = true
       } else if (openNow.current) {
         if (menuOpenIn(panel)) return
+        // A popup outside the panel owns its own Escape.
         const target = event.target
         if (
           target instanceof Element &&
           !panel.contains(target) &&
-          target.closest(OVERLAY)
+          target.closest(POPUP_LAYER)
         ) {
           return
         }

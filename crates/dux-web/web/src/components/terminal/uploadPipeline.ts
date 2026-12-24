@@ -60,6 +60,8 @@ export type UploadPipelineDeps = {
   fileDropEnabled: boolean
   rowSubject: "agent" | "terminal"
   rowDriver: () => string | null
+  /** Runs right before a path is pasted into the terminal. */
+  beforeTerminalPaste?: () => void
 }
 
 export type UploadPipeline = {
@@ -93,6 +95,7 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
     fileDropEnabled,
     rowSubject,
     rowDriver,
+    beforeTerminalPaste,
   } = deps
   const forcedTextPasteRef = useRef(false)
   const goneRef = useRef<AbortController | null>(null)
@@ -117,7 +120,10 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
         return null
       },
       // Routed through xterm so bracketed paste (DECSET 2004) applies only when enabled.
-      deliver: (payload) => termRef.current?.paste(payload),
+      deliver: (payload) => {
+        beforeTerminalPaste?.()
+        termRef.current?.paste(payload)
+      },
     }
   }
 

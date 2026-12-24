@@ -93,8 +93,10 @@ function SelectModeButtons({ mode }: { mode: PaneSelectMode }) {
           className={CLUSTER_BUTTON}
           aria-label="Copy selected text"
           // The press reads the selection, which a phone may clear before the click.
+          // A click with no press of its own (a key, assistive technology) has
+          // detail 0 and copies the selection as it stands.
           onPointerDown={mode.pressCopy}
-          onClick={mode.copy}
+          onClick={(event) => mode.copy(event.detail > 0)}
         >
           <Copy />
         </Button>
