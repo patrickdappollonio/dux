@@ -63,10 +63,10 @@ function placeBefore<Open, Closing>(
 
 /** An agent's tab strip as drawn: its open tabs in strip order with each
  * closing tab in the place it was closed from. */
-export function drawnAgentTabs(
-  tabs: readonly AgentTabView[],
-  closing: readonly ClosingTabView[],
-): Drawn<AgentTabView, ClosingTabView>[] {
+export function drawnAgentTabs<
+  Open = AgentTabView,
+  Closing extends Pick<ClosingTabView, "open_tabs_before"> = ClosingTabView,
+>(tabs: readonly Open[], closing: readonly Closing[]): Drawn<Open, Closing>[] {
   return placeBefore(tabs, closing, (c) => c.open_tabs_before)
 }
 

@@ -196,15 +196,26 @@ export function closeTerminalProse(label: string, tabs: number): Prose {
 }
 
 // A closing terminal or tab's card, its force-stop confirmations and the whole
-// row's close; the terminal UI's sentences in crates/dux-tui/src/app/closing.rs and render.rs.
+// row's close; mirrors `dux_core::closing_prose` (pinned by `prose_cross_language.json`).
+
+type ClosingThing = { kind: "terminal"; label: string } | { kind: "tab"; label: string }
+
+function closingStateProse(thing: ClosingThing, state: string): Prose {
+  return thing.kind === "terminal"
+    ? prose`Terminal ${quotedChip(thing.label)} ${state}: dux is waiting for its shell to exit.`
+    : prose`The ${chip(thing.label)} tab ${state}: dux is waiting for its program to exit.`
+}
 
 /** What a closing terminal or tab's card says it waits for. */
-export function closingCardProse(
-  thing: { kind: "terminal"; label: string } | { kind: "tab"; label: string },
-): Prose {
-  return thing.kind === "terminal"
-    ? prose`Terminal ${chip(thing.label)} is closing: dux is waiting for its shell to exit.`
-    : prose`The ${chip(thing.label)} tab is closing: dux is waiting for its program to exit.`
+export function closingCardProse(thing: ClosingThing): Prose {
+  return closingStateProse(thing, "is closing")
+}
+
+/** What dux answers when anything but a force-stop is asked of a closing
+ * terminal or tab. The browser shows the server's own sentence; this one is
+ * built so the shared fixture pins both languages to the same words. */
+export function alreadyClosingProse(thing: ClosingThing): Prose {
+  return prose`${closingStateProse(thing, "is already closing")} Close it again to force-stop it now.`
 }
 
 /** The question of a force-stop of closing terminal `label`, and of the other

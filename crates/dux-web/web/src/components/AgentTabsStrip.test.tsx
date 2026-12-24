@@ -58,7 +58,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 
 installBootStubs()
 const { AgentTabsStrip } = await import("./AgentTabsStrip")
-const { CLOSING_TAB_NAMES, closingTabNamesSession } = await import("@/test/closingTabNames")
+const { TAB_LABEL_CASES, tabLabelSession } = await import("@/test/closingTabNames")
 const { DockStrip } = await import("./DockStrip")
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
 
@@ -1065,14 +1065,14 @@ describe("AgentTabsStrip with a tab closing", () => {
 })
 
 describe("AgentTabsStrip names over closing tabs", () => {
-  it.each([
-    ["the labels the server sends", true],
-    ["no labels from the server", false],
-  ])("names each pill by the one rule, with %s", (_, labels) => {
-    render(<AgentTabsStrip session={closingTabNamesSession(labels)} activeTabId="a" maxTabs={20} />)
-    const names = screen
-      .getAllByRole("tab")
-      .map((tab) => tab.querySelector(".truncate")?.textContent?.replace(/^./, (c) => c.toUpperCase()))
-    expect(names).toEqual([CLOSING_TAB_NAMES.a, CLOSING_TAB_NAMES.b, CLOSING_TAB_NAMES.c])
-  })
+  it.each(TAB_LABEL_CASES.map((c) => [c.what, c] as const))(
+    "names each pill as the server does where %s",
+    (_what, c) => {
+      render(<AgentTabsStrip session={tabLabelSession(c)} activeTabId="t0" maxTabs={20} />)
+      const names = screen
+        .getAllByRole("tab")
+        .map((tab) => tab.querySelector(".truncate")?.textContent)
+      expect(names).toEqual(c.labels)
+    },
+  )
 })

@@ -6,7 +6,7 @@ import type { DuxState, ForceStopClosingTarget } from "@/lib/store"
 import type { ClosingTerminalView, SessionView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
 import { calloutAround } from "@/test/callout"
-import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
+import { CLOSING_TAB_IDS, CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
 import { walkConfirmAnswers } from "@/test/confirmWaits"
 
 const closeForceStopClosing = vi.fn()
@@ -108,14 +108,11 @@ describe("ConfirmForceStopClosingDialog", () => {
     )
   })
 
-  it.each([
-    ["the labels the server sends", true],
-    ["no labels from the server", false],
-  ])("names each closing tab by the one rule, with %s", async (_, labels) => {
-    for (const id of ["b", "c"] as const) {
+  it("names each closing tab by the label the server sends for it", async () => {
+    for (const id of CLOSING_TAB_IDS) {
       mockState = {
         forceStopClosingTarget: { kind: "tab", sessionId: "s1", tabId: id },
-        spine: { projects: [], sessions: [closingTabNamesSession(labels)], terminals: [] },
+        spine: { projects: [], sessions: [closingTabNamesSession()], terminals: [] },
         bootstrap: null,
       } as unknown as DuxState
       const view = render(<ConfirmForceStopClosingDialog />)

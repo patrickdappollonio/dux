@@ -27,6 +27,7 @@ import { branchDriftOf } from "@/lib/agentWorkspace"
 import type { Spine } from "./workspaceApi"
 import type { SelectedTarget } from "./store"
 import type { AgentTabView, SessionView } from "./types"
+import { TAB_LABEL_CASES, tabLabelSession } from "@/test/closingTabNames"
 
 // A minimal AgentTabView for the pure helpers (only `provider` matters here).
 function tab(provider: string): AgentTabView {
@@ -443,37 +444,23 @@ describe("tabProseLabel", () => {
   })
 })
 
+// The other half of the pin in dux-core's `agent_tabs.rs`: the open tabs are
+// numbered by the browser over the strip as drawn, and each closing tab reads
+// the label the server sends for it.
 describe("agentTabNames", () => {
-  // Tabs A, B and C of one provider, made in that order.
-  const open = (id: string, created: number): AgentTabView => ({
-    ...tab("claude"),
-    id,
-    created_at_ms: created,
-  })
-  const closing = (id: string, created: number, label?: string) => ({
-    id,
-    provider: "claude",
-    created_at_ms: created,
-    open_tabs_before: 1,
-    ...(label === undefined ? {} : { label }),
-  })
-
-  it("keeps an open tab's number while a tab made before it is closing", () => {
-    expect(agentTabNames([open("a", 1), open("c", 3)], [closing("b", 2, "claude 2")])).toEqual({
-      open: ["claude", "claude 3"],
-      closing: ["claude 2"],
-    })
-  })
-
-  it("names a closing tab by the label the server sends for it", () => {
-    const names = agentTabNames([open("a", 1)], [closing("b", 2, "claude 2"), closing("c", 3, "claude 9")])
-    expect(names.closing).toEqual(["claude 2", "claude 9"])
-  })
-
-  it("numbers a closing tab the server sends no label for by the same rule", () => {
-    const names = agentTabNames([open("a", 1)], [closing("b", 2), closing("c", 3)])
-    expect(names).toEqual({ open: ["claude"], closing: ["claude 2", "claude 3"] })
-  })
+  it.each(TAB_LABEL_CASES.map((c) => [c.what, c] as const))(
+    "names the strip as the server does where %s",
+    (_what, c) => {
+      const session = tabLabelSession(c)
+      const closing = session.closing_tabs ?? []
+      const names = agentTabNames(session.tabs, closing)
+      const byId = new Map([
+        ...session.tabs.map((t, i) => [t.id, names.open[i]] as const),
+        ...closing.map((t, i) => [t.id, names.closing[i]] as const),
+      ])
+      expect(c.labels.map((_, i) => byId.get(`t${i}`))).toEqual(c.labels)
+    },
+  )
 })
 
 // MIRROR of dux-core `agent_tabs.rs` `ONLY_TAB_CLOSE_REFUSAL`, pinned as a

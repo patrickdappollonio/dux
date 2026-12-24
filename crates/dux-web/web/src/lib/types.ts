@@ -235,6 +235,11 @@ export interface ClosingTerminalView {
   sort_order: number
   /** RFC 3339 spawn time. */
   created_at: string
+  /** When it last printed as it was closed, RFC 3339, as `TerminalView.updated_at`. */
+  updated_at: string
+  /** The program it ran in the foreground as it was closed, which the list's
+   * search still matches, as `TerminalView.foreground_cmd`. */
+  foreground_cmd: string | null
   /** The agent its row sits after, as `TerminalView.list_after`; absent for the top. */
   list_after?: string
   /** Its row and its place there; absent for an agent's own terminal. */
@@ -253,6 +258,21 @@ export interface ClosingRowPlace {
   /** How many of the row's open tabs come before it: it is drawn just before the
    * open tab whose `tab_index` is this, or last. */
   open_tabs_before: number
+  /** What the row is named and sorted by while every tab of it is closing;
+   * absent while any tab of it is open. */
+  list_row?: ClosingListRow
+}
+
+/** What a terminal row whose every tab is closing is named and sorted by in the
+ * agents list: what it was named and sorted by just before its last open tabs
+ * closed. */
+export interface ClosingListRow {
+  /** The name it sorts by. */
+  name: string
+  /** When its oldest tab then was spawned, RFC 3339. */
+  created_at: string
+  /** When its tabs then last printed, RFC 3339. */
+  updated_at: string
 }
 
 /** An agent's tab a person closed whose program has not exited yet
@@ -264,7 +284,7 @@ export interface ClosingTabView {
   provider: string
   /** Its strip label, numbered with the agent's open tabs and its other closing
    * ones, as `Engine::tab_strip_labels` in `dux-core` numbers them. */
-  label?: string
+  label: string
   /** When the tab was created (ms since the epoch). */
   created_at_ms: number
   /** How many of the agent's open tabs come before it: it is drawn just before

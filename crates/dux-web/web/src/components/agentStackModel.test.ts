@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { SessionView, TerminalView } from "@/lib/types"
 
-import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
+import { CLOSING_TAB_IDS, CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
 
 import { agentStackModel } from "./agentStackModel"
 
@@ -277,14 +277,11 @@ describe("agentStackModel on a dock terminal that is closing", () => {
 })
 
 describe("agentStackModel names a closing tab's card", () => {
-  it.each([
-    ["the labels the server sends", true],
-    ["no labels from the server", false],
-  ])("by the one rule, with %s", (_, labels) => {
-    for (const id of ["b", "c"] as const) {
+  it("by the label the server sends for it", () => {
+    for (const id of CLOSING_TAB_IDS) {
       const m = model({
         target: { kind: "agent", sessionId: "s1", tabId: id },
-        session: closingTabNamesSession(labels),
+        session: closingTabNamesSession(),
         terminals: [],
       })
       expect(m.closingTab?.label).toBe(CLOSING_TAB_NAMES[id])

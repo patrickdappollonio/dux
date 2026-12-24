@@ -5,21 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // instance after `vi.resetModules`.
 import "./store"
 
-import { CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
+import { CLOSING_TAB_IDS, CLOSING_TAB_NAMES, closingTabNamesSession } from "@/test/closingTabNames"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
-
-vi.mock("sonner", () => {
-  const toast = Object.assign(vi.fn(), {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warning: vi.fn(),
-    loading: vi.fn(),
-    dismiss: vi.fn(),
-    getToasts: vi.fn(() => []),
-  })
-  return { toast }
-})
 
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 })
 
@@ -406,7 +393,7 @@ describe("force-stopping what is closing", () => {
 })
 
 describe("the names a close's answers give a closing tab", () => {
-  it("name it by the one rule when dux no longer knows it", async () => {
+  it("name it by the label the server sent when dux no longer knows it", async () => {
     const mod = await loadStore()
     push(mod, {
       ...workspace(2, []),
@@ -421,11 +408,11 @@ describe("the names a close's answers give a closing tab", () => {
           name === "x-dux-reason" ? "unknown" : name === "x-dux-subject" ? "tab" : null,
       },
     } as unknown as Response)
-    const answer = await mod.forceStopClosing({ kind: "tab", sessionId: "s1", tabId: "c" })
+    const answer = await mod.forceStopClosing({ kind: "tab", sessionId: "s1", tabId: CLOSING_TAB_IDS[0] })
     expect(answer.kind).toBe("gone")
     const message = answer.kind === "gone" ? answer.message : null
     expect(message?.map((seg) => (typeof seg === "string" ? seg : seg.name)).join("")).toBe(
-      `The tab ${CLOSING_TAB_NAMES.c} no longer exists, so nothing was done.`,
+      `The tab ${CLOSING_TAB_NAMES[CLOSING_TAB_IDS[0]]} no longer exists, so nothing was done.`,
     )
   })
 })

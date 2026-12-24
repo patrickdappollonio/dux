@@ -1,7 +1,7 @@
 import { chip, type Prose } from "./prose"
 import type { Spine } from "./workspaceApi"
 import { reorderById } from "./reorder"
-import { closingTabsOf } from "./closing"
+import { closingTabsOf, drawnAgentTabs } from "./closing"
 import type { AgentTabView, ClosingTabView, SessionView } from "./types"
 import type { SelectedTarget } from "./store"
 import { workspaceProjectId } from "@/lib/agentWorkspace"
@@ -123,29 +123,32 @@ export function shouldShowTabStrip(
   return alwaysShow || tabs.length >= 2
 }
 
-/** The names of an agent's open tabs and of its closing tabs, numbered per
- *  provider over both by creation (strip order breaks ties), so dragging renames
- *  nothing and an open tab keeps its number while another is closing; mirrors
- *  `dux_core::agent_tabs::tab_labels`. A closing tab reads the label the server
- *  sends for it, else the same rule. Every place that names a tab goes through it. */
+/** The names of an agent's open tabs and of its closing tabs: each provider is
+ *  numbered over both by creation, ties broken by place in the strip as drawn,
+ *  so dragging renames nothing and an open tab keeps its number while another is
+ *  closing; mirrors `dux_core::agent_tabs::tab_labels` over `Engine::tab_strip_labels`.
+ *  A closing tab reads the label the server numbered it with. Every place that
+ *  names a tab goes through it. */
 export function agentTabNames(
   open: readonly Pick<AgentTabView, "provider" | "created_at_ms">[],
-  closing: readonly Pick<ClosingTabView, "provider" | "created_at_ms" | "label">[] = [],
+  closing: readonly Pick<ClosingTabView, "provider" | "created_at_ms" | "label" | "open_tabs_before">[] = [],
 ): { open: string[]; closing: string[] } {
-  const all = [...open, ...closing]
-  const numbered = all.map((tab, i) => {
-    const created = tab.created_at_ms ?? 0
-    const older = all.filter(
-      (other, j) =>
-        other.provider === tab.provider &&
-        ((other.created_at_ms ?? 0) < created ||
-          ((other.created_at_ms ?? 0) === created && j < i)),
-    ).length
-    return older === 0 ? tab.provider : `${tab.provider} ${older + 1}`
-  })
+  const strip = drawnAgentTabs(open, closing).map((drawn) => drawn.item)
+  const name = new Map(
+    strip.map((tab, i) => {
+      const created = tab.created_at_ms ?? 0
+      const older = strip.filter(
+        (other, j) =>
+          other.provider === tab.provider &&
+          ((other.created_at_ms ?? 0) < created ||
+            ((other.created_at_ms ?? 0) === created && j < i)),
+      ).length
+      return [tab, older === 0 ? tab.provider : `${tab.provider} ${older + 1}`] as const
+    }),
+  )
   return {
-    open: numbered.slice(0, open.length),
-    closing: closing.map((tab, i) => tab.label ?? numbered[open.length + i]),
+    open: open.map((tab) => name.get(tab)!),
+    closing: closing.map((tab) => tab.label),
   }
 }
 
