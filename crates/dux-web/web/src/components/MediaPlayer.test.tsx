@@ -41,10 +41,16 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock)
 })
 
+// The element's own volume property, which a test may stand in for.
+const realVolume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  const volume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")
+  expect(volume?.get).toBe(realVolume?.get)
+  expect(volume?.set).toBe(realVolume?.set)
 })
 
 function mount(kind: MediaKind = "video", path = "demo/clip.mp4", around?: (event: React.KeyboardEvent) => void) {
@@ -487,18 +493,20 @@ describe("the player's keys", () => {
 describe("where a page cannot set the volume", () => {
   // iOS and iPadOS leave the volume to the device's buttons: the element ignores
   // a page's setting and keeps reading 1.
-  let spies: { mockRestore: () => void }[] = []
+  // The property is replaced whole rather than spied on: undoing a getter spy
+  // writes back the property as it stood when that spy was made, setter spy
+  // included, and vi.restoreAllMocks undoes the spies again in the order they
+  // were made, so the setter spy stays on the element.
   beforeEach(() => {
-    spies = [
-      vi.spyOn(HTMLMediaElement.prototype, "volume", "set").mockImplementation(() => {}),
-      vi.spyOn(HTMLMediaElement.prototype, "volume", "get").mockReturnValue(1),
-    ]
+    Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+      configurable: true,
+      get: () => 1,
+      set: () => {},
+    })
   })
 
-  // Both spies stand on one property, so each puts back what it found only
-  // when they are undone in the reverse order.
   afterEach(() => {
-    for (const spy of spies.reverse()) spy.mockRestore()
+    if (realVolume !== undefined) Object.defineProperty(HTMLMediaElement.prototype, "volume", realVolume)
   })
 
   it("offers mute alone, and leaves the up and down keys to the page", () => {
