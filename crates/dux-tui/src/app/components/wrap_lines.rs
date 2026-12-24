@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::is_name_chip;
+use crate::theme::{RoundEnds, is_name_chip};
 
 /// Display width of `s`, summed from its grapheme clusters, so every cut agrees
 /// with the renderer about a CJK glyph or an emoji sequence.
@@ -232,7 +232,8 @@ impl LineWrapper {
             return;
         }
         // A word wider than any row is hard-broken at the row edge, keeping the
-        // leading indent if it fits, as ratatui does.
+        // leading indent if it fits, as ratatui does; a rounded end is never
+        // left alone on a row (see `ends_carried`).
         if self.row_width + self.space_width <= self.width {
             self.take_space();
         } else {
@@ -242,12 +243,41 @@ impl LineWrapper {
         for cell in word {
             // `row_width > 0` keeps a single glyph wider than the row from looping
             // forever; it overflows one row instead, as ratatui's renderer clips it.
-            if self.row_width + cell.width > self.width && self.row_width > 0 {
+            if self.row_width + cell.width > self.width
+                && self.row_width > 0
+                && let Some(carried) = self.ends_carried(&cell)
+            {
                 self.break_row();
+                for carried in carried {
+                    self.row_width += carried.width;
+                    self.row.push(carried);
+                }
             }
             self.row_width += cell.width;
             self.row.push(cell);
         }
+    }
+
+    /// The cells a hard break before `next` takes off the full row so a rounded
+    /// end is never alone on a row: an opening end the row would end with, and
+    /// the cells before a closing end that would start the next row, up to
+    /// the opening end. `None` when that would empty the row, which then
+    /// takes `next` and overflows, as a glyph wider than the row does.
+    fn ends_carried(&mut self, next: &Cell) -> Option<Vec<Cell>> {
+        let mut start = self.row.len();
+        while start > 0 {
+            let first = self.row.get(start).unwrap_or(next);
+            if !(RoundEnds::opens(&self.row[start - 1].text) || RoundEnds::closes(&first.text)) {
+                break;
+            }
+            start -= 1;
+        }
+        if start == 0 {
+            return None;
+        }
+        let carried = self.row.split_off(start);
+        self.row_width -= carried.iter().map(|cell| cell.width).sum::<usize>();
+        Some(carried)
     }
 
     fn finish(mut self) -> Vec<Vec<Cell>> {

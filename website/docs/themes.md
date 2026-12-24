@@ -48,12 +48,23 @@ current list.
 ## Nerd Font icons
 
 If your terminal uses a [Nerd Font](https://www.nerdfonts.com), dux can draw Nerd Font
-icons in place of its plain ones: a folder for the project, a star for standalone rows,
+icons in place of its plain ones: a repository for the project, a star for standalone rows,
 the pull-request and warning marks, the disclosure chevrons, and the serving and
-terminals chips in the header. By default dux draws the plain set, which looks right in
-any font and is the one every screenshot in these docs shows:
+terminals chips in the header. It also draws the pin on an agent's first tab, a bell on
+an agent that needs you and a cross on one that failed, an icon for each kind of status
+line message, its own checkboxes and radio choices in dialogs, and the markers on the
+server screen's log lines (what `dux server` prints to a terminal or a log file stays
+plain). By default dux draws the plain set, which looks right in any font and is the one
+every screenshot in these docs shows:
 
 ![The terminal UI sidebar: three active agents, one of them running three tabs, and a collapsed Inactive tail.](/screens/tui-agent-list-two-line.png)
+
+With the setting on, the terminal UI also rounds the ends of its filled labels: the
+highlighted names in messages, the key hints, which become keycaps, the pull-request
+banner, the badge counting the lines below a scrolled terminal, the welcome screen's
+buttons and step numbers, and the label of the idle screen's tip. Text you copy with
+your terminal's own selection then holds the font's rounded-end characters around a
+name or a key, where it held spaces or angle brackets with the setting off.
 
 Turn it on or off with the `toggle-nerd-font-icons` command in the terminal UI's
 command palette. The change shows at once and is saved for next time. You can also find it as **Nerd
@@ -66,8 +77,9 @@ nerd_font_icons = true   # off by default
 
 > [!IMPORTANT]
 > This needs a Nerd Font (a patched font) set as your terminal's font. Without one the
-> icons come out as empty boxes; turn the setting off and the plain set returns. It
-> changes the terminal UI only: the web UI draws its own icons either way.
+> icons come out as empty boxes, and highlighted names and key hints sit between boxes
+> too; turn the setting off and the plain set returns. It changes the terminal UI only:
+> the web UI draws its own icons either way.
 
 ## How a theme name is resolved
 

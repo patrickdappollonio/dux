@@ -7,6 +7,7 @@ use ratatui::prelude::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::config::DuxPaths;
+use dux_core::serve_log::LogTone;
 use dux_core::theme::DEFAULT_THEME_NAME;
 pub(crate) use dux_core::theme::{ThemeListing, discover_available};
 
@@ -115,10 +116,6 @@ pub(crate) fn working_word_color(working: Color, muted: Color, step: usize) -> C
 /// drift between call sites.
 pub(crate) const DOT_GLYPH: &str = "●";
 
-/// The blinking glyph in the sidebar when an agent needs attention: the status
-/// dot, since the blink and the color are what read as "needs you".
-pub(crate) const ATTENTION_GLYPH: &str = DOT_GLYPH;
-
 /// The glyph on an agent or terminal row while the user types into its PTY: a
 /// slim left-half block that reads as a caret.
 pub(crate) const TYPING_GLYPH: &str = "▍";
@@ -162,16 +159,60 @@ pub(crate) struct Glyphs {
     /// The pin on the agent's first tab: the tab that starts and resumes the
     /// agent.
     pub pin: &'static str,
+    /// The blinking mark of an agent or a tab that needs the person, drawn in
+    /// the attention color.
+    pub attention: &'static str,
+    /// The blinking mark of an agent or a tab whose turn failed, drawn in the
+    /// error color.
+    pub failed: &'static str,
+    /// The status line's mark ahead of a message that informs.
+    pub status_info: &'static str,
+    /// The status line's mark ahead of a warning.
+    pub status_warning: &'static str,
+    /// The status line's mark ahead of an error.
+    pub status_error: &'static str,
+    /// A radio choice that is selected.
+    pub radio_selected: &'static str,
+    /// A radio choice that is not selected.
+    pub radio_unselected: &'static str,
+    /// The cell before a checkbox's mark.
+    pub checkbox_open: &'static str,
+    /// A checkbox's mark while ticked.
+    pub checkbox_checked: &'static str,
+    /// A checkbox's mark while not ticked.
+    pub checkbox_unchecked: &'static str,
+    /// The cell after a checkbox's mark.
+    pub checkbox_close: &'static str,
+    /// The server screen's marker of a line that informs.
+    pub log_info: &'static str,
+    /// The server screen's marker of a line about something that went right.
+    pub log_ok: &'static str,
+    /// The server screen's marker of a warning line.
+    pub log_warn: &'static str,
+    /// The server screen's marker of an error line.
+    pub log_error: &'static str,
 }
 
 /// Which glyph set the terminal UI draws its icons from (`[ui] nerd_font_icons`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IconSet {
+pub enum IconSet {
     /// The Nerd Fonts add-on.
     Nerd,
     /// The default set, which needs no special font.
     Plain,
 }
+impl IconSet {
+    /// The set `[ui] nerd_font_icons` selects: the one place the option's value
+    /// becomes a set, for the terminal UI and the server screen alike.
+    pub const fn from_ui(ui: &dux_core::config::UiConfig) -> IconSet {
+        if ui.nerd_font_icons {
+            IconSet::Nerd
+        } else {
+            IconSet::Plain
+        }
+    }
+}
+
 impl Glyphs {
     /// The default set: plain Unicode a stock terminal font carries.
     pub(crate) const PLAIN: Glyphs = Glyphs {
@@ -200,17 +241,37 @@ impl Glyphs {
         // U+26B2 NEUTER: a small ring with a stem, which reads as a pin and
         // stays one cell.
         pin: "\u{26B2}",
+        // The status dot: its blink and its color say which.
+        attention: DOT_GLYPH,
+        failed: DOT_GLYPH,
+        // One dot for every tone; the color tells them apart.
+        status_info: DOT_GLYPH,
+        status_warning: DOT_GLYPH,
+        status_error: DOT_GLYPH,
+        // U+25CB WHITE CIRCLE.
+        radio_selected: DOT_GLYPH,
+        radio_unselected: "\u{25CB}",
+        checkbox_open: "[",
+        checkbox_checked: "x",
+        checkbox_unchecked: " ",
+        checkbox_close: "]",
+        // What `dux server` prints, from the one place that decides it.
+        log_info: LogTone::Info.glyph(),
+        log_ok: LogTone::Ok.glyph(),
+        log_warn: LogTone::Warn.glyph(),
+        log_error: LogTone::Error.glyph(),
     };
 
-    /// The opt-in Nerd Font set (Nerd Fonts v3), each codepoint named after its
-    /// entry in the official `glyphnames.json`; none is in the retired range.
+    /// The opt-in Nerd Font set, each codepoint named after its entry in the
+    /// official `glyphnames.json`; every one draws the same picture in Nerd
+    /// Fonts 2 and 3, and none is in a range one of them lacks.
     pub(crate) const NERD: Glyphs = Glyphs {
-        // nf-fa-folder
-        project: "\u{F07B}",
+        // nf-oct-repo
+        project: "\u{F401}",
         // nf-fa-star
         standalone: "\u{F005}",
-        // nf-md-subdirectory_arrow_right
-        owned_by: "\u{F060D}",
+        // The plain arrow: the owner chose to keep it for this mark.
+        owned_by: "\u{21B3}",
         // nf-oct-git_pull_request
         pull_request: "\u{F407}",
         // nf-fa-triangle_exclamation (alias nf-fa-exclamation_triangle)
@@ -220,15 +281,39 @@ impl Glyphs {
         // nf-oct-chevron_right / nf-oct-chevron_down
         collapsed: "\u{F460}",
         expanded: "\u{F47C}",
-        // The same chevrons: the Nerd set has one disclosure picture.
-        monitor_collapsed: "\u{F460}",
-        monitor_expanded: "\u{F47C}",
+        // nf-oct-triangle_right / nf-oct-triangle_down: heavier than the
+        // chevrons, as the plain set's are, because they head a table row.
+        monitor_collapsed: "\u{F44A}",
+        monitor_expanded: "\u{F44B}",
         // nf-fa-server
         serving: "\u{F233}",
         // nf-oct-terminal
         terminals: "\u{F489}",
-        // nf-md-pin
-        pin: "\u{F0403}",
+        // nf-oct-pin
+        pin: "\u{F435}",
+        // nf-fa-bell
+        attention: "\u{F0F3}",
+        // nf-fa-times_circle
+        failed: "\u{F057}",
+        // nf-fa-info_circle, nf-fa-warning, nf-fa-times_circle
+        status_info: "\u{F05A}",
+        status_warning: "\u{F071}",
+        status_error: "\u{F057}",
+        // nf-fa-circle_dot / nf-fa-circle_o
+        radio_selected: "\u{F192}",
+        radio_unselected: "\u{F10C}",
+        // Blanks either side, so an icon a non-Mono font draws wider than its
+        // cell spills onto a blank.
+        checkbox_open: " ",
+        // nf-fa-square_check / nf-fa-square_o
+        checkbox_checked: "\u{F14A}",
+        checkbox_unchecked: "\u{F096}",
+        checkbox_close: " ",
+        // nf-fa-arrow_right, nf-fa-check, nf-fa-warning, nf-oct-x
+        log_info: "\u{F061}",
+        log_ok: "\u{F00C}",
+        log_warn: "\u{F071}",
+        log_error: "\u{F467}",
     };
 
     /// The set the live `[ui] nerd_font_icons` value selects.
@@ -243,7 +328,7 @@ impl Glyphs {
     /// Every glyph in the set, labelled, for tests that must cover them all;
     /// the destructuring makes a new field fail to compile until it is listed here.
     #[cfg(test)]
-    pub(crate) fn all(&self) -> [(&'static str, &'static str); 13] {
+    pub(crate) fn all(&self) -> [(&'static str, &'static str); 28] {
         let Self {
             project,
             standalone,
@@ -258,6 +343,21 @@ impl Glyphs {
             serving,
             terminals,
             pin,
+            attention,
+            failed,
+            status_info,
+            status_warning,
+            status_error,
+            radio_selected,
+            radio_unselected,
+            checkbox_open,
+            checkbox_checked,
+            checkbox_unchecked,
+            checkbox_close,
+            log_info,
+            log_ok,
+            log_warn,
+            log_error,
         } = *self;
         [
             ("project", project),
@@ -273,7 +373,108 @@ impl Glyphs {
             ("serving", serving),
             ("terminals", terminals),
             ("pin", pin),
+            ("attention", attention),
+            ("failed", failed),
+            ("status_info", status_info),
+            ("status_warning", status_warning),
+            ("status_error", status_error),
+            ("radio_selected", radio_selected),
+            ("radio_unselected", radio_unselected),
+            ("checkbox_open", checkbox_open),
+            ("checkbox_checked", checkbox_checked),
+            ("checkbox_unchecked", checkbox_unchecked),
+            ("checkbox_close", checkbox_close),
+            ("log_info", log_info),
+            ("log_ok", log_ok),
+            ("log_warn", log_warn),
+            ("log_error", log_error),
         ]
+    }
+}
+
+/// The rounded ends of a filled element (a name chip, a keycap, a badge, a
+/// banner), drawn in the cells that hold its pads, brackets or half blocks in
+/// the plain look, so the element keeps its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoundEnds {
+    pub left: &'static str,
+    pub right: &'static str,
+}
+
+impl RoundEnds {
+    /// Powerline Extra's thick half circles, in every Nerd Font since v2 and
+    /// drawn one cell wide in every variant, the non-Mono ones included.
+    const NERD: RoundEnds = RoundEnds {
+        // nf-ple-left_half_circle_thick
+        left: "\u{E0B6}",
+        // nf-ple-right_half_circle_thick
+        right: "\u{E0B4}",
+    };
+
+    /// The style of an end around a body filled in `fill`: the fill as the
+    /// glyph's color and no background, so the curve meets whatever surface
+    /// is under it. It adds no modifier the fill adds: a terminal dims a
+    /// glyph's color and never a background, so a dimmed end would come out
+    /// darker than the body it closes. It keeps the ones the fill removes,
+    /// which paint nothing and can mark what the end belongs to.
+    fn end_style(fill: Style) -> Style {
+        Style {
+            fg: fill.bg,
+            sub_modifier: fill.sub_modifier,
+            ..Style::default()
+        }
+    }
+
+    /// Whether `symbol` is the rounded end that opens a filled element.
+    pub(crate) fn opens(symbol: &str) -> bool {
+        symbol == RoundEnds::NERD.left
+    }
+
+    /// Whether `symbol` is the rounded end that closes a filled element.
+    pub(crate) fn closes(symbol: &str) -> bool {
+        symbol == RoundEnds::NERD.right
+    }
+
+    /// Blank every end in `area`, for a repaint that recolors cells and so
+    /// takes away the fill an end closed, which would leave it a bare half
+    /// circle where the plain look's pad goes blank.
+    pub(crate) fn blank_in(self, buf: &mut ratatui::buffer::Buffer, area: ratatui::layout::Rect) {
+        let area = area.intersection(buf.area);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.symbol() == self.left || cell.symbol() == self.right {
+                    cell.set_symbol(" ");
+                }
+            }
+        }
+    }
+}
+
+/// `text` filled in `fill` and as wide as `" {text} "`: between `ends` when
+/// the icon set has them, else between one-space pads in the fill.
+pub(crate) fn filled_label(ends: Option<RoundEnds>, text: &str, fill: Style) -> Vec<Span<'static>> {
+    match ends {
+        None => vec![Span::styled(format!(" {text} "), fill)],
+        Some(ends) => {
+            let end = RoundEnds::end_style(fill);
+            vec![
+                Span::styled(ends.left, end),
+                Span::styled(text.to_string(), fill),
+                Span::styled(ends.right, end),
+            ]
+        }
+    }
+}
+
+impl IconSet {
+    /// The ends this set gives a filled element: rounded in the Nerd set, none
+    /// in the plain set, where each element keeps its own.
+    pub(crate) fn round_ends(self) -> Option<RoundEnds> {
+        match self {
+            IconSet::Nerd => Some(RoundEnds::NERD),
+            IconSet::Plain => None,
+        }
     }
 }
 
@@ -292,10 +493,16 @@ const GITHUB_PR_MERGED_LABEL: OpalineColor = OpalineColor::new(170, 100, 220);
 const GITHUB_PR_CLOSED_LABEL: OpalineColor = OpalineColor::new(140, 80, 80);
 const GITHUB_PR_DRAFT_LABEL: OpalineColor = OpalineColor::new(139, 148, 158);
 
-/// Every field is a `Color`, so the palette is trivially copyable and a
-/// background worker can be handed the theme it renders with.
+/// Every field is a `Color` or a plain value, so the palette is trivially
+/// copyable and a background worker can be handed the theme it renders with.
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
+    /// The icon set the frame draws with, so a helper that sees only the theme
+    /// (a name chip, a key badge) draws the ends that set gives a filled
+    /// element. A loaded theme starts in the plain set; the app sets this from
+    /// `[ui] nerd_font_icons` before it draws each frame, and the server status
+    /// screen when it loads its theme.
+    pub icons: IconSet,
     /// Base surface color, pre-filled frame-wide so every cell no widget paints
     /// inherits the theme's background instead of the terminal default.
     pub app_bg: Color,
@@ -707,6 +914,7 @@ impl Theme {
     pub(crate) fn from_opaline(theme: &OpalineTheme) -> Self {
         let pick = |token: &str| into_ratatui(theme.color(token));
         Self {
+            icons: IconSet::Plain,
             app_bg: pick("dux.app_bg"),
             text_fg: pick("dux.text_fg"),
             header_fg: pick("dux.header_fg"),
@@ -914,12 +1122,18 @@ impl Theme {
         blend_over(self.selection_bg, self.app_bg, 0.16)
     }
 
-    pub(crate) fn status_dot(&self, tone: crate::statusline::StatusTone) -> (&'static str, Color) {
+    /// The status line's mark for `tone` in `glyphs` and its color; busy is
+    /// always the dot, since the spinner beside it carries that tone.
+    pub(crate) fn status_dot(
+        &self,
+        tone: crate::statusline::StatusTone,
+        glyphs: &Glyphs,
+    ) -> (&'static str, Color) {
         match tone {
-            crate::statusline::StatusTone::Info => ("●", self.session_active),
-            crate::statusline::StatusTone::Busy => ("●", self.session_detached),
-            crate::statusline::StatusTone::Warning => ("●", self.warning_fg),
-            crate::statusline::StatusTone::Error => ("●", self.status_error_fg),
+            crate::statusline::StatusTone::Info => (glyphs.status_info, self.session_active),
+            crate::statusline::StatusTone::Busy => (DOT_GLYPH, self.session_detached),
+            crate::statusline::StatusTone::Warning => (glyphs.status_warning, self.warning_fg),
+            crate::statusline::StatusTone::Error => (glyphs.status_error, self.status_error_fg),
         }
     }
 
@@ -931,16 +1145,50 @@ impl Theme {
         }
     }
 
+    /// The ends a filled element takes in the frame's icon set (see
+    /// [`IconSet::round_ends`]).
+    pub(crate) fn round_ends(&self) -> Option<RoundEnds> {
+        self.icons.round_ends()
+    }
+
     /// A key badge with no background of its own, so it takes the background of
-    /// whatever it is painted over.
+    /// whatever it is painted over; with rounded ends it is a keycap instead
+    /// (see [`Self::keycap_spans`]).
     pub(crate) fn key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
-        badge_spans(key, self.hint_bracket_fg, self.hint_key_fg)
+        match self.round_ends() {
+            None => badge_spans(key, self.hint_bracket_fg, self.hint_key_fg),
+            Some(ends) => self.keycap_spans(key, ends, Style::default().fg(self.hint_desc_fg)),
+        }
     }
 
     /// [`Self::key_badge_default`] in the dimmed hint colors a pane's hint row
     /// uses.
     pub(crate) fn dim_key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
-        badge_spans(key, self.hint_dim_bracket_fg, self.hint_dim_key_fg)
+        self.dim_key_badge_in(key, Style::default().fg(self.hint_dim_desc_fg))
+    }
+
+    /// The dimmed key badge inside words drawn in `words`, outside a hint line;
+    /// with rounded ends it is a keycap filled as a name chip in those words is.
+    pub(crate) fn dim_key_badge_in<'a>(&self, key: &'a str, words: Style) -> Vec<Span<'a>> {
+        match self.round_ends() {
+            None => badge_spans(key, self.hint_dim_bracket_fg, self.hint_dim_key_fg),
+            Some(ends) => self.keycap_spans(key, ends, words),
+        }
+    }
+
+    /// A keycap as wide as the badge: the key bold, filled as a name chip in
+    /// words drawn in `words` is, between rounded ends in the cells of the
+    /// brackets. It is not a name chip, so it carries no chip marker.
+    fn keycap_spans(&self, key: &str, ends: RoundEnds, words: Style) -> Vec<Span<'static>> {
+        let chip = self.name_style_in(words);
+        let fill = Style {
+            fg: chip.fg,
+            bg: chip.bg,
+            add_modifier: chip.add_modifier,
+            ..Style::default()
+        }
+        .add_modifier(Modifier::BOLD);
+        filled_label(Some(ends), key, fill)
     }
 }
 
@@ -1095,38 +1343,86 @@ mod tests {
 
     /// The plain set is the default the docs describe, so its identity marks
     /// are pinned by codepoint: the reference mark for a project (the folder
-    /// emoji it replaced does not render in the stock macOS fonts) and the
-    /// eight-pointed star for a standalone row.
+    /// emoji it replaced does not render in the stock macOS fonts), the
+    /// eight-pointed star for a standalone row, and the arrow, pin and monitor
+    /// triangles the Nerd set's choices sit beside.
     #[test]
     fn the_plain_set_marks_a_project_with_the_reference_mark() {
         assert_eq!(Glyphs::PLAIN.project, "\u{203B}");
         assert_eq!(Glyphs::PLAIN.standalone, "\u{2737}");
+        assert_eq!(Glyphs::PLAIN.owned_by, "\u{21B3}");
+        assert_eq!(Glyphs::PLAIN.pin, "\u{26B2}");
+        assert_eq!(Glyphs::PLAIN.monitor_collapsed, "\u{25B6}");
+        assert_eq!(Glyphs::PLAIN.monitor_expanded, "\u{25BC}");
         assert_eq!(
             Glyphs::for_config(crate::theme::IconSet::Plain),
             &Glyphs::PLAIN
         );
     }
 
-    /// The Nerd set is pinned against the official glyph names, must stay
-    /// clear of U+F500-U+FD46 (the Material Design range Nerd Fonts v3
-    /// retired, which draws nothing in a current font), and must differ from
-    /// the plain set glyph for glyph, or that icon does not belong in the set.
+    /// The Nerd set is pinned against the official glyph names, and must differ
+    /// from the plain set glyph for glyph, or that icon does not belong in the
+    /// set; the owned-by arrow is the one mark both sets share. Neither set
+    /// has a glyph in U+F500 to U+FD46 (other icons in fonts patched before
+    /// Nerd Fonts 3) or in the Material Design range from U+F0001 (missing
+    /// from those fonts).
     #[test]
     fn the_nerd_set_uses_current_nerd_font_codepoints() {
-        assert_eq!(Glyphs::NERD.project, "\u{F07B}", "nf-fa-folder");
+        assert_eq!(Glyphs::NERD.project, "\u{F401}", "nf-oct-repo");
         assert_eq!(Glyphs::NERD.standalone, "\u{F005}", "nf-fa-star");
+        assert_eq!(Glyphs::NERD.pin, "\u{F435}", "nf-oct-pin");
+        assert_eq!(Glyphs::NERD.owned_by, Glyphs::PLAIN.owned_by);
+        assert_eq!(Glyphs::NERD.attention, "\u{F0F3}", "nf-fa-bell");
+        assert_eq!(Glyphs::NERD.failed, "\u{F057}", "nf-fa-times_circle");
+        assert_eq!(Glyphs::NERD.status_info, "\u{F05A}", "nf-fa-info_circle");
+        assert_eq!(Glyphs::NERD.status_warning, "\u{F071}", "nf-fa-warning");
+        assert_eq!(Glyphs::NERD.status_error, "\u{F057}", "nf-fa-times_circle");
+        assert_eq!(Glyphs::NERD.radio_selected, "\u{F192}", "nf-fa-circle_dot");
+        assert_eq!(Glyphs::NERD.radio_unselected, "\u{F10C}", "nf-fa-circle_o");
+        assert_eq!(
+            Glyphs::NERD.checkbox_checked,
+            "\u{F14A}",
+            "nf-fa-square_check"
+        );
+        assert_eq!(
+            Glyphs::NERD.checkbox_unchecked,
+            "\u{F096}",
+            "nf-fa-square_o"
+        );
+        assert_eq!(Glyphs::NERD.log_info, "\u{F061}", "nf-fa-arrow_right");
+        assert_eq!(Glyphs::NERD.log_ok, "\u{F00C}", "nf-fa-check");
+        assert_eq!(Glyphs::NERD.log_warn, "\u{F071}", "nf-fa-warning");
+        assert_eq!(Glyphs::NERD.log_error, "\u{F467}", "nf-oct-x");
+        assert_eq!(
+            Glyphs::NERD.monitor_collapsed,
+            "\u{F44A}",
+            "nf-oct-triangle_right"
+        );
+        assert_eq!(
+            Glyphs::NERD.monitor_expanded,
+            "\u{F44B}",
+            "nf-oct-triangle_down"
+        );
         assert_eq!(
             Glyphs::for_config(crate::theme::IconSet::Nerd),
             &Glyphs::NERD
         );
+        for (set, glyphs) in [("plain", &Glyphs::PLAIN), ("nerd", &Glyphs::NERD)] {
+            for (name, glyph) in glyphs.all() {
+                for cp in glyph.chars().map(u32::from) {
+                    assert!(
+                        !(0xF500..=0xFD46).contains(&cp) && cp < 0xF0001,
+                        "{set} {name} uses U+{cp:X}, which Nerd Fonts 2 or 3 does not draw as one icon"
+                    );
+                }
+            }
+        }
         let plain = Glyphs::PLAIN.all();
         for (index, (name, glyph)) in Glyphs::NERD.all().into_iter().enumerate() {
-            let cp = u32::from(glyph.chars().next().unwrap());
-            assert!(
-                !(0xF500..=0xFD46).contains(&cp),
-                "nerd {name} uses retired codepoint U+{cp:X}"
-            );
-            assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");
+            // The owner chose the plain arrow for this mark.
+            if name != "owned_by" {
+                assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");
+            }
         }
     }
 
@@ -1249,6 +1545,7 @@ mod tests {
     /// pre-Opaline one.
     fn default_dark_archived() -> Theme {
         Theme {
+            icons: IconSet::Plain,
             // app_bg matches the historical overlay_bg shade so dark-terminal
             // dux-dark users see no perceptible change after the frame
             // pre-fill landed.
@@ -1862,6 +2159,21 @@ info = "info"
                 "theme {id}: a chip is never bold"
             );
         }
+    }
+
+    /// A keycap among dimmed words is dimmed as a name chip there is: the
+    /// letters carry the dim, the ends do not, and the fill is the chip's.
+    #[test]
+    fn a_keycap_in_dimmed_words_is_dimmed_like_a_chip_in_them() {
+        let (_tmp, paths) = scratch_paths();
+        let mut theme = load_or_fallback("default", &paths).0;
+        theme.icons = IconSet::Nerd;
+        let words = Style::default().add_modifier(Modifier::DIM);
+        let chip = theme.name_style_in(words);
+        let keycap = theme.dim_key_badge_in("x", words);
+        assert!(keycap[1].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(keycap[1].style.bg, chip.bg);
+        assert!(!keycap[0].style.add_modifier.contains(Modifier::DIM));
     }
 
     /// A name inside quiet or dimmed words fades with them: its background is

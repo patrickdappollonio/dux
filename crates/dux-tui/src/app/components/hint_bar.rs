@@ -1,6 +1,7 @@
 //! The one key-hint line: the `<key> what it does` row a dialog, a pane or the
 //! footer paints. Labels come from the bindings, an empty one drops its segment,
-//! and a badge carries no background so it sits on whatever surface it is over.
+//! and a badge carries no background so it sits on whatever surface it is over;
+//! with Nerd Font icons on, the badge is a filled keycap of the same width.
 
 use std::borrow::Cow;
 
@@ -131,8 +132,8 @@ impl Hint {
         match &self.segment {
             Segment::Key { desc, .. } | Segment::Keys { desc, .. } => {
                 let keys = self.keys_shown();
-                // `<` and `>` around each key, a `/` between two, the space
-                // before the description.
+                // A badge's two end cells around each key, a `/` between two,
+                // the space before the description.
                 let badges: usize = keys.iter().map(|k| display_width(k) + 2).sum();
                 badges + keys.len().saturating_sub(1) + 1 + display_width(desc)
             }
@@ -426,6 +427,42 @@ mod tests {
         assert_eq!(pane[0].style.fg, Some(theme.hint_dim_bracket_fg));
         assert_eq!(pane[1].style.fg, Some(theme.hint_dim_key_fg));
         assert_eq!(pane[3].style.fg, Some(theme.hint_dim_desc_fg));
+    }
+
+    /// With Nerd Font icons on, a badge is a keycap as wide as the badge: the
+    /// key filled in the chip a name gets in the line's words, between ends.
+    #[test]
+    fn with_nerd_icons_a_key_badge_is_a_keycap_in_the_chip_colors() {
+        let plain = theme();
+        let mut nerd = theme();
+        nerd.icons = crate::theme::IconSet::Nerd;
+        let hints = [Hint::keys(["Tab", "S-Tab"], "actions")];
+        let plain_line = modal_hint_line(&plain, &hints, 200);
+        assert_eq!(text_of(&plain_line), " <Tab>/<S-Tab> actions");
+        let nerd_line = modal_hint_line(&nerd, &hints, 200);
+        assert_eq!(
+            text_of(&nerd_line),
+            " \u{E0B6}Tab\u{E0B4}/\u{E0B6}S-Tab\u{E0B4} actions"
+        );
+        assert_eq!(nerd_line.width(), plain_line.width());
+
+        for (tone, words) in [
+            (HintTone::Modal, nerd.hint_desc_fg),
+            (HintTone::Pane, nerd.hint_dim_desc_fg),
+        ] {
+            let spans = fitted_hint_spans(&nerd, tone, &[Hint::key("Esc", "close")], 200).spans;
+            let fill = nerd.name_style_in(Style::default().fg(words));
+            assert_eq!(spans[1].content, "Esc", "{tone:?}");
+            assert_eq!(
+                (spans[1].style.fg, spans[1].style.bg),
+                (fill.fg, fill.bg),
+                "{tone:?}"
+            );
+            for end in [&spans[0], &spans[2]] {
+                assert_eq!(end.style.fg, fill.bg, "{tone:?}: {end:?}");
+                assert_eq!(end.style.bg, None, "{tone:?}: {end:?}");
+            }
+        }
     }
 
     /// Two keys that do one thing share one description, joined by a slash, and

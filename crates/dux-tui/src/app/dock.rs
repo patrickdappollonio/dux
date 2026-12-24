@@ -700,7 +700,7 @@ impl App {
         let text = Style::default().fg(self.theme.hint_desc_fg);
         let badge = |key: &str| -> Vec<Span<'static>> {
             self.theme
-                .dim_key_badge_default(key)
+                .dim_key_badge_in(key, text)
                 .into_iter()
                 .map(|span| Span::styled(span.content.into_owned(), span.style))
                 .collect()
@@ -1815,6 +1815,34 @@ mod tests {
         assert!(app.mouse_layout.dormant_tab_button.is_some());
         let drawn: Vec<String> = app.drawn_ptys.iter().map(|t| t.id.clone()).collect();
         assert_eq!(drawn, dock_ids(&app), "no agent pane is drawn");
+    }
+
+    /// With Nerd icons on, the stopped band's keycap is filled as a name chip in
+    /// the band's words would be.
+    #[test]
+    fn the_stopped_band_s_keycap_is_filled_like_a_chip_in_its_words() {
+        let mut app = app_with_a_dock(1, Agent::Stopped);
+        app.engine.config.ui.nerd_font_icons = true;
+        let terminal = draw(&mut app);
+        let buffer = terminal.backend().buffer();
+        let y = (0..buffer.area.height)
+            .find(|&y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("isn't running")
+            })
+            .expect("the band is drawn");
+        let x = (0..buffer.area.width)
+            .find(|&x| buffer[(x, y)].symbol() == "\u{E0B6}")
+            .expect("the keycap is drawn");
+        let fill = app
+            .theme
+            .name_style_in(Style::default().fg(app.theme.hint_desc_fg))
+            .bg
+            .expect("a chip has a fill");
+        assert_eq!(buffer[(x, y)].fg, fill, "the end");
+        assert_eq!(buffer[(x + 1, y)].bg, fill, "the key");
     }
 
     #[test]

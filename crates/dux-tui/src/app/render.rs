@@ -209,10 +209,11 @@ enum TabActivityGlyph {
     /// This tab's provider is producing output: the shared spinner
     /// frame for this instant, drawn in the pill's own title style.
     Working(char),
-    /// This tab wants the user: the shared attention dot, drawn in the theme's
-    /// attention accent, exactly as the agent row draws it.
+    /// This tab wants the user: the glyph set's attention mark, drawn in the
+    /// theme's attention accent, exactly as the agent row draws it.
     Attention,
-    /// This tab's failed turn wants the user: the same dot in the error color.
+    /// This tab's failed turn wants the user: the glyph set's failed mark in
+    /// the error color.
     Failed,
 }
 
@@ -2216,7 +2217,14 @@ impl App {
         state: CheckboxState,
         hint: Option<Line<'static>>,
     ) -> (Rect, u16) {
-        self.render_overlay_checkbox_widget(frame, area, Checkbox::new(label), mark, state, hint)
+        self.render_overlay_checkbox_widget(
+            frame,
+            area,
+            Checkbox::new(label, self.glyphs()),
+            mark,
+            state,
+            hint,
+        )
     }
 
     /// A prose dialog's body: a blank row, then `prose` with a one-cell margin and
@@ -2315,7 +2323,7 @@ impl App {
         state: CheckboxState,
         hint: Option<Line<'static>>,
     ) -> (Rect, u16) {
-        let checkbox = Checkbox::with_prose(label, &self.theme);
+        let checkbox = Checkbox::with_prose(label, &self.theme, self.glyphs());
         self.render_overlay_checkbox_widget(frame, area, checkbox, mark, state, hint)
     }
 
@@ -2402,6 +2410,9 @@ impl App {
     }
 
     fn render_pass(&mut self, frame: &mut Frame<'_>) {
+        // Every frame, so a toggle, a config reload or a theme change shows at
+        // once in what the theme alone draws (name chips, key badges).
+        self.theme.icons = crate::theme::IconSet::from_ui(&self.engine.config.ui);
         // The panes this frame draws are the terminals this surface is
         // attached to (see `attachment_presence`).
         self.drawn_ptys.clear();
@@ -2647,11 +2658,7 @@ impl App {
     /// The icon set the live `[ui] nerd_font_icons` value selects, read on every call
     /// so a palette toggle or config reload takes effect on the next frame.
     pub(crate) fn glyphs(&self) -> &'static crate::theme::Glyphs {
-        crate::theme::Glyphs::for_config(if self.engine.config.ui.nerd_font_icons {
-            crate::theme::IconSet::Nerd
-        } else {
-            crate::theme::IconSet::Plain
-        })
+        crate::theme::Glyphs::for_config(crate::theme::IconSet::from_ui(&self.engine.config.ui))
     }
 
     fn agent_row_cues(&self, session: &AgentSession) -> AgentRowCues {
@@ -2674,12 +2681,11 @@ impl App {
 
     fn agent_row_glyph(&self, cues: AgentRowCues, steady_dot: &str) -> String {
         match cues.mark {
-            AgentRowMark::NeedsYou | AgentRowMark::Failed => if self.attention_blink_on() {
-                crate::theme::ATTENTION_GLYPH
-            } else {
-                " "
+            AgentRowMark::NeedsYou | AgentRowMark::Failed if !self.attention_blink_on() => {
+                " ".to_string()
             }
-            .to_string(),
+            AgentRowMark::NeedsYou => self.glyphs().attention.to_string(),
+            AgentRowMark::Failed => self.glyphs().failed.to_string(),
             AgentRowMark::Typing => crate::theme::TYPING_GLYPH.to_string(),
             AgentRowMark::Working => {
                 crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string()
@@ -3973,7 +3979,7 @@ impl App {
                 let mut spans: Vec<Span<'static>> = vec![Span::styled(before.clone(), desc_style)];
                 spans.extend(
                     self.theme
-                        .dim_key_badge_default(key)
+                        .dim_key_badge_in(key, desc_style)
                         .into_iter()
                         .map(|span| Span::styled(span.content.into_owned(), span.style)),
                 );
@@ -4273,20 +4279,19 @@ impl App {
                 dux_core::welcome::TuiTipContext::new(&resolve, self.glyphs().standalone);
             let tip_text = tui_tips[self.welcome_tip_index % tui_tips.len()](&tip_context);
 
-            let pill_span = Span::styled(
-                " Tip ",
-                Style::default()
-                    .fg(self.theme.tip_pill_fg)
-                    .bg(self.theme.tip_pill_bg)
-                    .add_modifier(Modifier::BOLD),
-            );
+            let pill_style = Style::default()
+                .fg(self.theme.tip_pill_fg)
+                .bg(self.theme.tip_pill_bg)
+                .add_modifier(Modifier::BOLD);
+            let pill = crate::theme::filled_label(self.theme.round_ends(), "Tip", pill_style);
 
             let normal = Style::default().fg(self.theme.tip_text_fg);
             let highlight = Style::default()
                 .fg(self.theme.tip_highlight_fg)
                 .add_modifier(Modifier::BOLD);
 
-            let mut spans: Vec<Span<'_>> = vec![pill_span, Span::raw(" ")];
+            let mut spans: Vec<Span<'_>> = pill;
+            spans.push(Span::raw(" "));
             for part in tip_text.segments() {
                 match part {
                     dux_core::prose::ProseSegment::Text(text) => {
@@ -4302,7 +4307,7 @@ impl App {
                         }
                     }
                     dux_core::prose::ProseSegment::Name { name, .. } => {
-                        spans.push(name_chip_in(name, normal, &self.theme));
+                        spans.extend(name_chip_in(name, normal, &self.theme));
                     }
                 }
             }
@@ -4700,11 +4705,11 @@ impl App {
                     .set_style(Style::default().fg(item.glyph_tone));
             }
             TabActivityGlyph::Attention => {
-                cell.set_symbol(crate::theme::ATTENTION_GLYPH)
+                cell.set_symbol(self.glyphs().attention)
                     .set_style(Style::default().fg(self.theme.session_attention));
             }
             TabActivityGlyph::Failed => {
-                cell.set_symbol(crate::theme::ATTENTION_GLYPH)
+                cell.set_symbol(self.glyphs().failed)
                     .set_style(Style::default().fg(self.theme.status_error_fg));
             }
         }
@@ -5301,25 +5306,31 @@ impl App {
         else {
             return;
         };
-        let badge_width = usize_to_u16_wrapping(label.len());
+        let fill = Style::default()
+            .fg(self.theme.scroll_indicator_fg)
+            .bg(self.theme.scroll_indicator_bg);
+        let mut spans = crate::theme::filled_label(self.theme.round_ends(), label.trim(), fill);
+        if self.theme.round_ends().is_some() {
+            // The badge is drawn over program output, whose cell attributes a
+            // curve would otherwise take: a reversed cell would invert it.
+            for end in [0, spans.len() - 1] {
+                spans[end].style = spans[end].style.remove_modifier(Modifier::all());
+            }
+        }
+        let badge = Line::from(spans);
+        let badge_width = usize_to_u16_wrapping(badge.width());
         if term_area.height == 0 || badge_width > term_area.width {
             return;
         }
-        Paragraph::new(label)
-            .style(
-                Style::default()
-                    .fg(self.theme.scroll_indicator_fg)
-                    .bg(self.theme.scroll_indicator_bg),
-            )
-            .render(
-                Rect::new(
-                    term_area.x + term_area.width - badge_width,
-                    term_area.y,
-                    badge_width,
-                    1,
-                ),
-                frame.buffer_mut(),
-            );
+        Paragraph::new(badge).render(
+            Rect::new(
+                term_area.x + term_area.width - badge_width,
+                term_area.y,
+                badge_width,
+                1,
+            ),
+            frame.buffer_mut(),
+        );
     }
 
     fn render_terminal_empty_state(
@@ -6435,7 +6446,7 @@ impl App {
             false,
             dux_core::status_text::StatusText::default(),
         ));
-        let (dot, dot_color) = self.theme.status_dot(tone);
+        let (dot, dot_color) = self.theme.status_dot(tone, self.glyphs());
         let (msg_color, status_bg) = match tone {
             StatusTone::Info => (self.theme.status_info_fg, self.theme.status_info_bg),
             StatusTone::Busy => (self.theme.status_busy_fg, self.theme.status_busy_bg),
@@ -8082,17 +8093,20 @@ impl App {
                 Style::default().fg(self.theme.hint_desc_fg),
                 &self.theme,
             ),
-            Line::from(vec![
-                Span::styled(
-                    " Current provider: ",
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ),
-                name_chip(prompt.current.as_str(), &self.theme),
-                Span::styled(
-                    format!(" ({project_mode})"),
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ),
-            ]),
+            Line::from(
+                [
+                    vec![Span::styled(
+                        " Current provider: ",
+                        Style::default().fg(self.theme.hint_desc_fg),
+                    )],
+                    name_chip(prompt.current.as_str(), &self.theme),
+                    vec![Span::styled(
+                        format!(" ({project_mode})"),
+                        Style::default().fg(self.theme.hint_desc_fg),
+                    )],
+                ]
+                .concat(),
+            ),
             labelled_name(
                 " Global default: ",
                 prompt.global_default.as_str(),
@@ -8665,7 +8679,7 @@ impl App {
         let checkbox_label = delete_agent_branch_checkbox_prose(&branches);
         let checkbox_state = CheckboxState::of(prompt.focus, DeleteWorktreeFocus::Checkbox);
         let checkbox_height = if has_checkbox {
-            Checkbox::with_prose(&checkbox_label, &self.theme)
+            Checkbox::with_prose(&checkbox_label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(prompt.delete_branches))
                 .state(checkbox_state)
                 .height_at(inner_width)
@@ -8796,7 +8810,7 @@ impl App {
         let checkbox_label = delete_worktree_checkbox_prose(prompt.branch.as_deref());
         let checkbox_height = if has_checkbox {
             let state = CheckboxState::of(prompt.focus, DeleteWorktreeFocus::Checkbox);
-            let checkbox = Checkbox::with_prose(&checkbox_label, &self.theme)
+            let checkbox = Checkbox::with_prose(&checkbox_label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(prompt.delete_branch))
                 .state(state);
             checkbox.height_at(inner_width)
@@ -8894,14 +8908,17 @@ impl App {
             ));
             return body_lines;
         }
-        body_lines.push(Line::from(vec![
-            Span::raw(" "),
-            name_chip(&prompt.path.display().to_string(), &self.theme),
-            Span::styled(
-                format!(" will be removed from disk. {DELETE_WORKTREE_FORCED}"),
-                Style::default().fg(self.theme.button_danger_border),
-            ),
-        ]));
+        body_lines.push(Line::from(
+            [
+                vec![Span::raw(" ")],
+                name_chip(&prompt.path.display().to_string(), &self.theme),
+                vec![Span::styled(
+                    format!(" will be removed from disk. {DELETE_WORKTREE_FORCED}"),
+                    Style::default().fg(self.theme.button_danger_border),
+                )],
+            ]
+            .concat(),
+        ));
         if let Some(reason) = prompt.dirty.unchecked_reason() {
             body_lines.push(Line::from(Span::styled(
                 format!(
@@ -9086,7 +9103,7 @@ impl App {
             self.push_worktree_captions(&mut spans, entry);
         } else if let Some(holder) = &entry.holder {
             spans.push(Span::styled("  agent ", dim));
-            spans.push(name_chip_in(&holder.name, dim, &self.theme));
+            spans.extend(name_chip_in(&holder.name, dim, &self.theme));
         } else if !entry.is_project_checkout()
             && let Some(reason) = entry.unavailable()
         {
@@ -9590,13 +9607,14 @@ impl App {
             ProjectActionsTarget::Project { id } => {
                 match self.engine.projects.iter().find(|p| &p.id == id) {
                     Some(project) => {
-                        let mut folder = vec![
-                            Span::styled(" Folder: ", label_style),
+                        let mut folder = [
+                            vec![Span::styled(" Folder: ", label_style)],
                             name_chip(
                                 &git::display_path_relative_to(&project.path, start_dir),
                                 &self.theme,
                             ),
-                        ];
+                        ]
+                        .concat();
                         if project.path_missing {
                             folder.push(Span::styled(
                                 format!("  {} missing", self.glyphs().warning),
@@ -9605,7 +9623,7 @@ impl App {
                         }
                         let mut branches = vec![Span::styled(" Base branch: ", label_style)];
                         match &project.leading_branch {
-                            Some(base) => branches.push(name_chip(base, &self.theme)),
+                            Some(base) => branches.extend(name_chip(base, &self.theme)),
                             None => branches.push(Span::styled("no base recorded yet", text_style)),
                         }
                         let on = project.current_branch.trim();
@@ -9763,10 +9781,10 @@ impl App {
         let label_style = Style::default().fg(self.theme.hint_desc_fg);
         let text_style = Style::default().fg(self.theme.text_fg);
         let mut first = vec![Span::styled(" Project: ", label_style)];
-        first.push(name_chip(&prompt.project_name, &self.theme));
+        first.extend(name_chip(&prompt.project_name, &self.theme));
         first.push(Span::styled("  Base: ", label_style));
         match &prompt.current_base {
-            Some(base) => first.push(name_chip(base, &self.theme)),
+            Some(base) => first.extend(name_chip(base, &self.theme)),
             None => first.push(Span::styled("no base recorded yet", text_style)),
         }
         let mut lines = vec![Line::from(first)];
@@ -9813,20 +9831,23 @@ impl App {
                 Some(BranchHolder {
                     agent: Some(agent),
                     path,
-                }) => vec![
-                    Span::styled("unavailable: checked out by agent ", dim),
+                }) => [
+                    vec![Span::styled("unavailable: checked out by agent ", dim)],
                     name_chip_in(agent, dim, &self.theme),
-                    Span::styled(" at ", dim),
+                    vec![Span::styled(" at ", dim)],
                     name_chip_in(path, dim, &self.theme),
-                ],
-                Some(BranchHolder { agent: None, path }) => vec![
-                    Span::styled("unavailable: checked out at ", dim),
+                ]
+                .concat(),
+                Some(BranchHolder { agent: None, path }) => [
+                    vec![Span::styled("unavailable: checked out at ", dim)],
                     name_chip_in(path, dim, &self.theme),
-                ],
-                None => vec![
-                    Span::styled("unavailable: checked out at ", dim),
+                ]
+                .concat(),
+                None => [
+                    vec![Span::styled("unavailable: checked out at ", dim)],
                     name_chip_in(&holder.display().to_string(), dim, &self.theme),
-                ],
+                ]
+                .concat(),
             },
             (None, dux_core::git::BranchLocation::Remote) => vec![Span::styled(
                 "on origin only; a local branch is created from it",
@@ -9938,9 +9959,9 @@ impl App {
             let value = if row.is_name {
                 name_chip(&row.value, &self.theme)
             } else {
-                Span::styled(row.value.clone(), text_style)
+                vec![Span::styled(row.value.clone(), text_style)]
             };
-            body_lines.push(Line::from(vec![label, value]));
+            body_lines.push(Line::from([vec![label], value].concat()));
         }
         let body_lines = wrap_indented_lines(&body_lines, usize::from(inner_width));
         let body_height = usize_to_u16_wrapping(body_lines.len());
@@ -10094,7 +10115,7 @@ impl App {
         let checkbox_label = "Recover last working config";
         let checkbox_state = CheckboxState::of(*focus, ConfigReloadFailedFocus::Checkbox);
         let recover_mark = CheckMark::from(*recover_old_config);
-        let checkbox = Checkbox::new(checkbox_label)
+        let checkbox = Checkbox::new(checkbox_label, self.glyphs())
             .checked(recover_mark)
             .state(checkbox_state);
         let checkbox_height = checkbox.height_at(inner_width);
@@ -10512,13 +10533,16 @@ impl App {
         let tail = confirm_close_tab_tail_prose(will_detach, *on_close, promoted_label.as_deref());
         let mut lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Close the "),
-                name_chip(provider_label, &self.theme),
-                Span::raw(" tab on "),
-                name_chip(&agent_name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Close the ")],
+                    name_chip(provider_label, &self.theme),
+                    vec![Span::raw(" tab on ")],
+                    name_chip(&agent_name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         lines.extend(prose_lines(
@@ -10642,13 +10666,16 @@ impl App {
             });
         let mut lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Stop the "),
-                name_chip(provider_label, &self.theme),
-                Span::raw(" tab on "),
-                name_chip(&agent_name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Stop the ")],
+                    name_chip(provider_label, &self.theme),
+                    vec![Span::raw(" tab on ")],
+                    name_chip(&agent_name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         lines.extend(prose_lines(
@@ -10773,7 +10800,7 @@ impl App {
         let checkbox_state = CheckboxState::of(*focus, RecreateWorkingCopyFocus::RestartCheckbox);
         let restart_tabs = CheckMark::from(*restart_tabs);
         let checkbox_height = checkbox_label.as_ref().map_or(0, |label| {
-            let checkbox = Checkbox::with_prose(label, &self.theme)
+            let checkbox = Checkbox::with_prose(label, &self.theme, self.glyphs())
                 .checked(restart_tabs)
                 .state(checkbox_state);
             checkbox.height_at(inner_width)
@@ -11208,38 +11235,43 @@ impl App {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {
-            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
-                vec![
-                    Span::raw(" Discard all changes to "),
-                    name_chip(file_path, &self.theme),
-                    Span::raw("?"),
-                ]
-            }
-            dux_core::model::ChangedFileKind::Directory(contents) => vec![
-                Span::raw(" Delete the untracked folder "),
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => [
+                vec![Span::raw(" Discard all changes to ")],
+                name_chip(file_path, &self.theme),
+                vec![Span::raw("?")],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::Directory(contents) => [
+                vec![Span::raw(" Delete the untracked folder ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(format!(
+                vec![Span::raw(format!(
                     " and the {} inside it?",
                     dux_core::model::count_words(contents.deletable_files(), "file", "files")
-                )),
-            ],
-            dux_core::model::ChangedFileKind::LazyDirectory { .. } => vec![
-                Span::raw(" Discard "),
+                ))],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => [
+                vec![Span::raw(" Discard ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw("?"),
-            ],
-            dux_core::model::ChangedFileKind::NestedRepository => vec![
-                Span::raw(" Delete "),
+                vec![Span::raw("?")],
+            ]
+            .concat(),
+            dux_core::model::ChangedFileKind::NestedRepository => [
+                vec![Span::raw(" Delete ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(", a repository of its own, and everything inside it?"),
-            ],
+                vec![Span::raw(
+                    ", a repository of its own, and everything inside it?",
+                )],
+            ]
+            .concat(),
             // Unreachable: the discard key refuses a linked worktree first, but
             // the arm names the case truthfully.
-            dux_core::model::ChangedFileKind::LinkedWorktree => vec![
-                Span::raw(" "),
+            dux_core::model::ChangedFileKind::LinkedWorktree => [
+                vec![Span::raw(" ")],
                 name_chip(&format!("{file_path}/"), &self.theme),
-                Span::raw(" is a worktree of this repository."),
-            ],
+                vec![Span::raw(" is a worktree of this repository.")],
+            ]
+            .concat(),
         };
         // The notes say what the delete keeps beside what it takes: ignored files
         // and nested repositories inside a folder survive.
@@ -11315,11 +11347,14 @@ impl App {
         };
         let lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" "),
-                name_chip(path, &self.theme),
-                Span::raw(" has no commits yet,"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" ")],
+                    name_chip(path, &self.theme),
+                    vec![Span::raw(" has no commits yet,")],
+                ]
+                .concat(),
+            ),
             Line::from(" so agents can't branch worktrees from it."),
             Line::from(""),
             Line::from(Span::styled(
@@ -11456,7 +11491,7 @@ impl App {
         let checkbox_height = if let Some(default_branch) = known_default {
             let state = CheckboxState::of(*focus, ConfirmNonDefaultBranchFocus::Checkbox);
             let label = checkout_default_label(default_branch);
-            let checkbox = Checkbox::with_prose(&label, &self.theme)
+            let checkbox = Checkbox::with_prose(&label, &self.theme, self.glyphs())
                 .checked(CheckMark::from(*checkout_default))
                 .state(state);
             checkbox.height_at(inner_width)
@@ -11641,7 +11676,7 @@ impl App {
             return;
         };
         let checkbox_state = CheckboxState::of(*focus, RenameSessionFocus::RenameBranchCheckbox);
-        let checkbox = Checkbox::new("Also rename the git branch")
+        let checkbox = Checkbox::new("Also rename the git branch", self.glyphs())
             .checked(CheckMark::from(*rename_branch))
             .state(checkbox_state);
         let dialog_width = 62.min(frame.area().width.max(1));
@@ -11866,7 +11901,7 @@ impl App {
         let checkbox_label = PET_NAME_LABEL;
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
-        let checkbox = Checkbox::new(checkbox_label)
+        let checkbox = Checkbox::new(checkbox_label, self.glyphs())
             .checked(CheckMark::from(*randomize_name))
             .state(checkbox_state);
         let hint_rows =
@@ -12056,10 +12091,13 @@ impl App {
 
         Paragraph::new(body).render(areas[0], frame.buffer_mut());
         Paragraph::new(facts_lines).render(areas[2], frame.buffer_mut());
-        Paragraph::new(Line::from(vec![
-            Span::styled(" Clone address: ", label_style),
-            name_chip(&address.text, &self.theme),
-        ]))
+        Paragraph::new(Line::from(
+            [
+                vec![Span::styled(" Clone address: ", label_style)],
+                name_chip(&address.text, &self.theme),
+            ]
+            .concat(),
+        ))
         .render(areas[3], frame.buffer_mut());
 
         let folder_label = match form.folder {
@@ -12170,7 +12208,7 @@ impl App {
             PrReviewQuestion::None => (Vec::new(), false),
         };
         let review_checkbox_height = if has_box {
-            let checkbox = Checkbox::new(review_label);
+            let checkbox = Checkbox::new(review_label, self.glyphs());
             checkbox.height_at(inner_width)
         } else {
             0
@@ -12592,11 +12630,14 @@ impl App {
         let hint = Style::default().fg(self.theme.hint_desc_fg);
         let prompt_label = format!(" {}", self.attach_pull_request_instruction(session_id));
         let labels = vec![
-            Line::from(vec![
-                Span::styled(format!(" {lead}"), hint),
-                name_chip_in(&agent, hint, &self.theme),
-                Span::styled(".", hint),
-            ]),
+            Line::from(
+                [
+                    vec![Span::styled(format!(" {lead}"), hint)],
+                    name_chip_in(&agent, hint, &self.theme),
+                    vec![Span::styled(".", hint)],
+                ]
+                .concat(),
+            ),
             Line::from(Span::styled(
                 prompt_label,
                 Style::default().fg(self.theme.input_label_fg),
@@ -13764,7 +13805,7 @@ impl App {
             .iter()
             .filter_map(|index| prompt.runtimes.get(*index))
             .map(|runtime| {
-                let checkbox = Checkbox::new("")
+                let checkbox = Checkbox::new("", self.glyphs())
                     .checked(CheckMark::from(prompt.selected_ids.contains(&runtime.id)))
                     .state(CheckboxState::Normal);
                 let label_padded = fit_to_width(&runtime.label, label_col);
@@ -13948,11 +13989,14 @@ impl App {
     ) -> Vec<Line<'static>> {
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         body_lines.extend(self.delete_agent_worktree_note(target, on_delete));
@@ -14002,13 +14046,17 @@ impl App {
         };
         let prose_box = |label: Option<&Prose>, checked: bool, stop: DeleteAgentFocus| {
             label.map_or(0, |label| {
-                measure(Checkbox::with_prose(label, &self.theme), checked, stop)
+                measure(
+                    Checkbox::with_prose(label, &self.theme, self.glyphs()),
+                    checked,
+                    stop,
+                )
             })
         };
         [
             worktree.map_or(0, |ticked| {
                 measure(
-                    Checkbox::new(DELETE_AGENT_WORKTREE_LABEL),
+                    Checkbox::new(DELETE_AGENT_WORKTREE_LABEL, self.glyphs()),
                     ticked,
                     DeleteAgentFocus::WorktreeCheckbox,
                 )
@@ -14455,7 +14503,7 @@ impl App {
         let copy_checkbox_height = if show_copy_checkbox {
             let hint = self.copy_changes_hint_lines(inner_width);
             let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
-            Checkbox::new(&self.copy_changes_label())
+            Checkbox::new(&self.copy_changes_label(), self.glyphs())
                 .height_at(inner_width)
                 .saturating_add(hint_rows)
         } else {
@@ -14472,7 +14520,7 @@ impl App {
             )
         });
         let review_checkbox_height = if review_warning.is_some() {
-            let checkbox = Checkbox::new(NAME_NEW_AGENT_REVIEW_LABEL);
+            let checkbox = Checkbox::new(NAME_NEW_AGENT_REVIEW_LABEL, self.glyphs());
             checkbox.height_at(inner_width)
         } else {
             0
@@ -14538,7 +14586,7 @@ impl App {
     /// a dialog may put above it.
     fn pet_name_checkbox_height(&self, width: u16) -> u16 {
         let hint = u16::try_from(self.pet_name_hint_lines(width).len()).unwrap_or(u16::MAX);
-        Checkbox::new(PET_NAME_LABEL)
+        Checkbox::new(PET_NAME_LABEL, self.glyphs())
             .height_at(width)
             .saturating_add(hint)
     }
@@ -14696,11 +14744,14 @@ impl App {
                 .saturating_sub(display_width(lead))
                 .saturating_sub(3);
             let hint = Style::default().fg(self.theme.hint_desc_fg);
-            Paragraph::new(Line::from(vec![
-                Span::styled(lead, hint),
-                name_chip_in(&ellipsize_middle(&path, room), hint, &self.theme),
-                Span::styled(".", hint),
-            ]))
+            Paragraph::new(Line::from(
+                [
+                    vec![Span::styled(lead, hint)],
+                    name_chip_in(&ellipsize_middle(&path, room), hint, &self.theme),
+                    vec![Span::styled(".", hint)],
+                ]
+                .concat(),
+            ))
             .render(context_area, frame.buffer_mut());
         }
     }
@@ -14715,11 +14766,12 @@ impl App {
     ) {
         let provider = request.launch_provider(&self.engine.config);
         let hint = Style::default().fg(self.theme.hint_desc_fg);
-        let mut spans = vec![
-            Span::styled(" Starts ", hint),
+        let mut spans = [
+            vec![Span::styled(" Starts ", hint)],
             name_chip_in(provider.as_str(), hint, &self.theme),
-            Span::styled(".", hint),
-        ];
+            vec![Span::styled(".", hint)],
+        ]
+        .concat();
         let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
         let room = usize::from(area.width).saturating_sub(used);
         spans.extend(self.provider_warning_spans(provider.as_str(), room));
@@ -14782,11 +14834,14 @@ impl App {
                 " ",
                 inner_width,
             )),
-            None => lines.push(Line::from(vec![
-                Span::styled(" Its folder ", muted),
-                name_chip_in(folder_label, muted, &self.theme),
-                Span::styled(" is left untouched.", muted),
-            ])),
+            None => lines.push(Line::from(
+                [
+                    vec![Span::styled(" Its folder ", muted)],
+                    name_chip_in(folder_label, muted, &self.theme),
+                    vec![Span::styled(" is left untouched.", muted)],
+                ]
+                .concat(),
+            )),
         }
         lines
     }
@@ -14814,11 +14869,14 @@ impl App {
         let muted = Style::default().fg(self.theme.hint_desc_fg);
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
             Line::from(Span::styled(
                 " This removes dux's record of the agent only.",
@@ -14865,11 +14923,14 @@ impl App {
         let attached_lines = self.attached_section(attached, inner_width);
         let mut body_lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(&agent_label, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(&agent_label, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
             Line::from(""),
         ];
         // A folder dux created is said by its box; one the user chose or another agent uses
@@ -14893,7 +14954,7 @@ impl App {
         let label = dux_core::delete_agent_prose::folder_box_label_prose(&folder_label);
         let mark = CheckMark::from(folder_box.delete);
         let state = CheckboxState::of(focus, DeleteAgentFocus::FolderCheckbox);
-        let checkbox_height = Checkbox::with_prose(&label, &self.theme)
+        let checkbox_height = Checkbox::with_prose(&label, &self.theme, self.glyphs())
             .checked(mark)
             .state(state)
             .height_at(inner_width);
@@ -15358,7 +15419,13 @@ impl App {
                 cursor_x += usize_to_u16_wrapping(GAP.chars().count());
             }
             let selected = *variant == state.surface;
-            let bullet = if selected { "● " } else { "○ " };
+            let glyphs = self.glyphs();
+            let mark = if selected {
+                glyphs.radio_selected
+            } else {
+                glyphs.radio_unselected
+            };
+            let bullet = format!("{mark} ");
             let style = if state.focus == MacroEditFocus::Surface {
                 Style::default()
                     .fg(self.theme.button_active_fg)
@@ -15368,9 +15435,9 @@ impl App {
             } else {
                 Style::default().fg(self.theme.hint_desc_fg)
             };
+            let width = usize_to_u16_wrapping(bullet.chars().count() + label.chars().count());
             spans.push(Span::styled(bullet, style));
             spans.push(Span::styled(*label, style));
-            let width = usize_to_u16_wrapping(bullet.chars().count() + label.chars().count());
             option_areas[index] = Rect::new(cursor_x, area.y, width, 1);
             cursor_x += width;
         }
@@ -15499,11 +15566,14 @@ impl App {
     ) {
         let lines = vec![
             Line::from(""),
-            Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
-                name_chip(name, &self.theme),
-                Span::raw("?"),
-            ]),
+            Line::from(
+                [
+                    vec![Span::raw(" Are you sure you want to delete ")],
+                    name_chip(name, &self.theme),
+                    vec![Span::raw("?")],
+                ]
+                .concat(),
+            ),
         ];
         let (cancel, act) = confirm_focus_buttons(
             focus,
@@ -16414,6 +16484,9 @@ impl App {
                 cell.set_bg(self.theme.overlay_dim_bg);
             }
         }
+        if let Some(ends) = self.theme.round_ends() {
+            ends.blank_in(buf, area);
+        }
     }
 }
 
@@ -17019,7 +17092,7 @@ fn path_completion_display_label(completion: &str) -> String {
 }
 
 impl App {
-    /// Render the GitHub PR pill: half-block caps, the title ellipsized, and with several pull
+    /// Render the GitHub PR pill: half-block or rounded caps, the title ellipsized, and with several pull
     /// requests where this one sits and the stepping key. The painted band publishes its click rect.
     pub(super) fn render_pr_banner(
         &mut self,
@@ -17032,7 +17105,7 @@ impl App {
             return;
         }
 
-        // Paint the app background first so the half-block caps sit on a theme surface,
+        // Paint the app background first so the caps sit on a theme surface,
         // not on the cell colors the agent PTY left behind.
         frame
             .buffer_mut()
@@ -17040,7 +17113,8 @@ impl App {
 
         let bg = self.pr_state_band_color(&pr.state);
         let fg = self.theme.pr_banner_fg;
-        // Half-block caps: the pill color as fg on the freshly painted app background.
+        // The caps, half blocks or rounded ends: the pill color as fg on the
+        // freshly painted app background.
         let cap_style = Style::default().fg(bg).bg(self.theme.app_bg);
         let text_style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
         let title_style = Style::default()
@@ -17049,8 +17123,10 @@ impl App {
             .add_modifier(Modifier::ITALIC);
         let fill_style = Style::default().fg(fg).bg(bg);
 
-        let left_cap = "\u{2590}"; // ▐ is the right half block
-        let right_cap = "\u{258c}"; // ▌ is the left half block
+        let (left_cap, right_cap) = match self.theme.round_ends() {
+            Some(ends) => (ends.left, ends.right),
+            None => ("\u{2590}", "\u{258c}"), // ▐ is the right half block, ▌ the left
+        };
 
         let prefix = format!(
             " {} {}#{}",
@@ -17321,7 +17397,7 @@ fn bare_repositories_kept_line(
             let last = index + 1 == named && bare.len() <= NAMED;
             spans.push(Span::raw(if last { " and " } else { ", " }));
         }
-        spans.push(name_chip(&format!("{path}/"), theme));
+        spans.extend(name_chip(&format!("{path}/"), theme));
     }
     if bare.len() > NAMED {
         spans.push(Span::raw(format!(" and {} more", bare.len() - NAMED)));
@@ -22125,7 +22201,7 @@ mod tests {
             "no tab may be painted in fullscreen; got:\n{painted}"
         );
         assert!(
-            !painted.contains(crate::theme::ATTENTION_GLYPH),
+            !painted.contains(crate::theme::Glyphs::PLAIN.attention),
             "no strip means no attention dot in fullscreen"
         );
         assert!(
@@ -22595,6 +22671,57 @@ mod tests {
             usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
             "the pin sits inside the first tab (rect {first:?}): {pins:?}"
         );
+    }
+
+    /// The pin on the first tab is the chosen set's, drawn inside that tab
+    /// whichever set is on.
+    #[test]
+    fn the_first_tab_wears_the_pin_of_the_set_in_use() {
+        for (nerd, pin, other) in [
+            (
+                false,
+                crate::theme::Glyphs::PLAIN.pin,
+                crate::theme::Glyphs::NERD.pin,
+            ),
+            (
+                true,
+                crate::theme::Glyphs::NERD.pin,
+                crate::theme::Glyphs::PLAIN.pin,
+            ),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            let session_id = app.engine.sessions[0].id.clone();
+            seed_render_tab(&mut app, &session_id, "tab-claude", "claude", 1);
+            app.set_focused_tab(&session_id, &session_id);
+            let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+            let (label, _) = folder_strip_focus_cells(&mut app, 80, FocusState::Focused);
+            let at = |glyph: &str| -> Vec<usize> {
+                label
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (symbol, _, _))| symbol == glyph)
+                    .map(|(x, _)| x)
+                    .collect()
+            };
+            assert!(
+                at(other).is_empty(),
+                "nerd={nerd}: the other set's pin is drawn"
+            );
+            let pins = at(pin);
+            assert_eq!(pins.len(), 1, "nerd={nerd}: one pin expected: {label:?}");
+            let first = app
+                .agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == &slot_id)
+                .map(|(_, rect)| *rect)
+                .expect("the first tab is drawn");
+            assert!(
+                usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
+                "nerd={nerd}: the pin sits inside the first tab (rect {first:?}): {pins:?}"
+            );
+        }
     }
 
     /// A squeezed first tab still shows its pin: the pin slot is part of the
@@ -23243,11 +23370,14 @@ mod tests {
     #[test]
     fn every_tab_activity_glyph_is_one_display_column() {
         assert_eq!(
-            crate::theme::ATTENTION_GLYPH.cell_width(),
+            crate::theme::Glyphs::PLAIN.attention.cell_width(),
             1,
             "the attention dot must fit the pill's one-column slot"
         );
-        assert_eq!(crate::theme::ATTENTION_GLYPH, crate::theme::DOT_GLYPH);
+        assert_eq!(
+            crate::theme::Glyphs::PLAIN.attention,
+            crate::theme::DOT_GLYPH
+        );
         for frame in crate::theme::SPINNER_FRAMES {
             assert_eq!(
                 frame.to_string().as_str().cell_width(),
@@ -23591,7 +23721,7 @@ mod tests {
             .expect("render row");
         let buf = terminal.backend().buffer();
 
-        assert_eq!(buf[(0, 0)].symbol(), crate::theme::ATTENTION_GLYPH);
+        assert_eq!(buf[(0, 0)].symbol(), crate::theme::Glyphs::PLAIN.attention);
         for cell in [&buf[(0, 0)], &buf[(2, 0)]] {
             assert_eq!(cell.fg, app.theme.session_deleting);
             assert!(cell.modifier.contains(Modifier::ITALIC));
@@ -23706,7 +23836,7 @@ mod tests {
         let flagged = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
         assert_eq!(
             flagged.0,
-            crate::theme::ATTENTION_GLYPH,
+            crate::theme::Glyphs::PLAIN.attention,
             "the flagged tab must carry the attention dot"
         );
         assert_eq!(
@@ -23851,7 +23981,7 @@ mod tests {
     /// is hidden, never the spinner.
     #[test]
     fn a_working_and_flagged_pill_never_falls_back_to_the_spinner() {
-        for (elapsed, expected) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+        for (elapsed, expected) in [(800u64, crate::theme::Glyphs::PLAIN.attention), (650, " ")] {
             let (mut app, _session_id, _slot_tab) = tab_activity_app(elapsed);
             app.engine
                 .pty_activity
@@ -23914,15 +24044,23 @@ mod tests {
             .to_string()
     }
 
-    /// A failed turn nobody has looked at blinks the error-colored dot on the
-    /// agent row, the collapsed rail and the tab's pill, and the hidden half of
-    /// the blink is blank, never the spinner.
+    /// A failed turn nobody has looked at blinks the glyph set's failed mark
+    /// (the dot in the plain set, a cross in the Nerd one) in the error color
+    /// on the agent row, the collapsed rail and the tab's pill, and the hidden
+    /// half of the blink is blank, never the spinner.
     #[test]
     fn an_unseen_failure_blinks_on_the_row_the_rail_and_the_tab() {
         use crate::app::test_support::report_a_failed_turn;
+        use crate::theme::Glyphs;
         use dux_core::engine::tab_status::TurnFailure;
-        for (elapsed, glyph) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+        for (nerd, elapsed, glyph) in [
+            (false, 800u64, crate::theme::DOT_GLYPH),
+            (false, 650, " "),
+            (true, 800, Glyphs::NERD.failed),
+            (true, 650, " "),
+        ] {
             let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            app.engine.config.ui.nerd_font_icons = nerd;
             report_a_failed_turn(&mut app, &slot_tab, TurnFailure::Unseen);
             // A failed agent that is also streaming still shows the dot, not the spinner.
             app.engine
@@ -23941,6 +24079,44 @@ mod tests {
             assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
             if glyph != " " {
                 assert_eq!(pill.1, error);
+            }
+
+            assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
+        }
+    }
+
+    /// An agent that needs the person blinks the glyph set's attention mark
+    /// (the dot in the plain set, a bell in the Nerd one) in the attention
+    /// color on the agent row, the collapsed rail and the tab's pill.
+    #[test]
+    fn a_needs_you_blinks_the_sets_mark_on_the_row_the_rail_and_the_tab() {
+        use crate::theme::Glyphs;
+        for (nerd, elapsed, glyph) in [
+            (false, 800u64, crate::theme::DOT_GLYPH),
+            (false, 650, " "),
+            (true, 800, Glyphs::NERD.attention),
+            (true, 650, " "),
+        ] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.engine
+                .needs_attention
+                .insert(TabId::new(slot_tab.clone()));
+            let attention = app.theme.session_attention;
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), glyph, "row at {elapsed}ms");
+            assert_eq!(
+                app.agent_row_colors(session.status, cues, Color::Reset).1,
+                attention
+            );
+
+            let cells = tab_strip_label_row(&mut app, 80);
+            let pill = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
+            assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
+            if glyph != " " {
+                assert_eq!(pill.1, attention);
             }
 
             assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
@@ -24030,7 +24206,7 @@ mod tests {
 
         let row = agent_row_text(&app, 60);
         assert!(
-            !row.contains(crate::theme::ATTENTION_GLYPH),
+            !row.contains(crate::theme::Glyphs::PLAIN.attention),
             "the agent row of the same flagged exited agent must not blink either: {row:?}"
         );
         assert!(
@@ -25883,55 +26059,68 @@ mod tests {
         );
     }
 
+    /// The surface choices are radios in the glyph set's marks: `●` and `○` in
+    /// the plain set, the Nerd circle-dot and ring in the Nerd one.
     #[test]
     fn new_macro_editor_titles_and_marks_the_both_surface() {
-        let mut app = test_app(default_bindings());
-        app.open_edit_macros();
-        let new_key = app
-            .bindings
-            .first_key_reaching(Action::NewMacro, |_| true)
-            .expect("new macro binding");
-        app.handle_key(press(new_key)).expect("open new macro");
-        match &mut app.prompt {
-            PromptState::EditMacros {
-                editing: Some(state),
-                ..
-            } => {
-                state.surface = MacroSurface::Both;
-                state.focus = MacroEditFocus::Surface;
+        use crate::theme::Glyphs;
+        for (nerd, selected, unselected) in [
+            (false, "●", "○"),
+            (
+                true,
+                Glyphs::NERD.radio_selected,
+                Glyphs::NERD.radio_unselected,
+            ),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.open_edit_macros();
+            let new_key = app
+                .bindings
+                .first_key_reaching(Action::NewMacro, |_| true)
+                .expect("new macro binding");
+            app.handle_key(press(new_key)).expect("open new macro");
+            match &mut app.prompt {
+                PromptState::EditMacros {
+                    editing: Some(state),
+                    ..
+                } => {
+                    state.surface = MacroSurface::Both;
+                    state.focus = MacroEditFocus::Surface;
+                }
+                other => panic!("expected a new macro editor, got {other:?}"),
             }
-            other => panic!("expected a new macro editor, got {other:?}"),
+
+            let buf = draw(&mut app);
+            let title = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("New Macro"))
+                .expect("new editor title");
+            assert!(!title.contains("Edit Macro:"));
+
+            let OverlayMouseLayout::EditMacros {
+                surface_options, ..
+            } = app.overlay_layout.active
+            else {
+                panic!("expected macro editor layout");
+            };
+            assert_eq!(
+                buf[(surface_options[0].x, surface_options[0].y)].symbol(),
+                unselected
+            );
+            assert_eq!(
+                buf[(surface_options[1].x, surface_options[1].y)].symbol(),
+                unselected
+            );
+            assert_eq!(
+                buf[(surface_options[2].x, surface_options[2].y)].symbol(),
+                selected
+            );
         }
-
-        let buf = draw(&mut app);
-        let title = (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .find(|row| row.contains("New Macro"))
-            .expect("new editor title");
-        assert!(!title.contains("Edit Macro:"));
-
-        let OverlayMouseLayout::EditMacros {
-            surface_options, ..
-        } = app.overlay_layout.active
-        else {
-            panic!("expected macro editor layout");
-        };
-        assert_eq!(
-            buf[(surface_options[0].x, surface_options[0].y)].symbol(),
-            "○"
-        );
-        assert_eq!(
-            buf[(surface_options[1].x, surface_options[1].y)].symbol(),
-            "○"
-        );
-        assert_eq!(
-            buf[(surface_options[2].x, surface_options[2].y)].symbol(),
-            "●"
-        );
     }
 
     #[test]
@@ -26212,6 +26401,33 @@ mod tests {
         );
     }
 
+    /// The status line leads with the glyph set's mark for its tone: the one
+    /// dot in the plain set, an info, warning or error icon in the Nerd one;
+    /// busy keeps the dot in both, since its spinner follows it.
+    #[test]
+    fn the_status_line_marks_each_tone_with_the_sets_glyph() {
+        use crate::theme::Glyphs;
+        let dot = crate::theme::DOT_GLYPH;
+        for (nerd, tone, mark) in [
+            (false, StatusTone::Info, dot),
+            (false, StatusTone::Warning, dot),
+            (false, StatusTone::Error, dot),
+            (true, StatusTone::Info, Glyphs::NERD.status_info),
+            (true, StatusTone::Warning, Glyphs::NERD.status_warning),
+            (true, StatusTone::Error, Glyphs::NERD.status_error),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            app.status.set(Instant::now(), None, tone, "message");
+            let (rows, _) = app.footer_status_rows(Rect::new(0, 0, 40, 1));
+            assert_eq!(rows[0].spans[0].content, format!(" {mark} "), "{tone:?}");
+        }
+        let theme = crate::theme::Theme::default_dark();
+        for glyphs in [&Glyphs::PLAIN, &Glyphs::NERD] {
+            assert_eq!(theme.status_dot(StatusTone::Busy, glyphs).0, dot);
+        }
+    }
+
     #[test]
     fn footer_marks_hint_overflow_and_preserves_warning_tone() {
         use ratatui::Terminal;
@@ -26237,7 +26453,7 @@ mod tests {
             "overflow marker missing: {hint_row:?}"
         );
 
-        let (dot, dot_color) = app.theme.status_dot(StatusTone::Warning);
+        let (dot, dot_color) = app.theme.status_dot(StatusTone::Warning, app.glyphs());
         assert_eq!(buf[(1, 1)].symbol(), dot);
         assert_eq!(buf[(1, 1)].fg, dot_color);
         assert_eq!(buf[(0, 1)].bg, app.theme.status_info_bg);
@@ -27781,6 +27997,54 @@ mod tests {
             rendered.contains("rust-analyzer"),
             "the real subprocess must render in the breakdown: {rendered}"
         );
+    }
+
+    /// A resource row with a breakdown starts with its set's disclosure mark,
+    /// a space and its label, collapsed or expanded, whichever set is on.
+    #[test]
+    fn resource_monitor_rows_start_with_the_sets_disclosure_mark() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for (nerd, glyphs) in [
+            (false, &crate::theme::Glyphs::PLAIN),
+            (true, &crate::theme::Glyphs::NERD),
+        ] {
+            for (open, mark, other) in [
+                (false, glyphs.monitor_collapsed, glyphs.monitor_expanded),
+                (true, glyphs.monitor_expanded, glyphs.monitor_collapsed),
+            ] {
+                let mut app = test_app(default_bindings());
+                app.engine.config.ui.nerd_font_icons = nerd;
+                let mut expanded = HashSet::new();
+                if open {
+                    expanded.insert(200u32);
+                }
+                let rows = [tree_row()];
+                let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+                terminal
+                    .draw(|frame| {
+                        app.render_resource_monitor(frame, &rows, 0, 0, &expanded, CpuWindow::Full);
+                    })
+                    .expect("render frame");
+                let buf = terminal.backend().buffer();
+                let lines: Vec<String> = (0..buf.area.height)
+                    .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                    .collect();
+                let row = lines
+                    .iter()
+                    .find(|line| line.contains("Agent (claude): tree-branch"))
+                    .expect("the row is drawn");
+                assert!(
+                    row.contains(&format!("{mark} Agent (claude): tree-branch")),
+                    "nerd={nerd} open={open}: {row:?}"
+                );
+                assert!(
+                    !lines.iter().any(|line| line.contains(other)),
+                    "nerd={nerd} open={open}: the other state's mark is drawn"
+                );
+            }
+        }
     }
 
     /// The root is in its own breakdown so the rows sum to the parent total.
@@ -32556,7 +32820,8 @@ mod tests {
         else {
             panic!("the dialog publishes its pet-name box");
         };
-        let box_height = Checkbox::new(PET_NAME_LABEL).height_at(checkbox.rect.width);
+        let box_height = Checkbox::new(PET_NAME_LABEL, &crate::theme::Glyphs::PLAIN)
+            .height_at(checkbox.rect.width);
         let hint_row = checkbox.rect.y + box_height;
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -32728,11 +32993,14 @@ mod tests {
                 "{id}: the caret no longer shares the chip colors; pick a theme that does"
             );
 
-            let line = Line::from(vec![
-                Span::styled("aa bb cc dd ee ff gg", caret),
-                Span::raw(" "),
-                name_chip("My Cool Project", &theme),
-            ]);
+            let line = Line::from(
+                [
+                    vec![Span::styled("aa bb cc dd ee ff gg", caret)],
+                    vec![Span::raw(" ")],
+                    name_chip("My Cool Project", &theme),
+                ]
+                .concat(),
+            );
             let rows: Vec<String> = wrap_styled_lines(&[line], 18)
                 .iter()
                 .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
@@ -34841,6 +35109,301 @@ mod tests {
                 "the band carries the PR; got {row:?}"
             );
         }
+    }
+
+    /// With Nerd Font icons on, the banner's ends are half circles in the cells
+    /// and colors of the plain half blocks.
+    #[test]
+    fn with_nerd_icons_the_pr_banner_has_rounded_ends() {
+        for (nerd, left, right) in [
+            (false, "\u{2590}", "\u{258c}"),
+            (true, "\u{E0B6}", "\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            install_pr(&mut app);
+            app.engine.config.ui.nerd_font_icons = nerd;
+            let buf = draw(&mut app);
+            let band = app.mouse_layout.pr_banner.expect("the banner is drawn");
+            let band_color = app.pr_state_band_color(&PrState::Open);
+            let ends = [(band.x, left), (band.x + band.width - 1, right)];
+            for (x, end) in ends {
+                let cell = &buf[(x, band.y)];
+                assert_eq!(cell.symbol(), end, "nerd {nerd}");
+                assert_eq!(
+                    cell.fg, band_color,
+                    "nerd {nerd}: the end is the band's color"
+                );
+                assert_eq!(
+                    cell.bg, app.theme.app_bg,
+                    "nerd {nerd}: on the app background"
+                );
+            }
+        }
+    }
+
+    /// With Nerd Font icons on, the scrolled terminal's badge has half-circle
+    /// ends in place of its pads, at the same width, at the pane's right edge.
+    #[test]
+    fn with_nerd_icons_the_lines_below_badge_has_rounded_ends() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let term = Rect::new(2, 1, 40, 6);
+        for (icons, left, right) in [
+            (crate::theme::IconSet::Plain, " ", " "),
+            (crate::theme::IconSet::Nerd, "\u{E0B6}", "\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.theme.icons = icons;
+            app.part_snapshots.main.buf.scrollback_offset = 41;
+            let mut terminal = Terminal::new(TestBackend::new(44, 8)).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    app.render_terminal_scrollback_indicator(
+                        frame,
+                        (CenterPart::Main, term),
+                        dux_core::pty::ScreenBuffer::Primary,
+                    );
+                })
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            let row: String = (term.x..term.right())
+                .map(|x| buf[(x, term.y)].symbol())
+                .collect();
+            let badge = format!("{left}41 lines below{right}");
+            assert!(row.ends_with(&badge), "{icons:?}: {row:?}");
+            let start = term.right() - 16;
+            assert_eq!(
+                buf[(start - 1, term.y)].bg,
+                Color::Reset,
+                "{icons:?}: nothing left of it"
+            );
+            let (first, last) = (&buf[(start, term.y)], &buf[(term.right() - 1, term.y)]);
+            if icons == crate::theme::IconSet::Nerd {
+                for end in [first, last] {
+                    assert_eq!(
+                        end.fg, app.theme.scroll_indicator_bg,
+                        "the end is the badge's fill"
+                    );
+                    assert_eq!(end.bg, Color::Reset, "over the terminal cell under it");
+                }
+            } else {
+                assert_eq!(first.bg, app.theme.scroll_indicator_bg);
+                assert_eq!(last.bg, app.theme.scroll_indicator_bg);
+            }
+        }
+    }
+
+    /// With Nerd icons on, a pane card's keycap is filled as a name chip in the
+    /// hint's words would be.
+    #[test]
+    fn a_pane_card_s_keycap_is_filled_like_a_chip_in_its_words() {
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        let lines = app.card_source(&crate::app::components::PaneCardBlock::new(
+            0,
+            CardContent::KeyHint {
+                before: "Press ".to_string(),
+                key: "Ctrl-x".to_string(),
+                after: " to stop it.".to_string(),
+            },
+        ));
+        let spans = &lines[0].spans;
+        let words = spans[0].style;
+        let fill = app.theme.name_style_in(words).bg;
+        assert_eq!(spans[1].content, "\u{E0B6}");
+        assert_eq!(spans[1].style.fg, fill, "the end");
+        assert_eq!(spans[2].content, "Ctrl-x");
+        assert_eq!(spans[2].style.bg, fill, "the key");
+    }
+
+    /// A reversed, bold or underlined cell under the lines-below badge's rounded
+    /// ends (program output the badge is drawn over) does not invert or decorate
+    /// the curve.
+    #[test]
+    fn the_lines_below_badge_s_rounded_ends_ignore_the_cell_under_them() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        app.part_snapshots.main.buf.scrollback_offset = 41;
+        let mut terminal = Terminal::new(TestBackend::new(40, 2)).expect("terminal");
+        let busy = Modifier::REVERSED | Modifier::BOLD | Modifier::UNDERLINED;
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                frame
+                    .buffer_mut()
+                    .set_style(area, Style::default().add_modifier(busy));
+                app.render_terminal_scrollback_indicator(
+                    frame,
+                    (CenterPart::Main, area),
+                    dux_core::pty::ScreenBuffer::Primary,
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let ends: Vec<_> = (0..40)
+            .map(|x| &buf[(x, 0)])
+            .filter(|cell| matches!(cell.symbol(), "\u{E0B6}" | "\u{E0B4}"))
+            .collect();
+        assert_eq!(ends.len(), 2, "both ends are drawn");
+        for end in ends {
+            assert!(
+                !end.modifier.intersects(busy),
+                "an end keeps {:?} of the cell under it",
+                end.modifier
+            );
+        }
+    }
+
+    /// A modal's dimming over a chip, the lines-below badge and the idle
+    /// screen's tip label leaves no half circle behind: the fill it closed is
+    /// gone, so the end goes blank as a plain pad does, and the words stay.
+    #[test]
+    fn the_dimming_under_a_modal_leaves_no_rounded_end_behind() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Paragraph;
+
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        app.part_snapshots.main.buf.scrollback_offset = 41;
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                app.render_ascii_logo(frame, Rect::new(0, 0, 80, 20));
+                app.render_terminal_scrollback_indicator(
+                    frame,
+                    (CenterPart::Main, Rect::new(0, 20, 40, 2)),
+                    dux_core::pty::ScreenBuffer::Primary,
+                );
+                Paragraph::new(Line::from(crate::app::components::name_chip(
+                    "feat/login",
+                    &app.theme,
+                )))
+                .render(Rect::new(0, 23, 40, 1), frame.buffer_mut());
+                app.render_dim_overlay(frame);
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let drawn: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect();
+        for label in [" Tip ", " 41 lines below ", " feat/login "] {
+            assert!(
+                drawn.contains(label),
+                "{label:?} is not drawn between blanks"
+            );
+        }
+    }
+
+    /// With Nerd Font icons on, the welcome tip's pill has rounded ends in place
+    /// of its pads.
+    #[test]
+    fn with_nerd_icons_the_welcome_tip_pill_has_rounded_ends() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let area = Rect::new(0, 0, 80, 30);
+        for (icons, pill) in [
+            (crate::theme::IconSet::Plain, " Tip "),
+            (crate::theme::IconSet::Nerd, "\u{E0B6}Tip\u{E0B4}"),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.theme.icons = icons;
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render_ascii_logo(frame, area))
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            let (x, y) = (0..area.height)
+                .flat_map(|y| (1..area.width - 3).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (0..3).map(|i| buf[(x + i, y)].symbol()).collect::<String>() == "Tip"
+                })
+                .expect("the tip pill is drawn");
+            let drawn: String = (x - 1..x + 4).map(|cx| buf[(cx, y)].symbol()).collect();
+            assert_eq!(drawn, pill, "{icons:?}");
+            assert_eq!(buf[(x, y)].bg, app.theme.tip_pill_bg, "{icons:?}");
+            let ends = [&buf[(x - 1, y)], &buf[(x + 3, y)]];
+            for end in ends {
+                if icons == crate::theme::IconSet::Nerd {
+                    assert_eq!(end.fg, app.theme.tip_pill_bg, "the end is the pill's fill");
+                    assert_ne!(
+                        end.bg, app.theme.tip_pill_bg,
+                        "with the surface around the curve"
+                    );
+                } else {
+                    assert_eq!(end.bg, app.theme.tip_pill_bg, "the pad is filled");
+                }
+            }
+        }
+    }
+
+    /// A name chip drawn by code that sees only the theme (the status line's
+    /// sentence here) follows a toggle of the option, a config reload and a
+    /// theme change on the next frame.
+    #[test]
+    fn a_chip_follows_the_option_through_a_toggle_a_reload_and_a_theme_change() {
+        const NAME: &str = "chip-under-test";
+        let ends_around = |app: &mut App| -> String {
+            let buf = draw(app);
+            let width = NAME.chars().count();
+            let area = buf.area;
+            (area.y..area.bottom())
+                .find_map(|y| {
+                    let row: Vec<&str> = (area.x..area.right())
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect();
+                    (1..row.len().saturating_sub(width)).find_map(|x| {
+                        (row[x..x + width].concat() == NAME)
+                            .then(|| format!("{}{}", row[x - 1], row[x + width]))
+                    })
+                })
+                .unwrap_or_else(|| panic!("{NAME} is not on screen"))
+        };
+        let say = |app: &mut App| {
+            app.set_info(
+                dux_core::prose::Prose::new()
+                    .text("Pushed ")
+                    .name(NAME)
+                    .text("."),
+            );
+        };
+        let rounded = "\u{E0B6}\u{E0B4}";
+
+        let mut app = test_app(default_bindings());
+        say(&mut app);
+        assert_eq!(
+            ends_around(&mut app),
+            "  ",
+            "plain pads with the option off"
+        );
+
+        app.toggle_nerd_font_icons();
+        say(&mut app);
+        assert_eq!(ends_around(&mut app), rounded, "after the toggle");
+
+        let config = app.engine.config.clone();
+        app.apply_reloaded_config(config);
+        say(&mut app);
+        assert_eq!(ends_around(&mut app), rounded, "after a reload");
+
+        app.theme = crate::theme::load("github_light", &app.engine.paths).expect("github_light");
+        assert_eq!(ends_around(&mut app), rounded, "after a theme change");
+
+        let mut config = app.engine.config.clone();
+        config.ui.nerd_font_icons = false;
+        app.apply_reloaded_config(config);
+        say(&mut app);
+        assert_eq!(
+            ends_around(&mut app),
+            "  ",
+            "after a reload that turns it off"
+        );
     }
 
     /// No pull request, no band, no rect: a press at that row must fall through

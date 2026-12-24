@@ -861,7 +861,7 @@ impl Action {
                 "Toggle whether Tab and Shift-Tab reach the agent instead of moving between panes."
             }
             Action::ToggleNerdFontIcons => {
-                "Toggle Nerd Font icons for dux's own sidebar, header and dialogs (needs a patched Nerd Font)."
+                "Toggle Nerd Font icons for dux's own sidebar, tabs, header, status line, dialogs and server screen log, with rounded ends on highlighted names, key hints and badges (needs a patched Nerd Font)."
             }
             Action::OpenAgentInfo => {
                 "Show the selected agent's details: provider, branch lineage, worktree, and status."

@@ -2723,6 +2723,7 @@ mod status_screen {
             &engine.config.ui.theme,
             &engine.paths,
             &engine.config.keys,
+            crate::theme::IconSet::Plain,
             dux_core::activity::ActivityRing::new(100),
         )
         .expect("the status screen takes the terminal");
