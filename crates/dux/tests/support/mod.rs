@@ -3,9 +3,9 @@
 //! process.
 //!
 //! A journey that serves dux is a test binary of its own, because the dux it
-//! starts runs until the process ends.
+//! starts stops only on a stop signal to the whole process.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -51,24 +51,45 @@ pub(crate) fn dux(home: &Path, args: &[&str], input: &str) -> Run {
     }
 }
 
-/// An empty, owner-only config folder named for `name`.
-pub(crate) fn home(prefix: &str, name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dux-{prefix}-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("make the config folder");
+/// An empty, owner-only config folder named for `name`, removed when it drops.
+pub(crate) fn scratch_home(prefix: &str, name: &str) -> dux_core::test_scratch::ScratchDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("dux-{prefix}-{name}-"))
+        .tempdir()
+        .expect("make the config folder");
     std::fs::set_permissions(
-        &dir,
+        dir.path(),
         <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
     )
     .expect("make the config folder owner-only");
-    dir
+    dux_core::test_scratch::ScratchDir::from(dir)
+}
+
+/// A dux served in this process by [`serve`].
+pub(crate) struct Serving {
+    pub(crate) port: u16,
+    server: std::thread::JoinHandle<anyhow::Result<()>>,
+}
+
+impl Serving {
+    /// Stop the serve as a stop signal does and wait for it to end, so nothing
+    /// it runs is left in its config folder.
+    pub(crate) fn stop(self) {
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .expect("signal this process");
+        match self.server.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("dux did not stop cleanly: {error:#}"),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
 }
 
 /// Serve dux on `root` in this process, on a loopback port, and wait until
-/// its control socket and its port answer. Returns the port. The port is one
+/// its control socket and its port answer. The port is one
 /// the system handed out and this function let go, so another process can take
 /// it first; the serve then stops and this panics saying so.
-pub(crate) fn serve(root: &Path) -> u16 {
+pub(crate) fn serve(root: &Path) -> Serving {
     let paths = DuxPaths {
         root: root.to_path_buf(),
         config_path: root.join("config.toml"),
@@ -113,7 +134,7 @@ pub(crate) fn serve(root: &Path) -> u16 {
         if socket.is_some_and(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
             && answers_as_this_dux(port)
         {
-            return port;
+            return Serving { port, server };
         }
         std::thread::sleep(Duration::from_millis(50));
     }

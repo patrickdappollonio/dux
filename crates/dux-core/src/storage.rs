@@ -138,6 +138,10 @@ pub struct SessionStore {
     worktrees_root: records::RootBeside,
     /// How many rows of `tab_conversations` this connection has changed.
     tab_conversation_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Test builds only: this connection among the session databases open in test
+    /// folders. Declared after `conn`, so the connection has closed when it drops.
+    #[cfg(any(test, feature = "test-support"))]
+    open_in_test: Option<crate::test_scratch::OpenSessionDb>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -336,7 +340,11 @@ impl SessionStore {
     ///
     /// Fails when the file cannot be opened, the connection cannot be configured, or a migration
     /// fails.
+    #[track_caller]
     pub fn open(path: &std::path::Path) -> Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_session_db(path, std::panic::Location::caller())
+            .map_err(anyhow::Error::msg)?;
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         // WAL lets the engine's connection and the workers' own connections share the
@@ -356,6 +364,10 @@ impl SessionStore {
             crate::file_modes::restrict_to_owner_best_effort(&path, "session database");
         }
         let mut store = Self::with_connection(conn);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            store.open_in_test = Some(admitted);
+        }
         store.worktrees_root = records::RootBeside::of(path);
         store.migrate()?;
         Ok(store)
@@ -367,11 +379,19 @@ impl SessionStore {
     /// # Errors
     ///
     /// Fails when the database cannot be opened.
+    #[track_caller]
     pub fn open_live(path: &std::path::Path) -> Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_session_db(path, std::panic::Location::caller())
+            .map_err(anyhow::Error::msg)?;
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self::with_connection(conn);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            store.open_in_test = Some(admitted);
+        }
         store.worktrees_root = records::RootBeside::of(path);
         Ok(store)
     }
@@ -393,6 +413,8 @@ impl SessionStore {
             conn,
             worktrees_root: records::RootBeside::default(),
             tab_conversation_changes,
+            #[cfg(any(test, feature = "test-support"))]
+            open_in_test: None,
         }
     }
 

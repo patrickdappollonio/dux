@@ -104,14 +104,23 @@ impl Follower {
 
 /// An empty, owner-only config folder.
 fn home(name: &str) -> PathBuf {
-    support::home("cfgres", name)
+    let dir = std::env::temp_dir().join(format!("dux-cfgres-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the config folder");
+    std::fs::set_permissions(
+        &dir,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )
+    .expect("make the config folder owner-only");
+    dir
 }
 
 const CONFIG: &str = "# kept by hand\n[macros]\n# says hi\nhi = { text = \"hello\", surface = \"agent\" }\n\n[ui]\ngithub_integration = false\n\n[server]\ntailscale = \"no\"\naccess_log = false\n";
 
 #[test]
 fn config_file_resources_through_a_running_dux_and_with_none() {
-    let root = home("running");
+    let scratch = support::scratch_home("cfgres", "running");
+    let root = scratch.path().to_path_buf();
     std::fs::write(root.join("config.toml"), CONFIG).unwrap();
     std::fs::create_dir_all(root.join("themes")).unwrap();
     std::fs::write(root.join("themes/alpha.toml"), "").unwrap();
@@ -124,7 +133,8 @@ fn config_file_resources_through_a_running_dux_and_with_none() {
     // environment starts after this; libtest's own thread only waits for the
     // test.
     unsafe { std::env::set_var("PATH", root.join("no-tools")) };
-    let port = serve(&root);
+    let serving = serve(&root);
+    let port = serving.port;
     let run = dux(
         &root,
         &["remote", "add", "here", &format!("http://127.0.0.1:{port}")],
@@ -140,7 +150,7 @@ fn config_file_resources_through_a_running_dux_and_with_none() {
     with_no_dux_running_the_file_is_edited();
     providers_with_no_dux_running();
 
-    let _ = std::fs::remove_dir_all(&root);
+    serving.stop();
 }
 
 /// A macro saved with dux running is in the running dux at once, which

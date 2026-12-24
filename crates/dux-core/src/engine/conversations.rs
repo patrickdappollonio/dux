@@ -3656,7 +3656,7 @@ mod tests {
 
     #[test]
     fn an_upgraded_database_decides_each_first_start_as_the_table_says() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         v0_6_0_database(root.path(), UPGRADED_AGENTS);
         let mut engine = engine_after_upgrade(root.path());
         engine.seed_earlier_conversations();
@@ -3737,7 +3737,7 @@ mod tests {
 
     #[test]
     fn an_upgraded_database_continues_each_providers_earlier_conversation_once_and_only_once() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         v0_6_0_database(root.path(), UPGRADED_AGENTS);
         let mut engine =
             engine_after_upgrade_as(root.path(), crate::known_cli::copilot::continuing::CLI);
@@ -5194,7 +5194,7 @@ mod tests {
 
     #[test]
     fn an_upgraded_claude_agent_continues_once_and_then_reopens_by_id() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         v0_6_0_database(
             root.path(),
             &[

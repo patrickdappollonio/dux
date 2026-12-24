@@ -30,7 +30,7 @@ fn get_over_socket(path: &std::path::Path, uri: &str) -> String {
 
 #[test]
 fn dux_server_answers_on_its_control_socket_and_removes_it_on_exit() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     // The config folder is owner-only, and the control socket goes nowhere else.
     std::fs::set_permissions(

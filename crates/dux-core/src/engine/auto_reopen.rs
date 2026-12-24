@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn every_running_tab_returns_with_its_own_conversation_and_a_stopped_one_does_not() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
 
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn stopping_an_agent_that_no_longer_runs_keeps_its_tabs_from_returning() {
         for stop in ["detach", "force", "first tab"] {
-            let root = tempfile::tempdir().expect("root");
+            let root = crate::test_scratch::ScratchDir::new();
             let folder = tempfile::tempdir().expect("folder");
             three_running_tabs(root.path(), folder.path());
             let mut engine = restarted(root.path(), folder.path());
@@ -375,7 +375,7 @@ mod tests {
     /// returning while its running neighbours still do, and says so.
     #[test]
     fn stopping_a_tab_that_no_longer_runs_keeps_it_from_returning() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_tab_started_by_hand_is_marked_running_when_its_launch_lands() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn of_two_tabs_with_one_conversation_the_first_gets_it_and_the_other_names_it() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn nothing_returns_with_the_setting_off_or_refused_by_the_project_or_the_agent() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let refusals: [fn(&mut Engine); 3] = [
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn an_untracked_provider_returns_only_in_the_first_tab() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn every_tracked_cli_returns_each_tab_with_its_own_conversation() {
         use crate::known_cli::KnownCli;
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         for &cli in KnownCli::ALL {
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_tab_that_waited_for_its_cli_does_not_start_once_the_cli_is_untracked() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn of_two_tabs_with_one_conversation_that_waited_for_the_cli_one_gets_it() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let mut engine = restarted(root.path(), folder.path());
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn an_agent_running_in_a_released_database_returns_after_the_update() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         // The agent table as dux 0.6.0 left it, with no tabs.
         let conn = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).expect("open");
@@ -729,7 +729,7 @@ mod tests {
     /// goes meanwhile: the launch is dropped instead of starting without it.
     #[test]
     fn a_waiting_reopen_is_dropped_when_its_folder_goes() {
-        let root = tempfile::tempdir().expect("root");
+        let root = crate::test_scratch::ScratchDir::new();
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
         let engine = restarted(root.path(), folder.path());

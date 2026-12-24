@@ -12897,7 +12897,7 @@ mod tests {
     /// A real project (a clone added through the add-project flow) holding one
     /// real agent whose worktree exists on disk, the agent selected so the
     /// project-scoped palette commands act on its project.
-    fn project_with_a_real_agent() -> (tempfile::TempDir, App, PathBuf) {
+    fn project_with_a_real_agent() -> (dux_core::test_scratch::ScratchDir, App, PathBuf) {
         let (root, _repo, mut app) = project_based_on_develop();
         let worktree = create_agent_worktree(&mut app);
         assert!(worktree.is_dir(), "the agent's worktree is on disk");
@@ -13543,7 +13543,7 @@ mod tests {
 
     /// A real project with no agents, which the project commands reach through
     /// the project list.
-    fn agentless_project() -> (tempfile::TempDir, App) {
+    fn agentless_project() -> (dux_core::test_scratch::ScratchDir, App) {
         let (root, _repo, app) = project_based_on_develop();
         (root, app)
     }
@@ -13884,8 +13884,8 @@ mod tests {
     /// A clone of a bare local `origin` whose HEAD names `main`, checked out on
     /// `feature`, which carries one pushed commit `main` does not have. Returns
     /// the holder, the clone's path and that commit.
-    fn clone_on_a_feature_branch() -> (tempfile::TempDir, PathBuf, String) {
-        let root = tempdir().expect("tempdir");
+    fn clone_on_a_feature_branch() -> (dux_core::test_scratch::ScratchDir, PathBuf, String) {
+        let root = dux_core::test_scratch::ScratchDir::new();
         let seed = root.path().join("seed");
         std::fs::create_dir_all(&seed).unwrap();
         crate::app::test_support::run_git_output(&seed, &["init", "-q", "-b", "main"]);
@@ -14272,7 +14272,7 @@ mod tests {
     /// `develop` (added with the checkout box unticked). It has no agent, so a
     /// project command reaches it through the project list. origin's default
     /// is `main`.
-    fn project_based_on_develop() -> (tempfile::TempDir, PathBuf, App) {
+    fn project_based_on_develop() -> (dux_core::test_scratch::ScratchDir, PathBuf, App) {
         let (root, repo, _) = clone_on_a_feature_branch();
         crate::app::test_support::run_git_output(&repo, &["switch", "-q", "-c", "develop"]);
         let mut app = journey_app();
