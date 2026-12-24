@@ -5309,11 +5309,15 @@ impl App {
         let fill = Style::default()
             .fg(self.theme.scroll_indicator_fg)
             .bg(self.theme.scroll_indicator_bg);
-        let badge = Line::from(crate::theme::filled_label(
-            self.theme.round_ends(),
-            label.trim(),
-            fill,
-        ));
+        let mut spans = crate::theme::filled_label(self.theme.round_ends(), label.trim(), fill);
+        if self.theme.round_ends().is_some() {
+            // The badge is drawn over program output, whose cell attributes a
+            // curve would otherwise take: a reversed cell would invert it.
+            for end in [0, spans.len() - 1] {
+                spans[end].style = spans[end].style.remove_modifier(Modifier::all());
+            }
+        }
+        let badge = Line::from(spans);
         let badge_width = usize_to_u16_wrapping(badge.width());
         if term_area.height == 0 || badge_width > term_area.width {
             return;
@@ -35211,6 +35215,47 @@ mod tests {
         assert_eq!(spans[1].style.fg, fill, "the end");
         assert_eq!(spans[2].content, "Ctrl-x");
         assert_eq!(spans[2].style.bg, fill, "the key");
+    }
+
+    /// A reversed, bold or underlined cell under the lines-below badge's rounded
+    /// ends (program output the badge is drawn over) does not invert or decorate
+    /// the curve.
+    #[test]
+    fn the_lines_below_badge_s_rounded_ends_ignore_the_cell_under_them() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.theme.icons = crate::theme::IconSet::Nerd;
+        app.part_snapshots.main.buf.scrollback_offset = 41;
+        let mut terminal = Terminal::new(TestBackend::new(40, 2)).expect("terminal");
+        let busy = Modifier::REVERSED | Modifier::BOLD | Modifier::UNDERLINED;
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                frame
+                    .buffer_mut()
+                    .set_style(area, Style::default().add_modifier(busy));
+                app.render_terminal_scrollback_indicator(
+                    frame,
+                    (CenterPart::Main, area),
+                    dux_core::pty::ScreenBuffer::Primary,
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let ends: Vec<_> = (0..40)
+            .map(|x| &buf[(x, 0)])
+            .filter(|cell| matches!(cell.symbol(), "\u{E0B6}" | "\u{E0B4}"))
+            .collect();
+        assert_eq!(ends.len(), 2, "both ends are drawn");
+        for end in ends {
+            assert!(
+                !end.modifier.intersects(busy),
+                "an end keeps {:?} of the cell under it",
+                end.modifier
+            );
+        }
     }
 
     /// A modal's dimming over a chip, the lines-below badge and the idle

@@ -1184,6 +1184,7 @@ impl Theme {
         let fill = Style {
             fg: chip.fg,
             bg: chip.bg,
+            add_modifier: chip.add_modifier,
             ..Style::default()
         }
         .add_modifier(Modifier::BOLD);
@@ -2158,6 +2159,21 @@ info = "info"
                 "theme {id}: a chip is never bold"
             );
         }
+    }
+
+    /// A keycap among dimmed words is dimmed as a name chip there is: the
+    /// letters carry the dim, the ends do not, and the fill is the chip's.
+    #[test]
+    fn a_keycap_in_dimmed_words_is_dimmed_like_a_chip_in_them() {
+        let (_tmp, paths) = scratch_paths();
+        let mut theme = load_or_fallback("default", &paths).0;
+        theme.icons = IconSet::Nerd;
+        let words = Style::default().add_modifier(Modifier::DIM);
+        let chip = theme.name_style_in(words);
+        let keycap = theme.dim_key_badge_in("x", words);
+        assert!(keycap[1].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(keycap[1].style.bg, chip.bg);
+        assert!(!keycap[0].style.add_modifier.contains(Modifier::DIM));
     }
 
     /// A name inside quiet or dimmed words fades with them: its background is

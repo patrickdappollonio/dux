@@ -9,9 +9,9 @@ use ratatui::text::{Line, Span};
 use crate::theme::{Theme, filled_label};
 
 /// One name as a chip, in the spans that draw it. The padding is an ordinary
-/// space, or a rounded end with Nerd icons on; a chip must reach the screen
-/// through [`super::wrap_styled_lines`],
-/// since ratatui's own `Wrap` breaks it at a pad or between its words.
+/// space, or a rounded end with Nerd icons on. A chip must reach the screen
+/// through [`super::wrap_styled_lines`], since ratatui's own `Wrap` breaks it
+/// at a pad or between its words.
 pub(crate) fn name_chip(name: &str, theme: &Theme) -> Vec<Span<'static>> {
     chip_spans(name, theme.name_style(), theme)
 }
@@ -279,6 +279,30 @@ mod tests {
             nerd_rows("Delete ", "feat/login", 11),
             vec!["Delete", "\u{E0B6}feat/logi", "n\u{E0B4} now?"]
         );
+    }
+
+    #[test]
+    fn a_one_letter_chip_is_not_split_from_its_opening_end() {
+        // The glued word is 12 wide: moving the letter alone would leave the
+        // opening end ending the first row.
+        assert_eq!(
+            nerd_rows("xxxxxxxxx", "a", 11),
+            vec!["xxxxxxxxx", "\u{E0B6}a\u{E0B4} now?"]
+        );
+    }
+
+    #[test]
+    fn a_one_wide_character_chip_is_not_split_from_its_opening_end() {
+        assert_eq!(
+            nerd_rows("xxxxxxxx", "\u{754C}", 11),
+            vec!["xxxxxxxx", "\u{E0B6}\u{754C}\u{E0B4} now?"]
+        );
+    }
+
+    #[test]
+    fn a_chip_in_a_row_two_cells_wide_stays_whole_on_one_row() {
+        let rows = nerd_rows("", "a", 2);
+        assert_eq!(rows[0], "\u{E0B6}a\u{E0B4}");
     }
 
     #[test]

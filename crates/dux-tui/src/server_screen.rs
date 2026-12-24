@@ -1222,7 +1222,6 @@ fn log_line(line: &LogLine, theme: &Theme, glyphs: &Glyphs) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The log viewer the screen draws, with the glyphs of `icons`.
 /// The theme the screen draws with, in `icons`, so its key hints are the
 /// terminal UI's.
 fn screen_theme(theme_name: &str, paths: &DuxPaths, icons: crate::theme::IconSet) -> Theme {
@@ -1233,6 +1232,7 @@ fn screen_theme(theme_name: &str, paths: &DuxPaths, icons: crate::theme::IconSet
     theme
 }
 
+/// The log viewer the screen draws, with the glyphs of `icons`.
 fn log_view(activity: &ActivityRing, icons: crate::theme::IconSet) -> LogView {
     LogView::new(activity.capacity(), Glyphs::for_config(icons))
 }
