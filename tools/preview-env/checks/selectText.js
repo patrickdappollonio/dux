@@ -204,6 +204,68 @@ async function highlightAgainstBlocks(page, plain, selected, band, probeX, block
   )
 }
 
+// Decodes two pictures taken at device resolution and says, for each row band
+// (device pixels, with `end` where the selection's highlight should stop), how
+// much highlight lies past `end` and how bright the highlight is over plain
+// background before it. Past `end` the highlight is added up as coverage, a
+// pixel it half covers counting half, against what one highlight reads over
+// plain background: `full`, or when it is null what the second picture reads at
+// `probe`, a point of plain background inside one item's highlight. Over plain
+// background a pixel that two highlight boxes cover reads brighter than that.
+async function highlightOutside(page, plain, selected, bands, full, probe = null) {
+  return page.evaluate(
+    async (plainB64, selectedB64, rows, known, at) => {
+      const decode = async (b64) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }))
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+        const g = canvas.getContext("2d", { willReadFrequently: true })
+        g.drawImage(bitmap, 0, 0)
+        return { data: g.getImageData(0, 0, bitmap.width, bitmap.height).data, width: bitmap.width }
+      }
+      const a = await decode(plainB64)
+      const s = await decode(selectedB64)
+      const lum = (img, x, y) => {
+        const i = (y * img.width + x) * 4
+        return 0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]
+      }
+      const one = known ?? lum(s, at.x, at.y)
+      const report = rows.map((b) => {
+        const inner = { top: b.top + 3, bottom: b.bottom - 3 }
+        let past = 0
+        let pastAt = null
+        for (let x = b.end; x < b.right; x++) {
+          let most = 0
+          for (let y = inner.top; y < inner.bottom; y++) {
+            if (lum(a, x, y) < 10) most = Math.max(most, Math.min(1, lum(s, x, y) / one))
+          }
+          if (most > 0.05 && pastAt === null) pastAt = x
+          past += most
+        }
+        let brightest = 0
+        let brightestAt = null
+        for (let x = b.left; x < b.end; x++) {
+          for (let y = inner.top; y < inner.bottom; y++) {
+            if (lum(a, x, y) >= 10) continue
+            const v = lum(s, x, y)
+            if (v > brightest) {
+              brightest = v
+              brightestAt = x
+            }
+          }
+        }
+        return { past, pastAt, brightest, brightestAt }
+      })
+      return { one, rows: report }
+    },
+    plain,
+    selected,
+    bands,
+    full,
+    probe,
+  )
+}
+
 module.exports = {
   OVERLAY,
   PANE_MENU,
@@ -211,6 +273,7 @@ module.exports = {
   TERMINAL_READY,
   enterSelectMode,
   highlightAgainstBlocks,
+  highlightOutside,
   openPaneMenu,
   phoneOnTerminal,
   ptySize,

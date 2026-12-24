@@ -521,6 +521,22 @@ function phone() {
 }
 
 const overlay = () => document.querySelector<HTMLElement>("[data-testid='select-text-overlay']")
+
+/// A press on a menu's backdrop laid over the whole page, open or fading out,
+/// at a point over the message box's frame or above it. Returns the backdrop.
+function pressOnBackdrop({ closed, over }: { closed: boolean; over: boolean }): HTMLElement {
+  const frame = messageBox().parentElement!
+  Object.defineProperty(frame, "getBoundingClientRect", {
+    configurable: true,
+    value: () => rect(0, 500, 300, 40),
+  })
+  const backdrop = document.createElement("div")
+  backdrop.setAttribute("data-slot", "dropdown-menu-backdrop")
+  backdrop.setAttribute(closed ? "data-closed" : "data-open", "")
+  document.body.appendChild(backdrop)
+  fireEvent.pointerDown(backdrop, { pointerType: "touch", clientX: 150, clientY: over ? 520 : 200 })
+  return backdrop
+}
 const host = () => document.querySelector<HTMLElement>("[data-debug-box='xterm-host']")!
 
 function output(text: string) {
@@ -659,8 +675,14 @@ describe("entering", () => {
       ["glyph", "中"],
       ["run", "y"],
     ])
-    expect(row2[1].style.left).toBe("20px")
-    expect(row2[1].style.width).toBe("20px")
+    // Side by side on the grid: each item as wide as its cells, and the wide
+    // glyph spaced to its two cells (one 6px character in 20px).
+    expect(row2.map((el) => [el.style.width, el.style.marginLeft])).toEqual([
+      ["20px", ""],
+      ["20px", ""],
+      ["10px", ""],
+    ])
+    expect(row2[1].style.letterSpacing).toBe("14px")
   })
 
   it("lays a row out as single items when its runs miss their cells", async () => {
@@ -670,7 +692,7 @@ describe("entering", () => {
     const row0 = Array.from(overlay()!.querySelector("[data-row='0']")!.children) as HTMLElement[]
     expect(row0).toHaveLength(10)
     expect(row0.every((el) => el.dataset.kind === "glyph")).toBe(true)
-    expect(row0[3].style.left).toBe("30px")
+    expect(row0.map((el) => el.style.width)).toEqual(Array(10).fill("10px"))
   })
 
   it("forwards nothing to a program that tracks the mouse", async () => {
@@ -939,6 +961,16 @@ describe("leaving", () => {
     expectLeft("later")
   })
 
+  it("on a press over the message box that the fading menu's backdrop takes", async () => {
+    await entered()
+    const press = pressOnBackdrop({ closed: true, over: true })
+    try {
+      expectLeft("later")
+    } finally {
+      press.remove()
+    }
+  })
+
   it("on a key of the terminal key row, which still reaches the program", async () => {
     await entered()
     fireEvent.click(screen.getByRole("button", { name: "Tab" }))
@@ -1112,6 +1144,26 @@ describe("staying in the mode", () => {
     fireEvent.keyDown(document.body, { key: "Escape", isComposing: true })
     fireEvent.keyDown(document.body, { key: "Escape", keyCode: 229 })
     expect(overlay()).not.toBeNull()
+  })
+
+  it("on a press on a fading backdrop away from the message box", async () => {
+    await entered()
+    const press = pressOnBackdrop({ closed: true, over: false })
+    try {
+      expect(overlay()).not.toBeNull()
+    } finally {
+      press.remove()
+    }
+  })
+
+  it("on a press over the message box that an open menu's backdrop takes to close it", async () => {
+    await entered()
+    const press = pressOnBackdrop({ closed: false, over: true })
+    try {
+      expect(overlay()).not.toBeNull()
+    } finally {
+      press.remove()
+    }
   })
 
   it("when focus lands in the message box with no press", async () => {

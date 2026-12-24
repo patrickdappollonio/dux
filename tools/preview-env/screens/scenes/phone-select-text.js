@@ -1,6 +1,6 @@
 // A phone with the select-text mode on: some of the terminal's text selected on
-// the invisible text laid over it, and Copy and Done where the pane's other
-// controls were.
+// the invisible text laid over it, and the flap showing Copy and Done beside the
+// terminals switch and the pane's menu.
 const {
   PHONE,
   clearToasts,

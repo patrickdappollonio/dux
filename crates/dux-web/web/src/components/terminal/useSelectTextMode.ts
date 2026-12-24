@@ -174,6 +174,26 @@ export interface SelectTextModePorts {
   termRef: RefObject<Terminal | null>
   hostRef: RefObject<HTMLDivElement | null>
   outputHoldRef: RefObject<OutputHold | null>
+  /** The message box's frame, whose own press handler leaves the mode; null
+   * while the pane shows none. */
+  messageBox?: () => HTMLElement | null
+}
+
+/** A popup's backdrop on its way out, which still takes presses while it fades. */
+const CLOSING_BACKDROP = '[data-slot$="-backdrop"][data-closed]'
+
+/** Whether a press landed on a closing popup's backdrop where it lies over `box`. */
+function pressSwallowedOver(event: PointerEvent, box: HTMLElement | null): boolean {
+  if (!box || !(event.target instanceof Element) || !event.target.matches(CLOSING_BACKDROP)) {
+    return false
+  }
+  const r = box.getBoundingClientRect()
+  return (
+    event.clientX >= r.left &&
+    event.clientX <= r.right &&
+    event.clientY >= r.top &&
+    event.clientY <= r.bottom
+  )
 }
 
 export function useSelectTextMode({
@@ -182,6 +202,7 @@ export function useSelectTextMode({
   termRef,
   hostRef,
   outputHoldRef,
+  messageBox,
 }: SelectTextModePorts) {
   const [selecting, setSelecting] = useState<{
     id: string
@@ -294,8 +315,15 @@ export function useSelectTextMode({
     const stopFlapWatch = subscribeFlapHidden((folds) => {
       if (folds && flapHoldsControls()) leave()
     })
+    // The menu that turned the mode on fades out over a backdrop that takes a
+    // press meant for the message box under it, which would otherwise leave the
+    // mode on while the menu hands focus to that box.
+    const onPointerDown = (event: PointerEvent) => {
+      if (pressSwallowedOver(event, messageBox?.() ?? null)) leave()
+    }
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
+    document.addEventListener("pointerdown", onPointerDown, true)
     return () => {
       ended = true
       clearTimeout(giveUp)
@@ -303,10 +331,11 @@ export function useSelectTextMode({
       stopFlapWatch()
       document.removeEventListener("keydown", onKeyDown, true)
       document.removeEventListener("visibilitychange", onVisibility)
+      document.removeEventListener("pointerdown", onPointerDown, true)
       hold.onEnded(() => {})
       hold.release()
     }
-  }, [active, id, termRef, hostRef, outputHoldRef])
+  }, [active, id, termRef, hostRef, outputHoldRef, messageBox])
 
   const selectedText = useCallback((): string | null => {
     const root = rootRef.current

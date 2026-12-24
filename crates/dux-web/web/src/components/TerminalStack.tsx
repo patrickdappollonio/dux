@@ -730,12 +730,17 @@ function TerminalPart(props: TerminalPartProps) {
   const takeoverCard = cover.kind === "card" || rowWatched
 
   const selectOffered = hasTouch && onScreen && cover.kind === "none" && !rowWatched
+  const selectMessageBox = useCallback(
+    () => composeInputRef.current?.parentElement ?? null,
+    [composeInputRef],
+  )
   const selectText = useSelectTextMode({
     id,
     offered: selectOffered,
     termRef,
     hostRef,
     outputHoldRef,
+    messageBox: selectMessageBox,
   })
   const {
     active: selecting,

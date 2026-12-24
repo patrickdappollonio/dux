@@ -10,11 +10,20 @@ const READY = "/tmp/select-check-ready"
 const SIZE = "/tmp/select-check-size"
 const LONG = "0123456789".repeat(10)
 const BLOCK = String.raw`\342\226\210`
+const CHECK = String.raw`\342\234\223`
+const MARKED = "✓ check mark"
+// The blocks' row as its text starts, and the column after its last character.
+const BLOCK_ROW = "█ █"
+const ROW_ENDS = { [BLOCK_ROW]: 9 }
 // The size is asked after a second, once the message box has shrunk back from
 // holding this long line and the terminal has its full height again.
 // Content starts on the fifth row, below the pane's flap. The blocks are at
-// columns 0, 2, and 4 to 6 (three beside each other), 8, with spaces between.
-const PROGRAM = String.raw`sleep 1; stty size > ${SIZE}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\nend\n'; touch ${READY}`
+// columns 0, 2, and 4 to 6 (three beside each other), 8, with spaces between;
+// the row after them starts with a check mark, a glyph, before a run of letters.
+const PROGRAM = String.raw`sleep 1; stty size > ${SIZE}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\n${CHECK} check mark\nend\n'; touch ${READY}`
+// How much brighter than one highlight a pixel over plain background may read
+// (of 255) before it counts as two highlights over each other.
+const BRIGHTER = 4
 
 // Every item's left edge and every row's top, against the cell grid of the
 // terminal's screen as the shell's own terminal size gives it.
@@ -87,6 +96,33 @@ function selectBlocks(page, from, to) {
       return Number(row.dataset.row)
     },
     { from, to, overlay: S.OVERLAY },
+  )
+}
+
+// Selects, by script, from column `fromCol` of the first row whose text starts
+// with `fromText` to the end of column `toCol` of the first row whose text
+// starts with `toText`, through the items' text. Returns the two rows' numbers.
+function selectCells(page, fromText, fromCol, toText, toCol) {
+  return page.evaluate(
+    ({ fromText, fromCol, toText, toCol, overlay }) => {
+      const rows = [...document.querySelector(overlay).querySelectorAll("[data-row]")]
+      const rowOf = (text) => rows.find((r) => (r.textContent || "").startsWith(text))
+      const point = (row, col, after) => {
+        const item = [...row.children].find((i) => Number(i.dataset.col) <= col && col < Number(i.dataset.col) + Number(i.dataset.cells))
+        if (!item) return null
+        const text = item.firstChild
+        if (item.dataset.kind === "glyph") return [text, after ? text.length : 0]
+        return [text, col - Number(item.dataset.col) + (after ? 1 : 0)]
+      }
+      const from = rowOf(fromText)
+      const to = rowOf(toText)
+      const start = from && point(from, fromCol, false)
+      const end = to && point(to, toCol, true)
+      if (!start || !end) return null
+      window.getSelection().setBaseAndExtent(start[0], start[1], end[0], end[1])
+      return [Number(from.dataset.row), Number(to.dataset.row)]
+    },
+    { fromText, fromCol, toText, toCol, overlay: S.OVERLAY },
   )
 }
 
@@ -208,16 +244,69 @@ async function edges(ctx, H, dev, grid, scale) {
     worst.y = Math.max(worst.y, top, bottom)
     ctxLog(ctx, scale, `highlight of columns ${from}-${to} against the blocks: left ${left}, right ${right}, top ${top}, bottom ${bottom} device px`)
   }
+  const outside = await outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plain, scale })
   await dev.page.evaluate(() => window.getSelection().removeAllRanges())
-  if (worst.x <= LIMIT && worst.y <= LIMIT) return null
-  return `the highlight's edges ${tag} should lie within ${LIMIT} device pixel of the drawn blocks' edges; the worst is ${worst.x.toFixed(2)} across and ${worst.y} down`
+  const problems = []
+  if (worst.x > LIMIT || worst.y > LIMIT) {
+    problems.push(`the highlight's edges ${tag} should lie within ${LIMIT} device pixel of the drawn blocks' edges; the worst is ${worst.x.toFixed(2)} across and ${worst.y} down`)
+  }
+  problems.push(...outside)
+  return problems.length ? problems.join("; ") : null
 }
+
+// Selections that end inside a row, run across rows and start on a glyph before
+// a run: the highlight over the cells past each selected row's last selected
+// cell (none, the blank after a line's last character included), and the
+// brightest pixel of plain background under the highlight (one highlight's,
+// never two over each other). What one highlight reads is taken from the first
+// selection, in the blank between its two words, which lies inside one item.
+async function outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plain, scale }) {
+  const tag = `at scale ${scale}`
+  const x = (col) => Math.round((boxes.left + col * cellW) * ratio)
+  const problems = []
+  let one = null
+  for (const { what, from, to } of [
+    { what: "two words of a line", from: ["plain text", 0], to: ["plain text", 9] },
+    { what: "the blocks' row and the check mark's row", from: [BLOCK_ROW, 0], to: [MARKED, MARKED.length - 1] },
+  ]) {
+    const rows = await selectCells(dev.page, from[0], from[1], to[0], to[1])
+    H.expect(rows !== null, `the rows to select for ${what} ${tag} should be on the screen`)
+    await H.frames(dev.page)
+    const selected = await S.shot(dev.page)
+    const bands = []
+    H.expect(rows[1] - rows[0] <= 1, `the rows to select for ${what} ${tag} should be one row or two beside each other; they are rows ${rows[0]} and ${rows[1]}`)
+    for (let row = rows[0]; row <= rows[1]; row++) {
+      const end = row === rows[1] ? to[1] + 1 : ROW_ENDS[from[0]]
+      bands.push({
+        row,
+        top: Math.round((boxes.top + row * cellH) * ratio),
+        bottom: Math.round((boxes.top + (row + 1) * cellH) * ratio),
+        left: x(row === rows[0] ? from[1] : 0),
+        end: x(end),
+        right: Math.round((boxes.left + boxes.width) * ratio),
+      })
+    }
+    // The blank at column 5 of "plain text line", in the middle of its row.
+    const probe = { x: Math.round((boxes.left + 5.5 * cellW) * ratio), y: Math.round((boxes.top + (rows[0] + 0.5) * cellH) * ratio) }
+    const found = await S.highlightOutside(dev.page, plain, selected, bands, one, probe)
+    one = found.one
+    H.expect(one > 20, `the highlight over the blank between two words ${tag} should be visible against the background; it reads ${one}`)
+    found.rows.forEach((f, i) => {
+      const b = bands[i]
+      ctxLog(ctx, scale, `selecting ${what}, row ${b.row}: ${f.past.toFixed(2)} device px of highlight past its last selected cell${f.pastAt === null ? "" : ` (from x ${f.pastAt}, the cell edge at ${b.end})`}, brightest background under it ${f.brightest.toFixed(1)} against one highlight's ${one.toFixed(1)}`)
+      if (f.past > LIMIT) problems.push(`selecting ${what} ${tag} should highlight nothing past row ${b.row}'s last selected cell; ${f.past.toFixed(2)} device px of highlight lie past it, from x ${f.pastAt} where the cell ends at ${b.end}`)
+      if (f.brightest > one + BRIGHTER) problems.push(`selecting ${what} ${tag} should lay one highlight over each cell; at x ${f.brightestAt} of row ${b.row} plain background reads ${f.brightest.toFixed(1)} where one highlight reads ${one.toFixed(1)}, so two highlights lie over each other`)
+    })
+  }
+  return problems
+}
+
 
 const ctxLog = (ctx, scale, line) => ctx.log(`scale ${scale}: ${line}`)
 
 module.exports = {
   protects:
-    "At device scales 2, 3 and 2.625 the select-text overlay's items and rows sit within one device pixel of the terminal's cells, a caret asked for at a cell's middle lands in that cell's item, a selection's highlight starts and ends within one device pixel of the drawn blocks, and copying a wrapped line gives the unwrapped line.",
+    "At device scales 2, 3 and 2.625 the select-text overlay's items and rows sit within one device pixel of the terminal's cells, a caret asked for at a cell's middle lands in that cell's item, a selection's highlight starts and ends within one device pixel of the drawn blocks, lies over no cell past a row's last selected cell and nowhere over another highlight, and copying a wrapped line gives the unwrapped line.",
   async run(ctx, H) {
     S.removeAfter(ctx, H, READY, SIZE)
     // Every scale is measured before the check says which failed, so the

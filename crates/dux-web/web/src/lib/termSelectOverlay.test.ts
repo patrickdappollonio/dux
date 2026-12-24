@@ -5,10 +5,12 @@ import {
   gridSpan,
   itemColumn,
   overlayRow,
-  runLetterSpacing,
+  itemLetterSpacing,
+  rowSpans,
   runMissesCells,
   screenModel,
   singleItems,
+  type OverlayRow,
 } from "./termSelectOverlay"
 import type { RowCell } from "./termselect"
 
@@ -36,11 +38,43 @@ describe("gridSpan", () => {
   })
 })
 
-describe("runLetterSpacing", () => {
+describe("itemLetterSpacing", () => {
   it("spreads a run measured narrower than its cells to exactly its cells", () => {
     // The browser adds letter-spacing after every character, the last included.
-    const spacing = runLetterSpacing(7 * 7.8, 7, 8.5)
+    const run = { kind: "run", col: 0, cells: 7, text: "abcdefg" } as const
+    const spacing = itemLetterSpacing(run, 7 * 7.8, 8.5)
     expect(7 * 7.8 + 7 * spacing).toBeCloseTo(7 * 8.5, 10)
+  })
+
+  it("brings a glyph to its cells with one spacing, however many cells it covers", () => {
+    // A block whose advance is wider than its cell, and a wide glyph narrower than its two.
+    const block = { kind: "glyph", col: 0, cells: 1, text: "\u2588" } as const
+    expect(8.40625 + itemLetterSpacing(block, 8.40625, 8)).toBeCloseTo(8, 10)
+    const wide = { kind: "glyph", col: 0, cells: 2, text: "中" } as const
+    expect(14 + itemLetterSpacing(wide, 14, 8)).toBeCloseTo(16, 10)
+  })
+})
+
+describe("rowSpans", () => {
+  it("lays items side by side on the grid, with a gap only where a column is skipped", () => {
+    const pitch = 351 / 41
+    const row = {
+      continues: false,
+      items: [
+        { kind: "glyph", col: 0, cells: 1, text: "\u2713" },
+        { kind: "run", col: 1, cells: 6, text: " Added" },
+        { kind: "glyph", col: 7, cells: 2, text: "中" },
+        { kind: "run", col: 10, cells: 1, text: "x" },
+      ],
+    } satisfies OverlayRow
+    const spans = rowSpans(row, pitch)
+    let at = 0
+    row.items.forEach((item, i) => {
+      at += spans[i].gap
+      expect(at).toBe(gridSpan(item.col, item.cells, pitch).start)
+      at += spans[i].width
+    })
+    expect(spans.map((s) => s.gap === 0)).toEqual([true, true, true, false])
   })
 })
 

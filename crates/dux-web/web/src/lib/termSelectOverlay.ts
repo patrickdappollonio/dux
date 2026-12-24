@@ -117,10 +117,35 @@ export function gridSpan(index: number, count: number, pitch: number): AxisSpan 
   return { start, size: snap((index + count) * pitch) - start }
 }
 
-/** The letter-spacing that makes a run `cells` wide, from its width measured
- * with no letter-spacing; browsers add the spacing after every character. */
-export function runLetterSpacing(measuredWidth: number, cells: number, cellWidth: number): number {
-  return (cells * cellWidth - measuredWidth) / cells
+/** The letter-spacing that makes an item exactly `cells` wide, from its width
+ * measured with no letter-spacing. Browsers add the spacing after every
+ * character: once per cell in a run, and once for a glyph, which is one
+ * character however many cells it covers. A selection is painted over the
+ * spaced width, so a glyph wider or narrower than its cells would paint past
+ * them or short of them. */
+export function itemLetterSpacing(
+  item: OverlayItem,
+  measuredWidth: number,
+  cellWidth: number,
+): number {
+  const spaced = item.kind === "run" ? item.cells : 1
+  return (item.cells * cellWidth - measuredWidth) / spaced
+}
+
+/** Where each item of a row sits when the items are laid out one after the
+ * other in a line: the gap before it (non-zero only where the row skips a
+ * column) and its width, both from the snapped grid so the items never drift. */
+export function rowSpans(
+  row: OverlayRow,
+  cellWidth: number,
+): { gap: number; width: number }[] {
+  let end = 0
+  return row.items.map((item) => {
+    const span = gridSpan(item.col, item.cells, cellWidth)
+    const gap = span.start - end
+    end = span.start + span.size
+    return { gap, width: span.size }
+  })
 }
 
 /** Whether a laid-out run misses its cells by more than a quarter of a device pixel. */

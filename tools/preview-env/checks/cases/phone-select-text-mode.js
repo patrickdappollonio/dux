@@ -110,6 +110,16 @@ async function scenario(ctx, H) {
   H.expect(!done, "Copy and Done should leave the pane's cluster once the mode ends")
   ctx.log("a press in the message box left the mode")
 
+  // A press into the message box while the menu that turned the mode on still
+  // fades out lands on the menu's backdrop; it leaves the mode all the same.
+  await H.sleep(600)
+  const swallowed = await pressWhileMenuFades(H, phone, box)
+  ctx.log(`a press over the message box ${swallowed.ms} ms after Select text landed on ${swallowed.target}`)
+  await H.until(() => overlayGone(phone.page), "the mode to end on a press over the message box that the fading menu's backdrop took", { timeout: 3000 })
+  await H.sleep(300)
+  const doneAfter = await phone.page.evaluate(() => document.querySelector('[data-testid="pane-select-done"]') !== null)
+  H.expect(!doneAfter, "Copy and Done should leave the pane's cluster once a press the fading menu took ends the mode")
+
   // A computer has no touch: with it driving, the menu opens and has no entry.
   const computer = await H.device(ctx, "computer")
   const { hash } = await require("../terminalRows.js").standaloneRow(H)
@@ -126,6 +136,36 @@ async function scenario(ctx, H) {
   const onCard = await S.openPaneMenu(H, phone)
   H.expect(!onCard.includes("Select text"), `the pane menu of a pane the phone only watches should not offer Select text; it offers ${JSON.stringify(onCard)}`)
   ctx.log(`a watching phone's pane menu offers ${onCard.join(", ")}`)
+}
+
+// Chooses Select text and presses the message box at `box` at once, while the
+// menu still fades out, until the press lands on the menu's closing backdrop
+// (the press can come a moment late and find the backdrop gone). Says what the
+// press landed on and how long after Select text it came.
+async function pressWhileMenuFades(H, dev, box) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await S.openPaneMenu(H, dev)
+    await H.press(dev, { name: "^Select text$", selector: "[role=menuitem]" })
+    const started = Date.now()
+    await dev.page.evaluate(() => {
+      window.__selectPressTarget = null
+      const note = (event) => {
+        const t = event.target
+        window.__selectPressTarget = t.matches('[data-slot$="-backdrop"][data-closed]')
+          ? `the closing ${t.dataset.slot}`
+          : `${t.tagName.toLowerCase()} ${t.dataset.slot || t.getAttribute("aria-label") || ""}`.trim()
+      }
+      document.addEventListener("pointerdown", note, { capture: true, once: true })
+    })
+    await dev.page.touchscreen.tap(box.x, box.y)
+    const ms = Date.now() - started
+    const target = await dev.page.evaluate(() => window.__selectPressTarget)
+    if (target && target.startsWith("the closing")) return { target, ms }
+    // The press reached the message box itself, which leaves the mode; try again.
+    await H.until(() => overlayGone(dev.page), `the mode to end on a press that landed on ${target}`)
+    await H.sleep(600)
+  }
+  H.fail("four presses on the message box right after Select text all came after the menu had faded, so none tried a press the fading menu took")
 }
 
 // The computer's pane menu is the pane header's ⋯; the tab's own ⋯ has the same name.
@@ -150,6 +190,6 @@ const cellWidth = (page) =>
 
 module.exports = {
   protects:
-    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, and the entry is absent from the menu of a computer with no touch and of a pane the phone only watches.",
+    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, even one the menu that turned the mode on takes while it fades out, and the entry is absent from the menu of a computer with no touch and of a pane the phone only watches.",
   run: scenario,
 }

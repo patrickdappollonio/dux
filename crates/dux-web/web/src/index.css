@@ -645,15 +645,16 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   left: 0;
   right: 0;
 }
+/* Items sit side by side in one line. Chromium paints a selected line's break
+   as a space-wide highlight past its text, except at the end of an inline-block,
+   so an item that ended a line of its own would paint over the cell after it.
+   The clip keeps a glyph wider than its cells from painting past them. */
 .dux-select-text span {
-  position: absolute;
-  top: 0;
-  display: block;
+  display: inline-block;
+  vertical-align: top;
   height: 100%;
+  overflow: hidden;
   white-space: pre;
-}
-.dux-select-text span[data-kind="glyph"] {
-  text-align: center;
 }
 /* iOS Safari ignores these colours and paints its own system tint. */
 .dux-select-text ::selection {
