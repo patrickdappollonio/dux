@@ -115,7 +115,8 @@ Only what applies is shown:
 - **A preview or a diff** leaves out the cursor, line count, indentation and line endings, which appear only while the text editor itself is on screen.
 - **A binary file** shows its path and size.
 - **An image** shows its path and pixel dimensions.
-- **On a phone** the bar keeps just the path, the unsaved dot, the read-only badge, an image's dimensions and the encoding.
+- **A video or a song** shows its path and length, and a video its pixel dimensions too.
+- **On a phone** the bar keeps just the path, the unsaved dot, the read-only badge, the pixel dimensions of an image or a video, the length of a video or a song, and the encoding.
 
 ### Syntax language
 
@@ -158,8 +159,8 @@ The tree keeps up with files you did not create yourself, which is most of them 
 
 Each row carries a monochrome file-type icon on the left, so it never competes with the
 git-status marker on the right: folders differ open, closed and empty, and files get an
-icon for their kind (code, image, config, Markdown, lockfile, binary, and a generic
-fallback).
+icon for their kind (code, image, video, audio, config, Markdown, lockfile, binary, and a
+generic fallback).
 
 The **Search files…** box does a fast, case-insensitive match on file **paths**, not contents.
 
@@ -458,7 +459,7 @@ to save, no preview toggle and no diff view, and clicking a changed video in the
 plays the file as it is on disk right now. The status bar shows the path, the length, and for
 a video its size in pixels.
 
-![The player on a song in the editor, part-way through: the file's name above the control bar, and the length in the status bar.](/screens/editor-media-player.png)
+![The player on a video in the editor, paused part-way through: the picture, the control bar under it, and the length and picture size in the status bar.](/screens/editor-media-player.png)
 
 A video is fitted to the pane without stretching; a song shows its name instead of a picture.
 Nothing plays until you press **Play**, and it stops when you open another file or close
@@ -467,16 +468,27 @@ the editor. Under the picture sits the control bar:
 - **Play** and **Pause**, which turns into a replay button once the file reaches its end (the last frame stays on screen).
 - A seek bar that shows how much has played and how much has loaded. Click or drag anywhere on it to jump; pointing at it shows the time at that spot.
 - The current time and the length.
-- **Mute**, and a volume slider beside it on a computer. On a phone, use the phone's own volume buttons.
+- **Mute**, and a volume slider beside it. An iPhone or an iPad does not let a page set the volume, so there you get **Mute** alone and use the device's own volume buttons.
 - **Playback speed**, a menu from half speed to double.
 
-While the player has the keyboard focus, the keyboard plays, pauses, skips and sets the
-volume the way a browser's own player does.
+![The player on a song: the file's name where a picture would be, part-way through, with the length in the status bar.](/screens/editor-media-player-audio.png)
+
+While the player has the keyboard focus, the keyboard plays, pauses, skips and, where
+there is a volume slider, sets the volume the way a browser's own player does. Those keys stay with the player: they do not
+also scroll the page or reach the editor around it, and every other key does.
 
 A long video plays without waiting for the whole file, and you can jump anywhere in it at
-once; there is no size limit. Which formats actually play depends on your browser: a file
-whose format it cannot decode, or a damaged one, shows a short explanation instead of the
-player, with **Download** to save it and open it elsewhere, and **Retry**.
+once; there is no size limit. Which formats actually play depends on your browser:
+
+- A file whose format it cannot decode, or a damaged one, shows a short explanation instead
+  of the player, with **Download** to save it and open it elsewhere, and **Retry**.
+- A video whose sound plays but whose picture does not (an HEVC recording in a browser with
+  no HEVC decoder, for one) keeps the song's layout and plays the sound, with a line saying
+  there is no picture and **Download** under it. A video file that holds only sound looks
+  the same: the browser cannot tell the two apart.
+- When the file changes on disk while it is open, is moved or deleted, or dux stops
+  answering (the connection dropped, or the browser's sign-in ended), the player says which
+  of these happened rather than blaming the format, and **Retry** loads the file again.
 
 ## Diffs against HEAD
 
