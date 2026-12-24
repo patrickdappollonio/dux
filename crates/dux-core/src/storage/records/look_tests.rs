@@ -1438,6 +1438,14 @@ fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktr
 
     moved_aside(&repo, &worktree);
     recreated_on_its_record(&mut engine, "s-fresh", &worktree, before);
+    // The engine holds the folder missing until the probe the recreate asks for answers; a
+    // pass let go before that answer could land first and the terminal would be refused.
+    pump_until(&mut engine, |event| {
+        matches!(
+            event,
+            crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
+        )
+    });
     go_tx.send(()).unwrap();
     pump_until(&mut engine, |event| {
         matches!(event, crate::worker::WorkerEvent::BranchSyncReady(_))
