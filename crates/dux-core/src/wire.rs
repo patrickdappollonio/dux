@@ -7981,8 +7981,8 @@ mod tests {
         assert!(err.to_string().contains("unknown session"), "err: {err}");
     }
 
-    fn init_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn init_repo() -> crate::test_scratch::ScratchDir {
+        let dir = crate::test_scratch::ScratchDir::new();
         let run = |args: &[&str]| {
             let ok = crate::git::test_support::git_command()
                 .args(args)
@@ -11830,7 +11830,7 @@ mod tests {
         // Catches a stranded busy toast plus a permanently locked path.
         // Asserts only outcome-independent invariants (the commit outcome
         // depends on whether this machine has an ambient git identity).
-        let plain = tempfile::tempdir().expect("tempdir");
+        let plain = crate::test_scratch::ScratchDir::new();
         let path = plain.path().to_string_lossy().into_owned();
         let (mut engine, _tmp) = test_engine();
 
@@ -11863,11 +11863,11 @@ mod tests {
             "the in-flight gate must be cleared after the worker completes"
         );
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let remote = crate::git::test_support::bare_remote_with_commit(tmp.path());
         check_a_clone_adds_its_project_and_agent(&mut engine, tmp.path(), &remote);
         check_a_blank_agent_name_is_a_random_one(&mut engine, tmp.path(), &remote);
-        let tools = tempfile::tempdir().unwrap();
+        let tools = crate::test_scratch::ScratchDir::new();
         let (pr_remote, pr_commit) = remote_with_pull_request(tools.path());
         check_a_pull_request_clone_runs_on_its_commit(
             &mut engine,
@@ -13908,7 +13908,7 @@ mod tests {
     }
 
     fn a_clone_added_while_its_config_save_is_still_writing(agent: &str) {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let remote = crate::git::test_support::bare_remote_with_commit(&root);
         let (mut engine, _engine_dir) = test_engine();
@@ -13983,7 +13983,7 @@ mod tests {
     /// create, as it does with no reload in the way.
     #[test]
     fn a_clone_finished_during_a_config_reload_adds_the_project_and_its_agent_after_it() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let remote = crate::git::test_support::bare_remote_with_commit(&root);
         let (mut engine, _engine_dir) = test_engine();
@@ -14056,7 +14056,7 @@ mod tests {
 
     #[test]
     fn an_agent_name_taken_in_the_clone_adds_the_project_and_no_agent() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let remote = crate::git::test_support::bare_remote_with_commit(&root);
         for name in ["feature", "main"] {
@@ -14526,7 +14526,7 @@ mod tests {
 
     #[test]
     fn a_repository_is_free_for_another_pull_request_clone_after_every_way_one_ends() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let (remote, _) = remote_with_pull_request(&root);
         let gh = |name: &str, body: String| {
@@ -15485,7 +15485,7 @@ mod tests {
 
     /// Like `init_repo`, but also stages and commits the file so HEAD exists
     /// and `current_branch` resolves a normal (born) branch.
-    fn init_repo_with_commit() -> tempfile::TempDir {
+    fn init_repo_with_commit() -> crate::test_scratch::ScratchDir {
         let dir = init_repo();
         let run = |args: &[&str]| {
             let ok = crate::git::test_support::git_command()
@@ -18074,7 +18074,10 @@ mod tests {
     /// A repository with a commit, and the origin it names, which carries the
     /// head of pull request 42, so a create's fetch resolves without a network
     /// and the create can run to its end.
-    fn repo_with_pull_request_42_on_origin() -> (tempfile::TempDir, tempfile::TempDir) {
+    fn repo_with_pull_request_42_on_origin() -> (
+        crate::test_scratch::ScratchDir,
+        crate::test_scratch::ScratchDir,
+    ) {
         let repo = init_repo_with_commit();
         let origin = init_repo_with_commit();
         let git = |dir: &std::path::Path, args: &[&str]| {

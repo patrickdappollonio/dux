@@ -11,9 +11,10 @@
 #   tools/check-test-tmp-empty.sh "$dir"
 #
 # A leftover is listed with every path inside it, in full, so a failure points
-# at the fixture and the test that made it; only the inside of a `.git` folder,
-# which holds nothing that names a test, is summarised as one line. A leftover
-# that is a file is named with its size.
+# at the fixture and the test that made it. A `.git` folder is summarised as one
+# line, followed by the paths inside it when it holds at most FEW_GIT_ENTRIES,
+# which name the git command that wrote them. A leftover that is a file is named
+# with its size.
 #
 # Exit status: 0 when the directory exists and is empty, 1 when it holds
 # anything (hidden entries included), 2 on a usage error.
@@ -31,9 +32,11 @@ if [ ! -d "$dir" ]; then
     exit 2
 fi
 
+FEW_GIT_ENTRIES=5
+
 # Lists every path inside folder $1, sorted. A `.git` folder is listed as one
-# line with its path and how many entries it holds, and what is inside it is not
-# listed. Links are listed as themselves and never followed.
+# line with its path and how many entries it holds, then, when they are few, the
+# path of each entry. Links are listed as themselves and never followed.
 list_inside() {
     find "$1" -mindepth 1 \( -name .git -type d -prune -print \) -o -print | sort |
         while IFS= read -r path; do
@@ -41,6 +44,9 @@ list_inside() {
                 entries=$(find "$path" -mindepth 1 | wc -l | tr -d ' ')
                 if [ "$entries" -eq 1 ]; then noun=entry; else noun=entries; fi
                 echo "$path (a git folder holding $entries $noun)"
+                if [ "$entries" -le "$FEW_GIT_ENTRIES" ]; then
+                    find "$path" -mindepth 1 | sort | sed "s/^/  /"
+                fi
             else
                 echo "$path"
             fi

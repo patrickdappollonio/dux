@@ -5436,8 +5436,8 @@ mod tests {
     }
 
     /// Initialize a throwaway git repo with a single commit on `main`.
-    fn init_test_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    fn init_test_repo() -> crate::test_scratch::ScratchDir {
+        let dir = crate::test_scratch::ScratchDir::new();
         let p = dir.path();
         let run = |args: &[&str]| {
             let out = crate::git::test_support::git_command()
@@ -7083,7 +7083,10 @@ mod tests {
 
     /// A repo whose `origin` is a local repo carrying `refs/pull/42/head`, so
     /// the PR arm's fetch resolves without a network.
-    fn pr_repo_with_fake_origin() -> (tempfile::TempDir, tempfile::TempDir) {
+    fn pr_repo_with_fake_origin() -> (
+        crate::test_scratch::ScratchDir,
+        crate::test_scratch::ScratchDir,
+    ) {
         let origin = init_test_repo();
         crate::git::test_support::git_command()
             .args(["checkout", "-b", "pr-head"])
@@ -7115,7 +7118,10 @@ mod tests {
 
     /// The same fake origin with the head branch REMOVED: a fork's pull request from
     /// the base repo's view, reachable through `refs/pull/42/head` and no origin branch.
-    fn pr_repo_with_fake_origin_fork() -> (tempfile::TempDir, tempfile::TempDir) {
+    fn pr_repo_with_fake_origin_fork() -> (
+        crate::test_scratch::ScratchDir,
+        crate::test_scratch::ScratchDir,
+    ) {
         let (origin, repo) = pr_repo_with_fake_origin();
         git_in(origin.path(), &["checkout", "--detach"]);
         git_in(origin.path(), &["branch", "-D", "--", "pr-head"]);
@@ -8248,6 +8254,22 @@ mod tests {
             notes.ends_with(" It is linked to PR #42."),
             "{}",
             failed.message
+        );
+    }
+
+    /// A create's job runs git in its repository after the dispatch returns, so a
+    /// repository in no scratch directory fails the test that dispatches the create.
+    #[test]
+    fn a_create_in_a_repository_no_scratch_directory_holds_fails_the_test_that_starts_it() {
+        let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
+        let repo = tempfile::tempdir().unwrap();
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive_create_through_engine(&mut engine, pull_request_request(repo.path(), None))
+        }));
+        assert!(dispatched.is_err(), "the create was dispatched");
+        assert!(
+            std::fs::read_dir(repo.path()).unwrap().next().is_none(),
+            "git ran in the repository's folder"
         );
     }
 

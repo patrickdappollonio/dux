@@ -40,7 +40,7 @@ fn git_or_empty(dir: &Path, args: &[&str]) -> String {
 /// A project's repository with a bare origin, and a worktree the person added
 /// by hand outside dux's folder, on branch `mine`.
 struct Persons {
-    _root: tempfile::TempDir,
+    _root: crate::test_scratch::ScratchDir,
     repo: PathBuf,
     origin: PathBuf,
     worktree: PathBuf,
@@ -48,7 +48,7 @@ struct Persons {
 
 impl Persons {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_scratch::ScratchDir::new();
         let repo = root.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
@@ -828,7 +828,7 @@ fn a_startup_rerun_that_kept_no_log_points_at_none() {
 /// `main` tracking origin's, with work staged, a change not staged, a file
 /// git does not track, and a commit not pushed.
 fn nested() -> Persons {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_scratch::ScratchDir::new();
     let repo = root.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);

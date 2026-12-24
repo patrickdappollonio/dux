@@ -1242,7 +1242,7 @@ mod tests {
     )]
     fn clone_form_enter_dispatches_and_closes_a_refusal_keeps_it_open_and_a_failed_clone_hands_it_back()
      {
-        let start = tempdir().expect("start folder");
+        let start = dux_core::test_scratch::ScratchDir::new();
         let mut app = app_with_start_folder(start.path());
         app.execute_command("clone-project").unwrap();
 

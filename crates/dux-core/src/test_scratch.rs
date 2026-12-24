@@ -22,6 +22,10 @@
 //! still open; the last one the dropping thread holds removes the directory as it closes,
 //! and one still open when the test process ends fails the process, naming it.
 //!
+//! Background work an engine starts that runs git in a test's folder (see
+//! [`admit_background_git`]) must be in a scratch directory, which waits [`WORK_WAIT`]
+//! for it to end before the removal and fails the test naming any still running.
+//!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
 //! test's own statements.
@@ -39,6 +43,8 @@ const RETRY_PAUSE: Duration = Duration::from_millis(25);
 /// How long a removal waits for the session databases other threads hold in the
 /// directory to close.
 pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(10);
+/// How long a removal waits for the background git work in the directory to end.
+pub(crate) const WORK_WAIT: Duration = Duration::from_secs(10);
 
 /// What stops a worker that writes into a scratch directory: `Err` says why it
 /// could not.
@@ -182,6 +188,138 @@ pub const SPAWNED_BY_A_TEST: &str = "DUX_SPAWNED_BY_A_TEST";
 /// Whether this process is a dux binary a test started, not a test process.
 pub fn spawned_by_a_test() -> bool {
     std::env::var_os(SPAWNED_BY_A_TEST).is_some()
+}
+
+/// Background git work [`admit_background_git`] let start, known until it drops.
+#[derive(Debug)]
+#[must_use = "a removal waits for the work only while the guard lives"]
+pub struct BackgroundGit(u64);
+
+impl Drop for BackgroundGit {
+    fn drop(&mut self) {
+        works().running.remove(&self.0);
+        A_WORK_ENDED.notify_all();
+    }
+}
+
+/// One piece of background git work and who started it.
+struct Work {
+    folder: PathBuf,
+    what: String,
+    thread_name: String,
+    at: &'static std::panic::Location<'static>,
+}
+
+#[derive(Default)]
+struct Works {
+    next: u64,
+    running: BTreeMap<u64, Work>,
+}
+
+static WORKS: LazyLock<Mutex<Works>> = LazyLock::new(Mutex::default);
+/// Notified each time a piece of background git work ends.
+static A_WORK_ENDED: Condvar = Condvar::new();
+
+fn works() -> MutexGuard<'static, Works> {
+    WORKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Records `what`, which runs git in `folder` after the calling code returns, until the
+/// guard drops, so the removal of the scratch directory holding `folder` waits for it.
+///
+/// # Panics
+///
+/// Panics when `folder` is in the temp directory and no live scratch directory holds it,
+/// unless this process is a dux binary a test started.
+#[track_caller]
+pub fn admit_background_git(folder: &Path, what: &str) -> BackgroundGit {
+    let held = {
+        let live = live_dirs();
+        folder.ancestors().any(|ancestor| {
+            live.get(ancestor)
+                .is_some_and(|stops| stops.strong_count() > 0)
+        })
+    };
+    assert!(
+        held || spawned_by_a_test() || !in_temp_dir(folder),
+        "{what} runs git in {} after the call that starts it returns, and that folder is in \
+         no test folder: make it with dux_core::test_scratch::ScratchDir, so its removal waits \
+         for the work",
+        folder.display()
+    );
+    let thread = std::thread::current();
+    let mut works = works();
+    let id = works.next;
+    works.next += 1;
+    works.running.insert(
+        id,
+        Work {
+            folder: folder.to_path_buf(),
+            what: what.to_string(),
+            thread_name: thread.name().unwrap_or("an unnamed thread").to_string(),
+            at: std::panic::Location::caller(),
+        },
+    );
+    BackgroundGit(id)
+}
+
+/// Whether `folder` is in the temp directory, under either spelling of it.
+fn in_temp_dir(folder: &Path) -> bool {
+    static TEMP: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+        let temp = std::env::temp_dir();
+        let mut spellings = vec![temp.clone()];
+        if let Ok(resolved) = temp.canonicalize()
+            && resolved != temp
+        {
+            spellings.push(resolved);
+        }
+        spellings
+    });
+    TEMP.iter().any(|temp| folder.starts_with(temp))
+}
+
+/// Wait until `deadline` for the background git work in the directory `spellings` name
+/// to end; answers why the test fails when some is still running.
+fn wait_for_work(spellings: &[PathBuf], path: &Path, deadline: Instant) -> Option<String> {
+    let mut works = works();
+    loop {
+        let running: Vec<&Work> = works
+            .running
+            .values()
+            .filter(|work| {
+                spellings
+                    .iter()
+                    .any(|folder| work.folder.starts_with(folder))
+            })
+            .collect();
+        if running.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let named: Vec<String> = running
+                .iter()
+                .map(|work| {
+                    format!(
+                        "{} was still running git in {} when the test folder {} was removed, \
+                         at the end of the wait for it: thread {} started it at {}",
+                        work.what,
+                        work.folder.display(),
+                        path.display(),
+                        work.thread_name,
+                        work.at
+                    )
+                })
+                .collect();
+            return Some(named.join("\n"));
+        }
+        works = A_WORK_ENDED
+            .wait_timeout(works, deadline - now)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
 }
 
 /// The live scratch directories, by each spelling, with their stops.
@@ -478,6 +616,13 @@ impl From<tempfile::TempDir> for ScratchDir {
 impl Drop for ScratchDir {
     fn drop(&mut self) {
         let mut failures = self.run_stops();
+        if let Some(dir) = &self.dir {
+            failures.extend(wait_for_work(
+                &self.spellings,
+                dir.path(),
+                Instant::now() + WORK_WAIT,
+            ));
+        }
         let (removal, failed) = self.close(Instant::now() + self.open_wait);
         failures.extend(failed);
         remove_all_by(removal.as_slice(), Instant::now() + REMOVAL_WINDOW);
@@ -514,6 +659,12 @@ impl<D: Into<ScratchDir>> From<D> for ScratchDirs {
 impl Drop for ScratchDirs {
     fn drop(&mut self) {
         let mut failures: Vec<String> = self.0.iter_mut().flat_map(ScratchDir::run_stops).collect();
+        let work_deadline = Instant::now() + WORK_WAIT;
+        failures.extend(
+            self.0
+                .iter()
+                .filter_map(|dir| wait_for_work(&dir.spellings, dir.path(), work_deadline)),
+        );
         let open_wait = self
             .0
             .iter()
@@ -617,6 +768,42 @@ mod tests {
             !path.exists(),
             "the scratch directory {} outlived its guard",
             path.display()
+        );
+    }
+
+    /// Background git work that writes into its folder late, as a fetch writes
+    /// `FETCH_HEAD`, has written before the removal starts and goes with the folder.
+    #[test]
+    fn a_removal_waits_for_the_background_git_work_in_its_folder() {
+        let guard = ScratchDir::new();
+        let path = guard.path().to_path_buf();
+        let repo = path.join("repo").join(".git");
+        std::fs::create_dir_all(&repo).unwrap();
+        let work = admit_background_git(&repo, "a fetch");
+        let fetch = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let wrote = std::fs::write(repo.join("FETCH_HEAD"), b"");
+            drop(work);
+            wrote
+        });
+        drop(guard);
+        fetch
+            .join()
+            .expect("the fetch finished")
+            .expect("the fetch wrote into its folder before the removal");
+        assert!(!path.exists(), "{} outlived its guard", path.display());
+    }
+
+    /// Background git work in a temporary folder no scratch directory holds fails
+    /// the test that starts it, however quickly the work would have ended.
+    #[test]
+    fn background_git_in_a_folder_no_scratch_directory_holds_fails_the_test() {
+        let plain = tempfile::tempdir().unwrap();
+        let admitted = std::panic::catch_unwind(|| admit_background_git(plain.path(), "a fetch"));
+        let message = panic_message(admitted.expect_err("the work was let start").as_ref());
+        assert!(
+            message.contains(&plain.path().display().to_string()),
+            "{message}"
         );
     }
 
