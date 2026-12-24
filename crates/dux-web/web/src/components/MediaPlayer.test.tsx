@@ -258,20 +258,6 @@ describe("when the file stops playing", () => {
     expect(button("Retry")).toBeTruthy()
   })
 
-  it("says a file dux will not serve from this folder cannot be read from here, not that its format cannot play", async () => {
-    const { media } = mount("video", "demo/escape.mp4")
-    emit(media, "loadstart")
-    fileAnswer = () =>
-      Promise.resolve(
-        new Response("{}", { status: 400, headers: { "x-dux-reason": "invalid", "x-dux-field": "path" } }),
-      )
-    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
-    expect(await screen.findByText(/can.t be read from here/)).toBeTruthy()
-    expect(screen.queryByText(/can.t play/)).toBeNull()
-    expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
-  })
-
   // A refusal as dux's routes write it: the reason in a header and the body,
   // with the sentence and the names in it.
   function refusal(status: number, reason: string, message?: string, segments?: unknown[]): Promise<Response> {
@@ -279,40 +265,70 @@ describe("when the file stops playing", () => {
     return Promise.resolve(new Response(body, { status, headers: { "x-dux-reason": reason } }))
   }
 
-  it("says dux could not serve a file it refuses for another reason, with dux's own sentence, and never that its format cannot play", async () => {
-    const { media } = mount("video", "demo/fifo.mp4")
+  it("gives dux's own sentence for a path dux will not serve from this folder, with no other try, and never that its format cannot play", async () => {
+    const { media } = mount("video", "demo/escape.mp4")
     emit(media, "loadstart")
     fileAnswer = () =>
-      refusal(400, "refused", "demo/fifo.mp4 is not a regular file, so dux cannot open it.", [
-        { name: "demo/fifo.mp4", quoted: false },
-        " is not a regular file, so dux cannot open it.",
+      refusal(400, "invalid", "demo/escape.mp4 leaves this folder, so dux will not serve it.", [
+        { name: "demo/escape.mp4", quoted: false },
+        " leaves this folder, so dux will not serve it.",
       ])
     fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
-    const said = await screen.findByText(/could not serve/)
-    expect(said.textContent).toBe(
-      "dux could not serve fifo.mp4: demo/fifo.mp4 is not a regular file, so dux cannot open it.",
-    )
+    const said = await screen.findByText(/leaves this folder/)
+    expect(said.textContent).toBe("demo/escape.mp4 leaves this folder, so dux will not serve it.")
     expect(screen.queryByText(/can.t play/)).toBeNull()
-    expect(screen.queryByText(/can.t be read from here/)).toBeNull()
     expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   })
 
-  it("says dux could not serve a file when it failed inside, and offers another try", async () => {
+  it("gives dux's own sentence for a name the disk refused, never that the path leads outside the folder", async () => {
+    const { media } = mount("video", "demo/long.mp4")
+    emit(media, "loadstart")
+    fileAnswer = () =>
+      refusal(400, "invalid", "dux could not read the file demo/long.mp4: File name too long. Fix the name or the value and send it again.", [
+        "dux could not read the file ",
+        { name: "demo/long.mp4", quoted: false },
+        ": File name too long. Fix the name or the value and send it again.",
+      ])
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/File name too long/)
+    expect(said.textContent).toBe(
+      "dux could not read the file demo/long.mp4: File name too long. Fix the name or the value and send it again.",
+    )
+    expect(screen.queryByText(/outside/)).toBeNull()
+  })
+
+  it("gives dux's own sentence for a file it refuses because of what is on disk, and offers another try, since that can change", async () => {
+    const { media } = mount("video", "demo/link.mp4")
+    emit(media, "loadstart")
+    fileAnswer = () =>
+      refusal(422, "refused", "demo/link.mp4 is a symbolic link, so dux did not read the file. Open or edit its target directly instead.", [
+        { name: "demo/link.mp4", quoted: false },
+        " is a symbolic link, so dux did not read the file. Open or edit its target directly instead.",
+      ])
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/symbolic link/)
+    expect(said.textContent).toBe(
+      "demo/link.mp4 is a symbolic link, so dux did not read the file. Open or edit its target directly instead.",
+    )
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
+    expect(button("Retry")).toBeTruthy()
+  })
+
+  it("gives dux's sentence alone when it failed inside, and offers another try", async () => {
     const { media } = mount()
     ready(media)
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     fileAnswer = () => refusal(500, "failed", "dux could not read the file: the task stopped. Try again.")
     fail(media, MEDIA_ERR_NETWORK)
-    const said = await screen.findByText(/could not serve/)
-    expect(said.textContent).toBe(
-      "dux could not serve clip.mp4: dux could not read the file: the task stopped. Try again.",
-    )
+    const said = await screen.findByText(/could not read the file/)
+    expect(said.textContent).toBe("dux could not read the file: the task stopped. Try again.")
     expect(screen.queryByText(/could not be reached/)).toBeNull()
     expect(button("Retry")).toBeTruthy()
   })
 
-  it("says only that dux could not serve the file when its refusal holds no sentence", async () => {
+  it("says only that dux could not serve the file when dux's refusal holds no sentence", async () => {
     const { media } = mount()
     ready(media)
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -321,6 +337,33 @@ describe("when the file stops playing", () => {
     const said = await screen.findByText(/could not serve/)
     expect(said.textContent).toBe("dux could not serve clip.mp4.")
     expect(screen.queryByText(/can.t play/)).toBeNull()
+  })
+
+  it("says an empty file is empty, and offers another try", async () => {
+    const { media } = mount("video", "demo/empty.mp4")
+    emit(media, "loadstart")
+    fileAnswer = () =>
+      Promise.resolve(new Response(null, { status: 416, headers: { "content-range": "bytes */0" } }))
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/is empty/)
+    expect(said.textContent).toMatch(/^empty\.mp4 is empty/)
+    expect(screen.queryByText(/could not serve/)).toBeNull()
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull()
+    expect(button("Retry")).toBeTruthy()
+  })
+
+  it("says a refusal that came with no reason and no sentence gave none, never that dux could not serve the file, and offers another try", async () => {
+    const { media } = mount()
+    ready(media)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    fileAnswer = () => Promise.resolve(new Response("<html>Forbidden</html>", { status: 403 }))
+    fail(media, MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const said = await screen.findByText(/no reason/)
+    expect(said.textContent).toMatch(/^clip\.mp4 stopped loading/)
+    expect(screen.queryByText(/could not serve/)).toBeNull()
+    expect(screen.queryByText(/can.t play/)).toBeNull()
+    expect(button("Retry")).toBeTruthy()
   })
 
   it("never says dux still has the file as it was when dux did not name the version it opened", async () => {

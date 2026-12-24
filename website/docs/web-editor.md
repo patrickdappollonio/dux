@@ -504,11 +504,16 @@ once; there is no size limit. Which formats actually play depends on your browse
   the player says which of these happened rather than blaming the format, and **Retry** loads
   the file again.
 - A video or song whose path leads outside the folder, including through a link that points
-  outside it, or into `.git` does not play: the player says it cannot be read from there, and
-  offers no **Retry**. A link to a file inside the folder plays like the file itself.
+  outside it, or into `.git` does not play: the player gives dux's reason and offers no
+  **Retry**. A link to a file inside the folder plays like the file itself.
 - When dux refuses the file for another reason (it is not a regular file, its name is not
-  valid UTF-8, or something failed inside dux), the player says dux could not serve it and
-  gives dux's reason; it offers **Retry** only when another try could help.
+  valid UTF-8 or too long, or something failed inside dux), the player gives dux's reason;
+  it offers **Retry** only when another try could help, as when what sits at that path on
+  disk can change.
+- An empty file has nothing to play: the player says it is empty, and **Retry** loads it again
+  once something has written to it.
+- When the request for the file is turned away with no reason given, as a proxy between your
+  browser and dux can do, the player says so and offers **Retry**.
 
 ## Diffs against HEAD
 

@@ -109,10 +109,22 @@ async function checkMediaFile(src: string): Promise<MediaFileCheck> {
   if (outcome.kind === "auth") return { kind: "signedOut" }
   if (outcome.taken) return { kind: "file", version: outcome.reply.headers?.get("etag") ?? null }
   if (outcome.reason === "unknown") return { kind: "gone" }
-  if (outcome.reason === "invalid") return { kind: "refused" }
+  // HTTP's answer to a range that starts past the end: the first byte of a file
+  // that has none.
+  if (outcome.reply.status === 416 && outcome.reply.headers?.get("content-range") === "bytes */0") {
+    return { kind: "empty" }
+  }
   const body = outcome.body
   const said = typeof body === "object" && body !== null && "message" in body ? outcome.prose : null
-  return { kind: "unserved", said, retry: outcome.kind === "failed" || outcome.kind === "try-again" }
+  if (outcome.reason === null && said === null) return { kind: "unexplained" }
+  // A "refused" answer is about what is at the path on disk (a link swapped in
+  // while dux opened it, say), which can change before another try.
+  const retry =
+    outcome.kind === "failed" ||
+    outcome.kind === "try-again" ||
+    outcome.reason === "refused" ||
+    outcome.reason === null
+  return { kind: "unserved", said, retry }
 }
 
 function PlayerAttempt({
@@ -897,11 +909,13 @@ function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
       return trouble.confirmed
         ? prose`${chip(name)} stopped loading part-way, though dux still has it as it was. Retry to load it again.`
         : prose`${chip(name)} stopped loading part-way. Retry to load it again.`
-    case "refused":
-      return prose`${chip(name)} can’t be read from here: dux serves only the files inside this folder, and this path leads outside it or into its git data.`
+    case "empty":
+      return prose`${chip(name)} is empty: it holds no bytes, so there is nothing to play. Retry once something has written to it.`
     case "unserved":
       if (trouble.said === null) return prose`dux could not serve ${chip(name)}.`
-      return prose`dux could not serve ${chip(name)}: ${typeof trouble.said === "string" ? [trouble.said] : trouble.said}`
+      return typeof trouble.said === "string" ? [trouble.said] : trouble.said
+    case "unexplained":
+      return prose`${chip(name)} stopped loading: the request for it was turned away with no reason given, perhaps by something between this browser and dux. Retry to load it again.`
     case "unreachable":
       return prose`dux could not be reached, so ${chip(name)} stopped loading. Check the connection to dux, then retry.`
     case "signedOut":
@@ -909,10 +923,9 @@ function stoppedWords(trouble: PlayerTrouble, name: string): Prose {
   }
 }
 
-// Whether another try can help: never for a path dux will not serve from here,
-// nor for a refusal dux gave that another try would meet again.
+// Whether another try can help: never for a refusal dux gave that another try
+// would meet again.
 function offersRetry(trouble: PlayerTrouble): boolean {
-  if (trouble.kind === "refused") return false
   if (trouble.kind === "unserved") return trouble.retry
   return true
 }

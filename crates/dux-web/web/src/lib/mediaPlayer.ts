@@ -145,22 +145,21 @@ export function pageCanSetVolume(): boolean {
 }
 
 // What dux says about the file when the player asks: still there under a version
-// (the server's ETag, null when it named none), gone, refused because its path
-// leaves the folder or enters its git data, refused for any other reason (with
-// dux's sentence when it gave one, and whether another try may help), or no
-// answer at all.
+// (the server's ETag, null when it named none), gone, empty, not served (with
+// dux's sentence when it gave one, and whether another try may help), turned
+// away with neither a reason nor a sentence, or no answer at all.
 export type MediaFileCheck =
   | { kind: "file"; version: string | null }
   | { kind: "gone" }
-  | { kind: "refused" }
+  | { kind: "empty" }
   | { kind: "unserved"; said: string | Prose | null; retry: boolean }
+  | { kind: "unexplained" }
   | { kind: "unreachable" }
   | { kind: "signedOut" }
 
 // Why the player stopped: the browser cannot decode the file, the file changed or
 // went away on disk, its download broke off part-way (`confirmed` when dux named
-// the same version it opened), dux will not serve it from this folder or would
-// not serve it, or dux could not be reached or no longer lets this browser in.
+// the same version it opened), or one of the answers a check gives.
 export type PlayerTrouble =
   | { kind: "unplayable" }
   | { kind: "changed" }
