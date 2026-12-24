@@ -4654,7 +4654,7 @@ mod tests {
             .map_or_default(|(_, text)| text);
         assert!(
             status.contains("Closed the first tab, Codex.")
-                && status.contains("Codex 2 took its place as the agent's first tab.")
+                && status.contains("Codex took its place as the agent's first tab.")
                 && status.contains("other tabs are still running"),
             "the line must name the promotion: {status}"
         );
