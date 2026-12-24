@@ -319,11 +319,11 @@ pub(crate) fn closed_tab_sentence(
         }
         (FirstPlace::NotFirst | FirstPlace::Unknown, None) => match (was, provider) {
             (ClosedTabWas::Closing, Some(provider)) => {
-                crate::status_text!["Closed the ", n(provider), " tab that was closing."]
+                crate::status_text!["Closed a ", n(provider), " tab that was closing."]
             }
             (ClosedTabWas::Closing, None) => StatusText::from("Closed the tab that was closing."),
             (ClosedTabWas::Stopped, Some(provider)) => {
-                crate::status_text!["Closed the stopped ", n(provider), " tab."]
+                crate::status_text!["Closed a stopped ", n(provider), " tab."]
             }
             (ClosedTabWas::Stopped, None) => StatusText::from("Closed the stopped tab."),
         },

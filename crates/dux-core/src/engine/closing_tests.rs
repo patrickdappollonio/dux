@@ -1396,7 +1396,7 @@ fn a_closing_tab_keeps_its_number_and_so_do_the_tabs_after_it() {
     assert!(
         finals[0]
             .message
-            .starts_with("Closed the Claude tab that was closing."),
+            .starts_with("Closed a Claude tab that was closing."),
         "the open tab now holds its number: {}",
         finals[0].message
     );
@@ -1527,7 +1527,7 @@ fn a_closes_final_names_no_tab_by_a_number_an_open_tab_holds_as_it_ends() {
     assert!(
         finals[0]
             .message
-            .starts_with("Closed the Claude tab that was closing."),
+            .starts_with("Closed a Claude tab that was closing."),
         "{}",
         finals[0].message
     );
@@ -1748,7 +1748,7 @@ fn a_stopped_tabs_close_names_no_tab_by_a_number_an_open_tab_holds() {
         outcome
             .closed
             .message()
-            .starts_with("Closed the stopped Claude tab."),
+            .starts_with("Closed a stopped Claude tab."),
         "{}",
         outcome.closed.message()
     );
