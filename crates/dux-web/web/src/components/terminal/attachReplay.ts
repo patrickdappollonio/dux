@@ -173,12 +173,14 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
         signalApplied(forEpoch)
         return
       }
-      lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
       if (repaintNeedsReset) {
         draining = true
         heldChunks = [bytes]
         term.write("", () => {
           if (forEpoch !== epoch) return
+          // Recorded only here: a drain superseded before this point drew
+          // nothing, and the next open's replay of this generation must be drawn.
+          lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
           term.reset()
           const chunks = heldChunks
           heldChunks = []
@@ -194,6 +196,7 @@ export function createAttachReplay(deps: AttachReplayDeps): AttachReplay {
           waiting.forEach((run) => run())
         })
       } else {
+        lastAppliedGen = nextAppliedGeneration(gen, lastAppliedGen)
         writeReplayChunk(bytes, forEpoch)
       }
       return

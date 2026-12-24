@@ -354,6 +354,26 @@ describe("attach epochs", () => {
     term.pump()
     expect(term.log).toContain("write:gen-2")
   })
+
+  it("draws a replay whose generation a superseded drain discarded unwritten", () => {
+    let gen = 1
+    const { term, attach } = setup(() => gen)
+    attach.noteOpen()
+    attach.onBytes(bytes("gen-1"))
+    term.pump()
+    term.log.length = 0
+    gen = 2
+    attach.noteOpen()
+    attach.onBytes(bytes("gen-2"))
+    // The socket drops while that drain is in flight; the next open replays
+    // the same generation.
+    attach.noteOpen()
+    attach.onBytes(bytes("gen-2-again"))
+    term.pump()
+    term.pump()
+    term.pump()
+    expect(term.log).toEqual(["drain", "drain", "reset", "write:gen-2-again"])
+  })
 })
 
 describe("the SGR colon form is respelled on the way in", () => {
