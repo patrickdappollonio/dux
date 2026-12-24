@@ -259,6 +259,11 @@ fn diff_head_command(worktree: &Path, rel_path: &str, against: DiffAgainst) -> C
         "diff.algorithm=myers",
         "-c",
         "diff.context=3",
+        // Only reads: without this, `git diff` writes refreshed file times back
+        // to the index under its lock, whatever `--no-optional-locks` says, and a
+        // commit somebody starts meanwhile is refused.
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--no-color",
         "--no-ext-diff",
@@ -1182,6 +1187,23 @@ mod tests {
             "the head starts at the patch's own first line: {:?}",
             head.text.chars().take(40).collect::<String>()
         );
+    }
+
+    /// A person's own commit in the worktree is never refused because dux is
+    /// reading git's patch of a file at that moment.
+    #[test]
+    fn a_commit_is_not_refused_while_a_patch_is_read() {
+        let repo = init_repo();
+        let worktree = repo.path().to_path_buf();
+        let refused = crate::git::test_support::commits_refused_while_reading(
+            repo.path(),
+            "a.txt",
+            100,
+            move || {
+                diff_head_via_git(&worktree, "a.txt").expect("head");
+            },
+        );
+        assert_eq!(refused, 0, "commits refused for the index lock");
     }
 
     #[test]

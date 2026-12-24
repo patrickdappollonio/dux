@@ -1,12 +1,12 @@
-//! Per-worktree FIFO lane serializing git writes and changed-files reads
-//! against git's `index.lock`.
+//! Per-worktree FIFO lane serializing git writes against git's `index.lock`,
+//! and ordering changed-files reads after the writes asked for before them.
+//! The reads themselves take no index lock.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::git::ListingLocks;
 use crate::model::ChangedFile;
 
 #[derive(Debug, Default)]
@@ -113,18 +113,15 @@ pub type ChangedFiles = (Vec<ChangedFile>, Vec<ChangedFile>);
 /// web per-read timeout so long git hooks do not stall the Changes pane.
 pub const REQUEST_TURN_WAIT: Duration = Duration::from_secs(5);
 
-/// Polls `worktree`'s changed files without taking git's index lock if the
-/// lane is idle, else returns `None`. Call on a worker thread.
+/// Polls `worktree`'s changed files if the lane is idle, else returns `None`.
+/// Call on a worker thread.
 pub fn poll_changed_files(worktree: &Path) -> Option<anyhow::Result<ChangedFiles>> {
     let _turn = try_turn(worktree)?;
-    Some(crate::git::changed_files_for_display_with(
-        worktree,
-        ListingLocks::Poll,
-    ))
+    Some(crate::git::changed_files_for_display(worktree))
 }
 
 /// Reads `worktree`'s changed files on a worker thread, waiting up to
-/// [`REQUEST_TURN_WAIT`] for a turn before falling back to a lock-free read.
+/// [`REQUEST_TURN_WAIT`] for a turn before reading without one.
 ///
 /// # Errors
 ///
@@ -143,15 +140,14 @@ pub fn request_changed_files_within(
     wait: Duration,
 ) -> anyhow::Result<ChangedFiles> {
     if let Some(_turn) = ticket(worktree).wait_at_most(wait) {
-        return crate::git::changed_files_for_display_with(worktree, ListingLocks::Refresh);
+        return crate::git::changed_files_for_display(worktree);
     }
     crate::logger::info(&format!(
-        "the changed files of {} were read without the index lock: a change to it still held \
-         its turn after {}s",
+        "the changed files of {} were read while a change to it still held its turn after {}s",
         worktree.display(),
         crate::duration_text::whole_seconds(wait)
     ));
-    crate::git::changed_files_for_display_with(worktree, ListingLocks::LockFree)
+    crate::git::changed_files_for_display(worktree)
 }
 
 /// A place in `worktree`'s lane, taken in the order changes are asked for.
@@ -329,7 +325,8 @@ mod tests {
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t"]);
         std::fs::write(dir.path().join("f.txt"), "one\n").unwrap();
-        git(&["add", "f.txt"]);
+        std::fs::write(dir.path().join("same.txt"), "same\n").unwrap();
+        git(&["add", "f.txt", "same.txt"]);
         git(&["commit", "-q", "-m", "init"]);
         std::fs::write(dir.path().join("f.txt"), "two\n").unwrap();
         dir
@@ -352,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_past_its_wait_reads_lock_free_and_gives_its_place_up() {
+    fn a_request_past_its_wait_reads_and_gives_its_place_up() {
         let repo = repo_with_a_change();
         let running = ticket(repo.path()).wait();
 
@@ -365,6 +362,26 @@ mod tests {
             try_turn(repo.path()).is_some(),
             "the request left a place nobody will take"
         );
+    }
+
+    /// A person's own commit in the worktree is never refused because dux is
+    /// reading its changes at that moment.
+    #[test]
+    fn a_commit_is_not_refused_while_the_changes_are_read() {
+        let repo = repo_with_a_change();
+        let worktree = repo.path().to_path_buf();
+        let refused = crate::git::test_support::commits_refused_while_reading(
+            repo.path(),
+            "same.txt",
+            200,
+            move || {
+                request_changed_files(&worktree).unwrap();
+                poll_changed_files(&worktree)
+                    .expect("nothing else holds the lane")
+                    .unwrap();
+            },
+        );
+        assert_eq!(refused, 0, "commits refused for the index lock");
     }
 
     #[test]

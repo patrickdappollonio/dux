@@ -5644,38 +5644,7 @@ fn rename_source(status: char, source: Option<&String>) -> Option<String> {
 pub fn changed_files_for_display(
     worktree_path: &Path,
 ) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>)> {
-    changed_files_with(
-        worktree_path,
-        Submodules::AsConfigured,
-        ListingLocks::Refresh,
-    )
-}
-
-/// [`changed_files_for_display`], taking the index lock only as `locks` says; the
-/// caller owns the lane, whose turn picks the mode.
-///
-/// # Errors
-///
-/// Fails when git cannot be run, its status or numstat cannot be read, or one
-/// of its git children does not finish within its deadline.
-pub fn changed_files_for_display_with(
-    worktree_path: &Path,
-    locks: ListingLocks,
-) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>)> {
-    changed_files_with(worktree_path, Submodules::AsConfigured, locks)
-}
-
-/// Which of a listing's git children may take the worktree's `index.lock`:
-/// `git status` and `git diff` take it to write refreshed file times back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListingLocks {
-    /// Every child as git runs it: the listing holds the lane's turn.
-    Refresh,
-    /// A poll holding the turn: `git status` takes no lock, which leaves a clean
-    /// tree's index untouched, and the unstaged numstat still writes file times.
-    Poll,
-    /// Read while somebody else holds the turn: nothing takes the lock.
-    LockFree,
+    changed_files_with(worktree_path, Submodules::AsConfigured)
 }
 
 /// The changed files for a decision: every submodule change, whatever
@@ -5687,7 +5656,7 @@ pub enum ListingLocks {
 pub fn changed_files_for_decisions(
     worktree_path: &Path,
 ) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>)> {
-    changed_files_with(worktree_path, Submodules::All, ListingLocks::Refresh)
+    changed_files_with(worktree_path, Submodules::All)
 }
 
 /// Which submodule changes a listing includes.
@@ -5825,11 +5794,10 @@ fn staged_stats_with_folder_sums(
 fn changed_files_with(
     worktree_path: &Path,
     submodules: Submodules,
-    locks: ListingLocks,
 ) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>)> {
     // The display listing feeds the changes list; the decision listing is the
     // one a change runs before it acts (see `Submodules`).
-    let read = || list_changed_files(worktree_path, submodules, locks);
+    let read = || list_changed_files(worktree_path, submodules);
     let purpose = match submodules {
         Submodules::AsConfigured => listing_child::Purpose::Display,
         Submodules::All => listing_child::Purpose::Change,
@@ -5847,16 +5815,11 @@ fn changed_files_with(
 }
 
 /// The listing's `git status --porcelain=v1 -z`, its standard output.
-fn status_porcelain(
-    worktree_path: &Path,
-    submodules: Submodules,
-    locks: ListingLocks,
-) -> Result<Vec<u8>> {
+fn status_porcelain(worktree_path: &Path, submodules: Submodules) -> Result<Vec<u8>> {
     let mut command = git_program();
-    if locks != ListingLocks::Refresh {
-        command.arg("--no-optional-locks");
-    }
+    // Only reads: git's index lock stays free for a commit somebody starts meanwhile.
     command.args([
+        "--no-optional-locks",
         "-C",
         worktree_path.to_string_lossy().as_ref(),
         "status",
@@ -5883,10 +5846,9 @@ fn status_porcelain(
 fn list_changed_files(
     worktree_path: &Path,
     submodules: Submodules,
-    locks: ListingLocks,
 ) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>)> {
     let wt = worktree_path.to_string_lossy();
-    let status = status_porcelain(worktree_path, submodules, locks)?;
+    let status = status_porcelain(worktree_path, submodules)?;
     let (staged, mut unstaged, untracked_folders) = sort_status_entries(&status);
 
     // What each folded folder holds, a count git could not produce failing the
@@ -5906,7 +5868,7 @@ fn list_changed_files(
 
     // Resolve the git call's answer to a map FIRST, so a failed `git diff` costs
     // tracked rows their line counts and not the untracked files' in-process counts.
-    let tracked_stats = unstaged_numstat(wt.as_ref(), locks);
+    let tracked_stats = unstaged_numstat(wt.as_ref());
     // A folder staged whole carries its files' line sums, read only while they fit
     // what is left of the budget; the rest are skipped and carry no lines.
     let staged_stats = staged_stats_with_folder_sums(wt.as_ref(), &mut staged);
@@ -5952,18 +5914,14 @@ fn list_changed_files(
 /// empty map when the git call could not run or exited non-zero, because the
 /// untracked counting is an independent source that still has something to say.
 ///
-/// `git diff` takes the index lock, so a [`ListingLocks::LockFree`] read asks the
-/// plumbing `git diff-files` instead; the two config settings that change what it
-/// counts, `diff.algorithm` and `diff.renames`, are passed to it as flags.
-fn unstaged_numstat(worktree: &str, locks: ListingLocks) -> HashMap<String, DiffStat> {
+/// `git diff` takes the index lock whatever `--no-optional-locks` says, so this
+/// asks the plumbing `git diff-files`, which takes none; the two config settings
+/// that change what `git diff` counts, `diff.algorithm` and `diff.renames`, are
+/// passed to it as flags.
+fn unstaged_numstat(worktree: &str) -> HashMap<String, DiffStat> {
     let mut command = git_program();
-    command.args(["-C", worktree]);
-    if locks == ListingLocks::LockFree {
-        command.args(["diff-files", "--numstat", "-z"]);
-        command.args(porcelain_diff_flags(worktree));
-    } else {
-        command.args(["diff", "--numstat", "-z"]);
-    }
+    command.args(["-C", worktree, "diff-files", "--numstat", "-z"]);
+    command.args(porcelain_diff_flags(worktree));
     listing_child::output(&mut command, "git diff")
         .ok()
         .filter(|ns| ns.status.success())
@@ -9441,6 +9399,88 @@ pub(crate) mod test_support {
         std::fs::write(repo.join("sub").join("scratch.txt"), "untracked\n").unwrap();
     }
 
+    /// How many of `commits` empty commits a person makes in `repo`, the
+    /// repository's top level, git refuses because another process holds its
+    /// index lock, while `read` runs over and over on another thread. Before each
+    /// read the time of the tracked file `touched` moves and its content does
+    /// not, the case where a git command that refreshes the index writes it
+    /// back. Panics when a commit fails for any other reason, or when no read
+    /// ran while the commits did.
+    pub(crate) fn commits_refused_while_reading(
+        repo: &std::path::Path,
+        touched: &str,
+        commits: usize,
+        read: impl Fn() + Send + 'static,
+    ) -> usize {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        // Enough tracked files that a read which takes the lock holds it a while.
+        let pad = repo.join("pad");
+        std::fs::create_dir_all(&pad).unwrap();
+        for n in 0..2000 {
+            std::fs::write(pad.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+        }
+        let git = |args: &[&str]| {
+            git_command()
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["add", "pad"]).status.success());
+        assert!(git(&["commit", "-q", "-m", "pad"]).status.success());
+        let touched = repo.join(touched);
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let reader = {
+            let (stop, reads) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&reads));
+            std::thread::spawn(move || {
+                let file = std::fs::File::options().write(true).open(&touched).unwrap();
+                let mut seconds = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    // A whole second later each time: a time git records only
+                    // to the second must move too.
+                    seconds += 1;
+                    let moved = std::time::SystemTime::now()
+                        + std::time::Duration::from_secs(3600 + seconds);
+                    file.set_modified(moved).unwrap();
+                    read();
+                    reads.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        while reads.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        let before = reads.load(Ordering::SeqCst);
+        let mut refused = 0;
+        for i in 0..commits {
+            // An uneven pause, so the commits do not fall into step with the reads.
+            std::thread::sleep(std::time::Duration::from_micros(
+                u64::try_from(i * 7919 % 2000).unwrap(),
+            ));
+            let message = format!("commit {i}");
+            let out = git(&[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                &message,
+            ]);
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(stderr.contains("index.lock"), "the commit failed: {stderr}");
+                refused += 1;
+            }
+        }
+        let during = reads.load(Ordering::SeqCst) - before;
+        stop.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+        assert!(during > 1, "only {during} reads ran while the commits did");
+        refused
+    }
+
     /// A bare repository at `dir/empty.git` with no commits at all.
     pub(crate) fn empty_bare_remote(dir: &std::path::Path) -> std::path::PathBuf {
         let remote = dir.join("empty.git");
@@ -10334,8 +10374,7 @@ mod tests {
     fn the_display_views_honour_a_submodule_the_repository_says_to_ignore() {
         let repo = repo_with_an_ignored_submodule_change();
         assert!(
-            !unstaged_numstat(&repo.path().to_string_lossy(), ListingLocks::Refresh)
-                .contains_key("sub"),
+            !unstaged_numstat(&repo.path().to_string_lossy()).contains_key("sub"),
             "no line counts for the ignored submodule"
         );
         assert!(
@@ -11279,34 +11318,11 @@ mod tests {
         repo
     }
 
-    /// The poll's `git status` leaves the index as it found it, where the
-    /// status a turn-holding refresh runs writes it back.
+    /// The listing counts the unstaged lines exactly as `git diff` counts them,
+    /// under configuration that changes what `git diff` counts, and writes
+    /// nothing to the index doing it.
     #[test]
-    fn the_polls_status_leaves_the_index_alone() {
-        let repo = repo_with_a_touched_file();
-        let index = repo.path().join(".git/index");
-        let before = fs::read(&index).unwrap();
-
-        status_porcelain(repo.path(), Submodules::AsConfigured, ListingLocks::Poll).unwrap();
-        assert_eq!(
-            fs::read(&index).unwrap(),
-            before,
-            "the poll wrote the index"
-        );
-
-        status_porcelain(repo.path(), Submodules::AsConfigured, ListingLocks::Refresh).unwrap();
-        assert_ne!(
-            fs::read(&index).unwrap(),
-            before,
-            "a refresh writes the times back, which the poll must not"
-        );
-    }
-
-    /// The listing read without the lock counts exactly what the ordinary
-    /// listing counts, under configuration that changes what `git diff`
-    /// counts, and writes nothing to the index doing it.
-    #[test]
-    fn the_lock_free_listing_counts_what_the_ordinary_listing_counts() {
+    fn the_listing_counts_what_git_diff_counts() {
         let repo = repo_with_a_touched_file();
         let root = repo.path();
         run_git(root, &["config", "diff.algorithm", "histogram"]);
@@ -11334,50 +11350,59 @@ mod tests {
         let index = root.join(".git/index");
         let index_before = fs::read(&index).unwrap();
 
-        let lock_free = changed_files_for_display_with(root, ListingLocks::LockFree).unwrap();
+        let (_, unstaged) = changed_files_for_display(root).unwrap();
         assert_eq!(
             fs::read(&index).unwrap(),
             index_before,
             "the read wrote the index"
         );
-        let ordinary = changed_files_for_display(root).unwrap();
+        let porcelain = test_support::git_command()
+            .args(["diff", "--numstat", "-z"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+            .stdout;
 
-        let rows = |(staged, unstaged): &(Vec<ChangedFile>, Vec<ChangedFile>)| {
-            [staged, unstaged].map(|side| {
-                side.iter()
-                    .map(|f| (f.status.clone(), f.path.clone(), f.additions, f.deletions))
-                    .collect::<Vec<_>>()
+        let counted: Vec<(String, usize, usize)> = unstaged
+            .iter()
+            .filter(|f| f.status != "?")
+            .map(|f| (f.path.clone(), f.additions, f.deletions))
+            .collect();
+        let mut expected: Vec<(String, usize, usize)> = parse_numstat(&porcelain)
+            .into_iter()
+            .filter_map(|(path, stat)| match stat {
+                DiffStat::Text(additions, deletions) => Some((path, additions, deletions)),
+                DiffStat::Binary => None,
             })
-        };
-        assert_eq!(rows(&lock_free), rows(&ordinary));
+            .filter(|(path, ..)| counted.iter().any(|(row, ..)| row == path))
+            .collect();
+        expected.sort();
+        let mut sorted = counted.clone();
+        sorted.sort();
+        assert_eq!(sorted, expected);
         assert!(
-            rows(&ordinary)[1].contains(&("M".to_string(), "algo.txt".to_string(), 3, 3)),
-            "the configured algorithm counted: {:?}",
-            rows(&ordinary)
+            counted.contains(&("algo.txt".to_string(), 3, 3)),
+            "the configured algorithm counted: {counted:?}"
         );
     }
 
     /// On a branch with no commit yet, too.
     #[test]
-    fn the_lock_free_listing_reads_an_unborn_branch() {
+    fn the_listing_reads_an_unborn_branch() {
         let dir = tempfile::tempdir().unwrap();
         run_git(dir.path(), &["init", "-q", "-b", "main"]);
         fs::write(dir.path().join("first.txt"), "1\n2\n").unwrap();
         run_git(dir.path(), &["add", "first.txt"]);
         fs::write(dir.path().join("first.txt"), "1\n2\n3\n").unwrap();
 
-        let lock_free = changed_files_for_display_with(dir.path(), ListingLocks::LockFree).unwrap();
-        let ordinary = changed_files_for_display(dir.path()).unwrap();
+        let listed = changed_files_for_display(dir.path()).unwrap();
 
-        let counts = |files: &[ChangedFile]| {
-            files
-                .iter()
-                .map(|f| (f.path.clone(), f.additions, f.deletions))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(counts(&lock_free.0), counts(&ordinary.0));
-        assert_eq!(counts(&lock_free.1), counts(&ordinary.1));
-        assert_eq!(counts(&ordinary.1), vec![("first.txt".to_string(), 1, 0)]);
+        let counts: Vec<_> = listed
+            .1
+            .iter()
+            .map(|f| (f.path.clone(), f.additions, f.deletions))
+            .collect();
+        assert_eq!(counts, vec![("first.txt".to_string(), 1, 0)]);
     }
 
     /// A repository whose `git status` never finishes: its fsmonitor hook

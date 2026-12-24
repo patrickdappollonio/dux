@@ -1334,8 +1334,7 @@ fn staged_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
 
 /// `git status --porcelain=v1 -z` for the tracked entries under `pathspec`, in
 /// the worktree `wt`. It takes no index lock (`--no-optional-locks`), because it
-/// answers one folder outside the worktree's lane and the refreshed file times
-/// are the full listing's to write.
+/// only reads.
 ///
 /// # Errors
 ///
