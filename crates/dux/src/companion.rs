@@ -309,7 +309,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
@@ -320,29 +320,21 @@ mod tests {
 
     use super::WebCompanion;
 
-    struct ScratchRoot(PathBuf);
+    struct ScratchRoot(dux_core::test_scratch::ScratchDir);
 
     impl ScratchRoot {
         fn new(name: &str) -> Self {
-            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("dux-companion-{name}-{}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("create temp root");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            let dir = tempfile::Builder::new()
+                .prefix(&format!("dux-companion-{name}-"))
+                .tempdir()
+                .expect("create temp root");
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
                 .expect("owner-only temp root");
-            Self(path)
+            Self(dux_core::test_scratch::ScratchDir::from(dir))
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for ScratchRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            self.0.path()
         }
     }
 

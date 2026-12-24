@@ -50,17 +50,6 @@ pub(crate) struct StopBounds {
 /// `scratch` must be the directory the engine's data lives in.
 pub fn spawn_test_engine(engine: Engine, scratch: &ScratchDir) -> EngineHandle {
     let grace = shutdown_grace_of(&engine);
-    // Registered first, so it runs after the engine's stop: the start path gives the process
-    // registry a writer thread and a prune that outlive the test, and nothing may write into
-    // the folder as it is removed.
-    let registry = engine.process_registry.clone();
-    scratch.stop_before_removal(move || {
-        if registry.stop_saving_for_tests(Duration::from_secs(10)) {
-            Ok(())
-        } else {
-            Err("the process registry was still saving when the test's folder went".to_string())
-        }
-    });
     let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     tie_engine_to(scratch, &handle, join, grace);
     handle

@@ -14,10 +14,6 @@ use std::time::{Duration, Instant};
 
 use support::{Run, dux, serve};
 
-fn home(name: &str) -> PathBuf {
-    support::home("wscmd", name)
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = dux_core::test_git::fixture_git()
         .args(args)
@@ -164,7 +160,8 @@ fn ok(run: Run) -> Run {
 
 #[test]
 fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
-    let root = home("running");
+    let scratch = support::scratch_home("wscmd", "running");
+    let root = scratch.path().to_path_buf();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     isolate_from_the_developer(&root, &bin);
@@ -177,7 +174,8 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
          [providers.codex]\ncommand = \"cat\"\nargs = []\n\n[server]\ntailscale = \"no\"\n",
     )
     .unwrap();
-    let port = serve(&root);
+    let serving = serve(&root);
+    let port = serving.port;
 
     let (project, agent) = a_project_and_an_agent_in_it(&root, &repo);
     project_settings_through_the_command_line(&root);
@@ -192,7 +190,7 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
     agents_from_pull_requests(&root, port);
     two_projects_on_one_repository_are_refused(&root);
 
-    let _ = std::fs::remove_dir_all(&root);
+    serving.stop();
 }
 
 /// Point git, the home folder and every program the serve runs at this test's

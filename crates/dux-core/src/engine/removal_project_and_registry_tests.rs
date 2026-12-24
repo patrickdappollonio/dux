@@ -150,7 +150,7 @@ fn the_manager_recheck_under_the_claim_sees_a_standalone_agent_inside() {
 /// must not wait for another writer of the database to finish.
 #[test]
 fn registering_a_session_does_not_block_on_the_database() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_scratch::ScratchDir::new();
     let db = tmp.path().join("sessions.sqlite3");
     let _ = crate::storage::SessionStore::open(&db).unwrap();
     let registry = crate::process_sessions::AgentProcessRegistry::default();
@@ -378,7 +378,7 @@ fn a_leader_dux_has_not_reaped_leads_its_session_without_the_table() {
 /// when it has.
 #[test]
 fn the_writer_saves_every_change_and_flush_waits_for_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_scratch::ScratchDir::new();
     let db = tmp.path().join("sessions.sqlite3");
     let _ = crate::storage::SessionStore::open(&db).unwrap();
     let registry = crate::process_sessions::AgentProcessRegistry::default();
@@ -421,7 +421,7 @@ fn the_writer_saves_every_change_and_flush_waits_for_it() {
 /// reports exactly what the registry holds.
 #[test]
 fn the_attach_time_prune_drops_made_up_sessions_registered_before_it_runs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_scratch::ScratchDir::new();
     let db = tmp.path().join("sessions.sqlite3");
     let _ = crate::storage::SessionStore::open(&db).unwrap();
     let registry = crate::process_sessions::AgentProcessRegistry::default();

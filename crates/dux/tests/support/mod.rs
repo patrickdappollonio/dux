@@ -3,9 +3,9 @@
 //! process.
 //!
 //! A journey that serves dux is a test binary of its own, because the dux it
-//! starts runs until the process ends.
+//! starts stops only on a stop signal to the whole process.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,7 @@ pub(crate) fn dux(home: &Path, args: &[&str], input: &str) -> Run {
         .args(args)
         .env("DUX_HOME", home)
         .env_remove("DUX_REMOTE")
+        .env(dux_core::test_scratch::SPAWNED_BY_A_TEST, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -51,24 +52,93 @@ pub(crate) fn dux(home: &Path, args: &[&str], input: &str) -> Run {
     }
 }
 
-/// An empty, owner-only config folder named for `name`.
-pub(crate) fn home(prefix: &str, name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dux-{prefix}-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("make the config folder");
+/// An empty, owner-only config folder named for `name`, removed when it drops.
+pub(crate) fn scratch_home(prefix: &str, name: &str) -> dux_core::test_scratch::ScratchDir {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("dux-{prefix}-{name}-"))
+        .tempdir()
+        .expect("make the config folder");
     std::fs::set_permissions(
-        &dir,
+        dir.path(),
         <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
     )
     .expect("make the config folder owner-only");
-    dir
+    dux_core::test_scratch::ScratchDir::from(dir)
+}
+
+/// A dux served in this process by [`serve`], stopped when it drops, also while a
+/// test unwinds.
+pub(crate) struct Serving {
+    pub(crate) port: u16,
+    server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+/// How long a stopped serve may take to end before the test fails naming it.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+impl Serving {
+    /// Stop the serve as a stop signal does and wait for it to end, so nothing
+    /// it runs is left in its config folder.
+    pub(crate) fn stop(mut self) {
+        match self.signal_and_join() {
+            Ok(None | Some(Ok(Ok(())))) => {}
+            Ok(Some(Ok(Err(error)))) => panic!("dux did not stop cleanly: {error:#}"),
+            Ok(Some(Err(payload))) => std::panic::resume_unwind(payload),
+            Err(why) => panic!("{why}"),
+        }
+    }
+
+    /// Send the stop signal and wait up to [`STOP_WAIT`] for the serve to end; `Err`
+    /// says why it is still running.
+    fn signal_and_join(
+        &mut self,
+    ) -> Result<Option<std::thread::Result<anyhow::Result<()>>>, String> {
+        let Some(server) = self.server.take() else {
+            return Ok(None);
+        };
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .map_err(|error| {
+                format!(
+                    "the dux served on port {} is still running: the stop signal could not be \
+                     sent to this process: {error}",
+                    self.port
+                )
+            })?;
+        let deadline = Instant::now() + STOP_WAIT;
+        while !server.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the dux served on port {} is still running {} seconds after its stop signal",
+                    self.port,
+                    STOP_WAIT.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(Some(server.join()))
+    }
+}
+
+impl Drop for Serving {
+    /// A serve still running fails the test, unless the test is already unwinding, when
+    /// a second panic would abort the process and the reason goes to stderr instead.
+    fn drop(&mut self) {
+        if let Err(why) = self.signal_and_join() {
+            if std::thread::panicking() {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr().lock(), "{why}");
+            } else {
+                panic!("{why}");
+            }
+        }
+    }
 }
 
 /// Serve dux on `root` in this process, on a loopback port, and wait until
-/// its control socket and its port answer. Returns the port. The port is one
+/// its control socket and its port answer. The port is one
 /// the system handed out and this function let go, so another process can take
 /// it first; the serve then stops and this panics saying so.
-pub(crate) fn serve(root: &Path) -> u16 {
+pub(crate) fn serve(root: &Path) -> Serving {
     let paths = DuxPaths {
         root: root.to_path_buf(),
         config_path: root.join("config.toml"),
@@ -92,14 +162,19 @@ pub(crate) fn serve(root: &Path) -> u16 {
     // `dux keys ls` through the API reads the terminal UI's bindings, which
     // the dux binary installs before it serves.
     dux_tui::install_canonical_renderer();
-    let server =
-        std::thread::spawn(move || dux_web::run_server(&paths, plan, "test".to_string(), &[]));
+    // Held from the start, so a panic below stops the serve as it unwinds.
+    let mut serving = Serving {
+        port,
+        server: Some(std::thread::spawn(move || {
+            dux_web::run_server(&paths, plan, "test".to_string(), &[])
+        })),
+    };
     let lock_path = root.join("dux.lock");
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         // A serve that stopped (the port was taken between the probe above
         // and its bind, or it could not start) says why.
-        if server.is_finished() {
+        if let Some(server) = serving.server.take_if(|server| server.is_finished()) {
             match server.join() {
                 Ok(Ok(())) => panic!("dux stopped serving before it answered"),
                 Ok(Err(error)) => panic!("dux could not serve: {error:#}"),
@@ -113,7 +188,7 @@ pub(crate) fn serve(root: &Path) -> u16 {
         if socket.is_some_and(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
             && answers_as_this_dux(port)
         {
-            return port;
+            return serving;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
