@@ -180,6 +180,22 @@ pub(crate) fn init_test_repo(path: &Path) {
     }
 }
 
+/// Make `path` a repository's top level with `branch` checked out, as a managed
+/// agent's working copy is. git refuses to read or write in a folder that is not
+/// a top level, so a background read of the agent would otherwise end in an
+/// error that takes the status line whenever it lands.
+fn init_agent_working_copy(path: &Path, branch: &str) {
+    init_test_repo(path);
+    let git_dir = path.join(".git");
+    std::fs::rename(
+        git_dir.join("refs/heads/main"),
+        git_dir.join("refs/heads").join(branch),
+    )
+    .expect("the template repository keeps its branch as a loose ref");
+    std::fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n"))
+        .expect("point HEAD at the agent's branch");
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one field initializer per App field, the test twin of the production constructor"
@@ -198,6 +214,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         root: root.clone(),
     };
     std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
+    init_agent_working_copy(&paths.worktrees_root, "agent-branch");
     let session_store = SessionStore::open(&paths.sessions_db_path).expect("session store");
     let now = Utc::now();
     let project = Project {
@@ -942,6 +959,30 @@ fn test_app_removes_its_scratch_root_when_dropped() {
         !root.exists(),
         "the scratch root {} outlived the app",
         root.display()
+    );
+}
+
+/// Selecting, reloading the config and much else start a read of the selected
+/// agent's changed files, and a failed read takes the status line whenever its
+/// answer lands, so a test that reads the line would pass or fail on timing.
+#[test]
+fn a_changed_files_read_of_the_test_apps_agent_succeeds() {
+    let mut app = test_app(default_bindings());
+    app.reload_changed_files();
+    assert!(
+        app.pending_changed_files_refresh.is_some(),
+        "the read under test started"
+    );
+
+    drain_until(&mut app, "the read's answer", |app| {
+        app.pending_changed_files_refresh.is_none()
+    });
+
+    assert_ne!(
+        app.status.tone(),
+        crate::statusline::StatusTone::Error,
+        "{}",
+        app.status.text()
     );
 }
 

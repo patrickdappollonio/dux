@@ -9242,6 +9242,8 @@ mod tests {
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
         app.selected_left = 1;
         app.engine.projects[0].startup_command = Some("true".to_string());
+        std::fs::remove_dir_all(app.engine.paths.worktrees_root.join(".git"))
+            .expect("take the working copy's repository away");
 
         app.rerun_startup_command_on_agent();
 

@@ -5149,18 +5149,6 @@ mod tests {
         assert!(worker_rx.try_recv().is_err());
     }
 
-    /// Deliver worker events until the reload's own answer, found by its key,
-    /// is on the status line's queue, and no further. The test app's agent folder
-    /// is not a worktree, so the changed-files read the reload starts ends in an
-    /// error, which takes the line and drops the answer when it lands after it.
-    fn drain_until_the_reload_answers(app: &mut App) {
-        crate::app::test_support::drain_worker_events_until(app, "the reload's answer", |app| {
-            app.status.snapshot().iter().any(|status| {
-                status.key.as_deref() == Some(dux_core::wire::status_keys::CONFIG_RELOAD)
-            })
-        });
-    }
-
     /// A `[server]` setting only takes effect when a listener binds, so the
     /// terminal UI must say so on its own reload rather than leaving the news to
     /// a browser that may not be connected.
@@ -5181,7 +5169,7 @@ mod tests {
         app.engine.operations.reload_closed();
 
         app.apply_reaction(EventReaction::ApplyReloadedConfig(Box::new(config)));
-        drain_until_the_reload_answers(&mut app);
+        app.drain_worker_events();
 
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(
@@ -5219,7 +5207,7 @@ mod tests {
         config.ui.diff_tab_width += 1;
 
         app.apply_reaction(EventReaction::ApplyReloadedConfig(Box::new(config)));
-        drain_until_the_reload_answers(&mut app);
+        app.drain_worker_events();
 
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(
@@ -5240,7 +5228,7 @@ mod tests {
         config.server.color = "never".to_string();
 
         app.apply_reaction(EventReaction::ApplyReloadedConfig(Box::new(config)));
-        drain_until_the_reload_answers(&mut app);
+        app.drain_worker_events();
 
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(

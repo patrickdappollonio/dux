@@ -3564,8 +3564,14 @@ mod tests {
         drain_engine_until_error(&mut app, "stage linked worktree");
         assert_status_chip(&mut app, "inner-wt/");
 
-        // 3. Engine unstage failure (git failure keeps path as chip)
+        // 3. Engine unstage failure (git failure keeps path as chip). The agent is
+        // watched before its index breaks, so the read the unstage starts is not a
+        // new selection's and its failure stays off the line.
         let (mut app, worktree) = repo_app();
+        app.reload_changed_files();
+        drain_until(&mut app, "the read of the intact repository", |app| {
+            app.pending_changed_files_refresh.is_none()
+        });
         std::fs::write(worktree.join(".git/index"), b"not-a-git-index").unwrap();
         let reaction = app
             .engine
