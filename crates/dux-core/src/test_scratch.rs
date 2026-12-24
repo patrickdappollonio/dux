@@ -13,13 +13,14 @@
 //! before the first removal attempt. A stop that fails does not keep the other
 //! stops or the removal from running; the drop then fails the test with what it said.
 //!
-//! Every session database the session store opens in a scratch directory is known with
-//! the thread and line that opened it; the web sign-in store's connection is not. Once
-//! the removal begins the session store opens none there again, since SQLite would put
-//! back the `-wal` and `-shm` files the removal deleted. The removal waits
-//! [`OPEN_WAIT`] for those other threads hold and fails the test naming each one still
-//! open; the last one the dropping thread holds removes the directory as it closes, and
-//! one still open when the test process ends fails the process, naming it.
+//! Every connection dux's own code opens to a session database in a scratch directory
+//! (the session store's and the web sign-in store's) is known with the thread and line
+//! that opened it. Once the removal begins none opens there again, since SQLite would put
+//! back the `-wal` and `-shm` files the removal deleted, until the directory is gone and
+//! no database is open in it; a directory left behind refuses them for good. The removal
+//! waits [`OPEN_WAIT`] for those other threads hold and fails the test naming each one
+//! still open; the last one the dropping thread holds removes the directory as it closes,
+//! and one still open when the test process ends fails the process, naming it.
 //!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
@@ -207,10 +208,14 @@ enum Closed {
 struct Databases {
     next: u64,
     open: BTreeMap<u64, OpenDb>,
-    /// Every spelling of each scratch directory whose removal has begun and not ended.
+    /// Every spelling of each scratch directory whose removal has begun and that is
+    /// not known to be gone with no database open in it.
     closing: HashSet<PathBuf>,
     /// Directories to remove once no database is open in any of their spellings.
     owed: Vec<Removal>,
+    /// The spellings of removed directories in which a database was still open, refused
+    /// until the last of those closes.
+    removed_while_open: Vec<Vec<PathBuf>>,
 }
 
 /// A scratch directory taken from its guard to be removed.
@@ -249,7 +254,8 @@ fn databases() -> MutexGuard<'static, Databases> {
 ///
 /// # Errors
 ///
-/// Fails when a scratch directory holding `path` is being removed.
+/// Fails when a scratch directory holding `path` is being removed, was left behind, or
+/// was removed while a session database in it stays open.
 pub fn admit_session_db(
     path: &Path,
     at: &'static std::panic::Location<'static>,
@@ -260,8 +266,8 @@ pub fn admit_session_db(
         .find(|folder| dbs.closing.contains(*folder))
     {
         return Err(format!(
-            "the test folder {} is being removed, so the session database in it is not opened \
-             again",
+            "the test folder {} is being removed or was left behind, so the session database \
+             in it is not opened again",
             folder.display()
         ));
     }
@@ -289,7 +295,22 @@ impl Drop for OpenSessionDb {
         let due: Vec<Removal> = {
             let mut dbs = databases();
             dbs.open.remove(&self.0);
-            let Databases { open, owed, .. } = &mut *dbs;
+            let Databases {
+                open,
+                owed,
+                closing,
+                removed_while_open,
+                ..
+            } = &mut *dbs;
+            removed_while_open.retain(|spellings| {
+                let still_open = open.values().any(|db| db.is_in(spellings));
+                if !still_open {
+                    for spelling in spellings {
+                        closing.remove(spelling);
+                    }
+                }
+                still_open
+            });
             let (due, still_owed) = std::mem::take(owed)
                 .into_iter()
                 .partition(|removal| !open.values().any(|db| db.is_in(&removal.spellings)));
@@ -511,8 +532,8 @@ impl Drop for ScratchDirs {
     }
 }
 
-/// Try every directory each round until all are gone or `deadline` passes, name
-/// whatever is left on stderr, and let session databases open in them again.
+/// Try every directory each round until all are gone or `deadline` passes, naming what is
+/// left on stderr. A directory refuses session databases until it is gone with none open in it.
 fn remove_all_by(removals: &[Removal], deadline: Instant) {
     let mut pending: Vec<PathBuf> = removals
         .iter()
@@ -520,8 +541,17 @@ fn remove_all_by(removals: &[Removal], deadline: Instant) {
         .collect();
     remove_paths_by(&mut pending, deadline);
     let mut dbs = databases();
-    for spelling in removals.iter().flat_map(|removal| &removal.spellings) {
-        dbs.closing.remove(spelling);
+    for removal in removals {
+        if pending.contains(&removal.path) {
+            continue;
+        }
+        if dbs.open.values().any(|db| db.is_in(&removal.spellings)) {
+            dbs.removed_while_open.push(removal.spellings.clone());
+            continue;
+        }
+        for spelling in &removal.spellings {
+            dbs.closing.remove(spelling);
+        }
     }
 }
 
@@ -748,7 +778,7 @@ mod tests {
 
     /// A session database another thread still holds when the wait for it ends
     /// fails the test, naming the thread and the line that opened it, and no
-    /// database opens in the folder while it waits.
+    /// database opens in the folder while that one stays open.
     #[test]
     fn a_database_another_thread_still_holds_fails_the_test_naming_who_opened_it() {
         let guard = ScratchDir::new().with_open_wait(Duration::from_millis(200));
@@ -770,19 +800,15 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the holder opened its database");
 
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(guard)));
         let late = db.clone();
-        let closing = path.clone();
-        let late_opener = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(10);
-            while !databases().closing.contains(&closing) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+        let refused = std::thread::spawn(move || {
             crate::storage::SessionStore::open_live(&late)
                 .err()
                 .map(|err| err.to_string())
-        });
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(guard)));
-        let refused = late_opener.join().expect("the late opener ended");
+        })
+        .join()
+        .expect("the late opener ended");
         let _ = close_tx.send(());
         holder.join().expect("the holder ended");
 
@@ -804,6 +830,44 @@ mod tests {
             "{refused:?}"
         );
         assert!(!path.exists(), "the folder outlived the failure");
+        assert!(
+            admit_session_db(&db, std::panic::Location::caller()).is_ok(),
+            "a folder that is gone is still refused after its last database closed"
+        );
+    }
+
+    /// A folder the removal gave up on is still there, so no session database opens in it.
+    #[test]
+    fn a_folder_left_behind_refuses_every_session_database() {
+        // Root ignores directory permissions, so nothing would be stuck.
+        if std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|out| out.stdout.starts_with(b"0\n"))
+        {
+            return;
+        }
+        let guard = ScratchDir::new();
+        let path = guard.path().to_path_buf();
+        let sub = path.join("locked");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("file"), b"x").unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        drop(guard);
+        let admitted = admit_session_db(
+            &path.join("sessions.sqlite3"),
+            std::panic::Location::caller(),
+        );
+
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        assert!(
+            admitted
+                .as_ref()
+                .is_err_and(|err| err.contains("is being removed")),
+            "{admitted:?}"
+        );
     }
 
     /// A session database the dropping thread holds, as an engine declared before

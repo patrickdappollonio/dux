@@ -3776,10 +3776,11 @@ mod tests {
             .env(crate::test_scratch::SPAWNED_BY_A_TEST, "1")
             .output()
             .expect("run the helper process");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
         assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
+            stdout.contains("test result: ok. 1 passed; 0 failed;"),
+            "the helper did not run as the one test of its process: {stdout}"
         );
     }
 

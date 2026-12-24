@@ -1246,15 +1246,18 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         return Err(stopped.into());
     }
     delete_branches_kept_with_leftovers(&kept_with_leftovers, report);
-    if let Err(kept) = remove_file_with_message(&paths.sessions_db_path, report) {
-        record_reset_removals(paths, &removed, report);
-        return Err(kept);
-    }
-    // A connection another process holds keeps SQLite's write-ahead files beside the database.
+    // A connection another process holds keeps SQLite's write-ahead files beside the
+    // database; they go first, so a reset that stops at the database leaves no log beside it.
     for suffix in ["-wal", "-shm"] {
         let mut companion = paths.sessions_db_path.clone().into_os_string();
         companion.push(suffix);
-        remove_file_with_message(Path::new(&companion), report)?;
+        if let Err(error) = remove_file_with_message(Path::new(&companion), report) {
+            report.warn(format_args!("warning: {error:#}; remove it yourself"));
+        }
+    }
+    if let Err(kept) = remove_file_with_message(&paths.sessions_db_path, report) {
+        record_reset_removals(paths, &removed, report);
+        return Err(kept);
     }
     // No record names them any more, so they are the person's.
     for (path, mark) in &kept_folders {
@@ -2122,6 +2125,13 @@ fn remove_root_if_empty_with_message(path: &Path, report: &mut ResetReport) -> R
 }
 
 fn remove_file_if_present(path: &Path) -> Result<bool> {
+    #[cfg(test)]
+    if tests::removal_refused(path) {
+        return Err(anyhow!(
+            "failed to remove {}: the test refused it",
+            path.display()
+        ));
+    }
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -3198,6 +3208,130 @@ mod tests {
         let left: Vec<_> = companions.iter().filter(|file| file.exists()).collect();
         drop(holder);
         assert!(left.is_empty(), "the reset left {left:?}");
+    }
+
+    thread_local! {
+        /// The files whose removal fails on this test's thread, as if the file system refused it.
+        static REFUSED_REMOVALS: std::cell::RefCell<Vec<PathBuf>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Whether a test refused the removal of `path` on this thread.
+    pub(super) fn removal_refused(path: &Path) -> bool {
+        REFUSED_REMOVALS.with_borrow(|refused| refused.iter().any(|file| file == path))
+    }
+
+    /// The database a connection holds, with a change still in its write-ahead log, and
+    /// the paths of its write-ahead log and shared-memory index, which both exist.
+    fn database_with_write_ahead_files(paths: &DuxPaths) -> (rusqlite::Connection, [PathBuf; 2]) {
+        let holder = rusqlite::Connection::open(&paths.sessions_db_path).expect("holder");
+        holder
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint=0; CREATE TABLE stale (x); INSERT INTO stale VALUES (1);",
+            )
+            .expect("a change not yet written back");
+        let companions = ["-wal", "-shm"].map(|suffix| {
+            let mut companion = paths.sessions_db_path.clone().into_os_string();
+            companion.push(suffix);
+            PathBuf::from(companion)
+        });
+        assert!(
+            companions.iter().all(|file| file.exists()),
+            "{companions:?}"
+        );
+        (holder, companions)
+    }
+
+    /// The write-ahead files go before the database, so a reset that stops at the
+    /// database leaves no log beside it.
+    #[test]
+    fn a_factory_reset_that_cannot_remove_the_database_has_removed_its_write_ahead_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        drop(SessionStore::open(&paths.sessions_db_path).expect("store"));
+        let (holder, companions) = database_with_write_ahead_files(&paths);
+        REFUSED_REMOVALS.with_borrow_mut(|refused| refused.push(paths.sessions_db_path.clone()));
+
+        let outcome = reset_agent_data(&paths, &mut ResetReport::discarding());
+
+        let left: Vec<_> = companions.iter().filter(|file| file.exists()).collect();
+        drop(holder);
+        assert!(outcome.is_err(), "the refused database stops the reset");
+        assert!(paths.sessions_db_path.exists());
+        assert!(
+            left.is_empty(),
+            "the reset left {left:?} beside the database"
+        );
+    }
+
+    /// A write-ahead file the reset cannot remove is said, and the reset still removes
+    /// the rest and lets go of the folders it keeps.
+    #[test]
+    fn a_factory_reset_says_which_write_ahead_file_it_could_not_remove_and_goes_on() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let created =
+            dux_core::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("created");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "made".to_string(),
+                slot_tab_id: "made-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace {
+                        folder_path: created.path.to_string_lossy().into_owned(),
+                        origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+                    },
+                ),
+                title: Some("otter".to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert");
+        store
+            .upsert_project(&dux_core::config::ProjectConfig {
+                id: "p1".to_string(),
+                path: created.path.to_string_lossy().into_owned(),
+                name: Some("otter".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::default(),
+            })
+            .expect("upsert project");
+        drop(store);
+        let (holder, [wal, shm]) = database_with_write_ahead_files(&paths);
+        REFUSED_REMOVALS.with_borrow_mut(|refused| refused.push(wal.clone()));
+        let (mut report, _, warnings) = reading_report();
+
+        let outcome = reset_agent_data(&paths, &mut report);
+
+        let shm_left = shm.exists();
+        drop(holder);
+        outcome.expect("a write-ahead file left behind does not stop the reset");
+        let warnings = warnings.text();
+        assert!(
+            warnings.contains(&format!("failed to remove {}", wal.display())),
+            "{warnings}"
+        );
+        assert!(!shm_left, "the reset stopped at the write-ahead log");
+        assert!(!paths.sessions_db_path.exists());
+        assert!(
+            !created
+                .path
+                .join(dux_core::agent_folders::MARKER_FILE_NAME)
+                .exists(),
+            "the reset stopped before it let go of the folder it keeps"
+        );
     }
 
     /// A factory reset must not remove a STANDALONE agent's folder, even when

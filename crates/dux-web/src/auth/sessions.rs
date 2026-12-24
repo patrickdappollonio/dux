@@ -65,6 +65,10 @@ struct Inner {
     /// Whether the stored sessions have been loaded (or given up on).
     loaded: tokio::sync::watch::Sender<bool>,
     clock: Clock,
+    /// Test builds only: set, under the table's lock, once the scratch folder holding
+    /// the table is being removed; no table is put in place after that.
+    #[cfg(any(test, feature = "test-support"))]
+    folder_removed: std::sync::atomic::AtomicBool,
 }
 
 /// The sessions of one serve. Cloning shares them.
@@ -79,6 +83,8 @@ impl Sessions {
             store: std::sync::Mutex::new(None),
             loaded: tokio::sync::watch::Sender::new(false),
             clock,
+            #[cfg(any(test, feature = "test-support"))]
+            folder_removed: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -106,6 +112,8 @@ impl Sessions {
         let now = self.now();
         let browser_cutoff = now.saturating_sub(idle.browser_ms);
         let cli_cutoff = now.saturating_sub(idle.cli_ms);
+        #[cfg(any(test, feature = "test-support"))]
+        self.close_with_the_scratch_folder_of(&db);
         let inner = Arc::clone(&self.0);
         let opened = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let store = WebSessionStore::open(&db)?;
@@ -118,6 +126,13 @@ impl Sessions {
                 .store
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(any(test, feature = "test-support"))]
+            if inner
+                .folder_removed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(());
+            }
             let unstored: Vec<StoredSession> = {
                 let mut map = inner
                     .map
@@ -170,6 +185,26 @@ impl Sessions {
             )),
         }
         self.0.loaded.send_replace(true);
+    }
+
+    /// Test builds only: the scratch folder holding `db` closes the table before its removal
+    /// and keeps a running load from putting one back, as a serve's tasks outlive its locals.
+    #[cfg(any(test, feature = "test-support"))]
+    fn close_with_the_scratch_folder_of(&self, db: &std::path::Path) {
+        let inner = Arc::downgrade(&self.0);
+        dux_core::test_scratch::stop_before_removal_of(db, move || {
+            if let Some(inner) = inner.upgrade() {
+                let mut slot = inner
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner
+                    .folder_removed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                *slot = None;
+            }
+            Ok(())
+        });
     }
 
     /// Wait until the stored sessions are loaded, so a browser coming back
@@ -599,6 +634,30 @@ mod tests {
         assert!(
             stored.iter().any(|row| row.digest == early.digest),
             "the session issued before the load was never written to the table"
+        );
+    }
+
+    /// The scratch folder holding the table closes it before its removal, though the
+    /// sessions, as a serve's tasks hold them, outlive the folder; they go on in memory.
+    #[tokio::test]
+    async fn a_scratch_folder_closes_the_table_of_sessions_that_outlive_it() {
+        let dir = dux_core::test_scratch::ScratchDir::new();
+        let folder = dir.path().to_path_buf();
+        let (clock, _) = clock_at(1_000_000);
+        let sessions = Sessions::new(clock);
+        sessions
+            .load(folder.join("sessions.sqlite3"), "g".into(), idle(60_000))
+            .await;
+        let token = sessions.issue("g", SessionKind::Browser).await.unwrap();
+
+        drop(dir);
+
+        assert!(!folder.exists(), "the folder outlived its removal");
+        assert!(sessions.check(&token.digest, "g", idle(60_000), LastUse::Refresh));
+        sessions.flush(idle(60_000)).await;
+        assert!(
+            !folder.exists(),
+            "a write after the removal put the folder back"
         );
     }
 

@@ -119,6 +119,10 @@ pub struct StoredSession {
 #[derive(Debug)]
 pub struct WebSessionStore {
     conn: Connection,
+    /// Test builds only: this connection among the session databases open in test
+    /// folders. Declared after `conn`, so the connection has closed when it drops.
+    #[cfg(any(test, feature = "test-support"))]
+    _open_in_test: Option<crate::test_scratch::OpenSessionDb>,
 }
 
 impl WebSessionStore {
@@ -127,7 +131,11 @@ impl WebSessionStore {
     /// # Errors
     ///
     /// Fails when the database cannot be opened, configured or migrated.
+    #[track_caller]
     pub fn open(path: &Path) -> Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        let admitted = crate::test_scratch::admit_session_db(path, std::panic::Location::caller())
+            .map_err(anyhow::Error::msg)?;
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -135,7 +143,11 @@ impl WebSessionStore {
         conn.execute_batch("PRAGMA journal_mode=WAL;")
             .with_context(|| format!("failed to turn on WAL for {}", path.display()))?;
         crate::file_modes::restrict_to_owner_best_effort(path, "session database");
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            #[cfg(any(test, feature = "test-support"))]
+            _open_in_test: Some(admitted),
+        };
         store.migrate().with_context(|| {
             format!(
                 "failed to create the web sessions table in {}",
@@ -153,6 +165,8 @@ impl WebSessionStore {
     pub fn in_memory() -> Result<Self> {
         let store = Self {
             conn: Connection::open_in_memory()?,
+            #[cfg(any(test, feature = "test-support"))]
+            _open_in_test: None,
         };
         store.migrate()?;
         Ok(store)
@@ -427,5 +441,28 @@ mod tests {
             WebSessionStore::open(&path).unwrap().load().unwrap(),
             vec![session(5, "g", 42)]
         );
+    }
+
+    /// The sign-in store's connection is one of the session databases a scratch folder
+    /// knows: the folder stays until it closes, and no store opens there meanwhile.
+    #[test]
+    fn a_scratch_folder_waits_for_the_sign_in_store_and_refuses_a_new_one() {
+        let guard = crate::test_scratch::ScratchDir::new();
+        let folder = guard.path().to_path_buf();
+        let db = folder.join("sessions.sqlite3");
+        let store = WebSessionStore::open(&db).unwrap();
+
+        drop(guard);
+        assert!(folder.exists(), "the folder went while the store was open");
+        let refused = WebSessionStore::open(&db).err().map(|err| err.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|err| err.contains("is being removed")),
+            "{refused:?}"
+        );
+
+        drop(store);
+        assert!(!folder.exists(), "the folder outlived the store");
     }
 }

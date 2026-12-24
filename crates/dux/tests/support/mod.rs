@@ -73,28 +73,64 @@ pub(crate) struct Serving {
     server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
 
+/// How long a stopped serve may take to end before the test fails naming it.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
 impl Serving {
     /// Stop the serve as a stop signal does and wait for it to end, so nothing
     /// it runs is left in its config folder.
     pub(crate) fn stop(mut self) {
         match self.signal_and_join() {
-            None | Some(Ok(Ok(()))) => {}
-            Some(Ok(Err(error))) => panic!("dux did not stop cleanly: {error:#}"),
-            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Ok(None | Some(Ok(Ok(())))) => {}
+            Ok(Some(Ok(Err(error)))) => panic!("dux did not stop cleanly: {error:#}"),
+            Ok(Some(Err(payload))) => std::panic::resume_unwind(payload),
+            Err(why) => panic!("{why}"),
         }
     }
 
-    fn signal_and_join(&mut self) -> Option<std::thread::Result<anyhow::Result<()>>> {
-        let server = self.server.take()?;
+    /// Send the stop signal and wait up to [`STOP_WAIT`] for the serve to end; `Err`
+    /// says why it is still running.
+    fn signal_and_join(
+        &mut self,
+    ) -> Result<Option<std::thread::Result<anyhow::Result<()>>>, String> {
+        let Some(server) = self.server.take() else {
+            return Ok(None);
+        };
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
-            .expect("signal this process");
-        Some(server.join())
+            .map_err(|error| {
+                format!(
+                    "the dux served on port {} is still running: the stop signal could not be \
+                     sent to this process: {error}",
+                    self.port
+                )
+            })?;
+        let deadline = Instant::now() + STOP_WAIT;
+        while !server.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the dux served on port {} is still running {} seconds after its stop signal",
+                    self.port,
+                    STOP_WAIT.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(Some(server.join()))
     }
 }
 
 impl Drop for Serving {
+    /// A serve still running fails the test, unless the test is already unwinding, when
+    /// a second panic would abort the process and the reason goes to stderr instead.
     fn drop(&mut self) {
-        let _ = self.signal_and_join();
+        if let Err(why) = self.signal_and_join() {
+            if std::thread::panicking() {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr().lock(), "{why}");
+            } else {
+                panic!("{why}");
+            }
+        }
     }
 }
 
@@ -126,14 +162,19 @@ pub(crate) fn serve(root: &Path) -> Serving {
     // `dux keys ls` through the API reads the terminal UI's bindings, which
     // the dux binary installs before it serves.
     dux_tui::install_canonical_renderer();
-    let server =
-        std::thread::spawn(move || dux_web::run_server(&paths, plan, "test".to_string(), &[]));
+    // Held from the start, so a panic below stops the serve as it unwinds.
+    let mut serving = Serving {
+        port,
+        server: Some(std::thread::spawn(move || {
+            dux_web::run_server(&paths, plan, "test".to_string(), &[])
+        })),
+    };
     let lock_path = root.join("dux.lock");
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         // A serve that stopped (the port was taken between the probe above
         // and its bind, or it could not start) says why.
-        if server.is_finished() {
+        if let Some(server) = serving.server.take_if(|server| server.is_finished()) {
             match server.join() {
                 Ok(Ok(())) => panic!("dux stopped serving before it answered"),
                 Ok(Err(error)) => panic!("dux could not serve: {error:#}"),
@@ -147,10 +188,7 @@ pub(crate) fn serve(root: &Path) -> Serving {
         if socket.is_some_and(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
             && answers_as_this_dux(port)
         {
-            return Serving {
-                port,
-                server: Some(server),
-            };
+            return serving;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
