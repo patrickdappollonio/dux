@@ -720,10 +720,8 @@ impl Agent {
             .collect()
     }
 
-    /// The strip as it is drawn: the open tabs, and each closing one in the
-    /// place it was closed at, under the labels the engine's numbering gives
-    /// them: the provider, numbered over the open and closing tabs together,
-    /// and for a closing tab the label the server sent.
+    /// The strip as it is drawn: the open tabs numbered by the engine's rule,
+    /// and each closing one in its place under the label the server sent.
     fn strip(&self) -> Vec<StripTab<'_>> {
         let mut strip: Vec<StripTab<'_>> = self
             .tabs
