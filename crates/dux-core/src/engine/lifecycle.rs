@@ -2390,6 +2390,7 @@ impl Engine {
                         session_id: panic_session,
                         identity: None,
                         outcome: Err(reason),
+                        finished: std::time::Instant::now(),
                     }
                 })),
             },
@@ -2402,6 +2403,7 @@ impl Engine {
                     &owner,
                 )
                 .map_err(|err| format!("{err:#}"));
+                let finished = std::time::Instant::now();
                 // Read here, on the worker, so the record names the folder the checkout made.
                 let identity = outcome
                     .is_ok()
@@ -2412,6 +2414,7 @@ impl Engine {
                     session_id: completed_session,
                     identity,
                     outcome,
+                    finished,
                 });
             },
         );
@@ -3455,6 +3458,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                finished: std::time::Instant::now(),
                 identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
             });
@@ -3487,6 +3491,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                finished: std::time::Instant::now(),
                 identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
             });
@@ -3524,6 +3529,7 @@ mod recreate_tests {
         // press works.
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Err("the checkout failed".to_string()),
         });
@@ -3560,6 +3566,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                finished: std::time::Instant::now(),
                 identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::RecreatedFrom(
                     "main".to_string(),
@@ -3614,6 +3621,7 @@ mod recreate_tests {
 
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
@@ -3697,6 +3705,7 @@ mod recreate_tests {
     fn checkout_lands(engine: &mut Engine) -> crate::engine::EventReaction {
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         })
@@ -3706,6 +3715,7 @@ mod recreate_tests {
     fn checkout_fails(engine: &mut Engine) -> crate::engine::EventReaction {
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Err("the checkout failed".to_string()),
         })
@@ -7739,6 +7749,7 @@ mod tests {
 
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            finished: std::time::Instant::now(),
             identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
