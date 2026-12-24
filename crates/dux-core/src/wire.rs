@@ -7288,8 +7288,7 @@ mod tests {
 
     #[test]
     fn wire_statuses_report_a_terminal_close_by_its_busy_alone() {
-        let busy =
-            StatusUpdate::busy("Closing terminal \"Terminal 1\"…").with_key("close-pty:term-1");
+        let busy = StatusUpdate::busy("Closing Terminal 1…").with_key("close-pty:term-1");
         let r = EventReaction::Multi(vec![
             EventReaction::Status(busy),
             EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView {
@@ -8972,8 +8971,9 @@ mod tests {
         assert!(err.to_string().contains("unknown session"), "err: {err}");
     }
 
-    /// The status names BOTH tabs the close moved: the one that went and the one
-    /// that took its place, each the way the strip labelled it before the close.
+    /// The status names BOTH tabs the close moved: the one that went, the way
+    /// the strip labelled it before the close, and the one that took its place,
+    /// the way the strip labels it after.
     /// A toast that named only the successor left the user guessing which pill
     /// had just disappeared, and one built from the row provider could
     /// contradict the confirmation that raised it.

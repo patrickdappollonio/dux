@@ -57,11 +57,10 @@ module.exports = {
     await H.until(async () => {
       pills = await stripWith(H, dev.page, 2, "the strip to show the open tab and the closing one")
       return pills.some((p) => /Closing$/.test(p.text)) || null
-    }, "the closed tab's pill to read Closing").catch(() => {})
-    H.expect(
-      pills.some((p) => /Closing$/.test(p.text)),
-      `the closed tab should read Closing in the strip; the pills read ${pills.map((p) => `"${p.text}"`).join(", ")}`,
-    )
+    }, "the closed tab's pill to read Closing").catch((error) => {
+      if (!error.message.startsWith("timed out")) throw error
+      throw new H.CheckFailure(`${error.message}; the pills read ${pills.map((p) => `"${p.text}"`).join(", ")}`)
+    })
 
     // Picking the closing pill shows its card where the row's screen was.
     await dev.page.click("[data-closing-pill]")

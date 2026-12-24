@@ -4653,9 +4653,9 @@ mod tests {
             .most_recent_tui()
             .map_or_default(|(_, text)| text);
         assert!(
-            status.contains("Closed the first tab, Codex.")
-                && status.contains("Codex took its place as the agent's first tab.")
-                && status.contains("other tabs are still running"),
+            status.contains(
+                "Closed the agent's first tab. Codex took its place as the agent's first tab."
+            ) && status.contains("other tabs are still running"),
             "the line must name the promotion: {status}"
         );
     }

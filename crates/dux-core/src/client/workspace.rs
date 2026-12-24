@@ -4908,7 +4908,7 @@ pub fn terminals_rm(
     };
     let owner = owner_words(terminal.owner(), &document);
     let (question, path) = match terminal {
-        ListedTerminal::Open(open) => (format!("Close terminal {} ({owner})", open.label), path),
+        ListedTerminal::Open(open) => (format!("Close {} ({owner})", open.label), path),
         // Closing it again is the retry: a close without force_stop only says it
         // is already closing.
         ListedTerminal::Closing(closing) => (
@@ -4981,17 +4981,13 @@ fn terminal_row_rm(
     let open_labels: Vec<&str> = open.iter().map(|t| t.label.as_str()).collect();
     let closing_labels: Vec<&str> = closing.iter().map(|t| t.label.as_str()).collect();
     let question = match (open_labels.is_empty(), closing_labels.is_empty()) {
-        (_, true) => format!(
-            "Close terminal row {name}{owner} and every tab of it: {}",
-            labels(&open_labels)
-        ),
+        (_, true) => format!("Close every tab of {name}{owner}: {}", labels(&open_labels)),
         (true, false) => format!(
-            "Force-stop every tab of terminal row {name}{owner}, which are already closing: {}",
+            "Force-stop every tab of {name}{owner}, already closing: {}",
             labels(&closing_labels)
         ),
         (false, false) => format!(
-            "Close terminal row {name}{owner} and every tab of it: {}, and force-stop {}, \
-             already closing",
+            "Close every tab of {name}{owner}: {}, and force-stop {}, already closing",
             labels(&open_labels),
             labels(&closing_labels)
         ),
@@ -8625,7 +8621,10 @@ mod terminal_row_tests {
         let closing = terminals_rm(&client, "Stuck", TerminalsRm::Row, IfAttached::Refuse).unwrap();
         assert_eq!(closing.path, "/api/v1/terminal-rows/trow-3?force_stop=true");
         assert!(
-            closing.question.contains("row Kept"),
+            closing
+                .question
+                .starts_with("Force-stop every tab of Kept (")
+                && closing.question.ends_with("), already closing: Stuck"),
             "a closing row goes by the name it had: {}",
             closing.question
         );
@@ -8676,6 +8675,11 @@ mod terminal_row_tests {
         let one =
             terminals_rm(&client, "term-2", TerminalsRm::Terminal, IfAttached::Refuse).unwrap();
         assert_eq!(one.path, "/api/v1/projects/p1/terminals/term-2");
+        assert!(
+            one.question.starts_with("Close Terminal 2 ("),
+            "the question leads with the terminal's name: {}",
+            one.question
+        );
 
         let row = terminals_rm(&client, "term-2", TerminalsRm::Row, IfAttached::GoAhead).unwrap();
         assert_eq!(
@@ -8683,7 +8687,8 @@ mod terminal_row_tests {
             "/api/v1/terminal-rows/trow-1?force_connected=true"
         );
         assert!(
-            row.question.contains("Terminal 1, Terminal 2"),
+            row.question.starts_with("Close every tab of Terminal 1 (")
+                && row.question.ends_with("): Terminal 1, Terminal 2"),
             "the question names every tab it closes: {}",
             row.question
         );

@@ -629,7 +629,12 @@ async fn a_closing_terminal_is_found_again_and_force_stopped_only_when_asked() {
     assert_eq!(status, 202, "{body}");
     let forced = outcome(addr, &location.expect("the record's address")).await;
     let said = forced["message"].as_str().expect("a sentence").to_string();
-    assert!(said.starts_with("Force-stopped terminal"), "{forced}");
+    let label = created_terminal["label"].as_str().expect("a label");
+    assert_eq!(
+        said,
+        format!("Force-stopped {label}. Anything that was running in it is gone."),
+        "{forced}"
+    );
     assert_eq!(outcome(addr, &first_close).await["message"], said.as_str());
     workspace_where(addr, |w| ids_in(w, "closing_terminals").is_empty()).await;
     let (status, _, body) = send(addr, Method::DELETE, &address, None).await;

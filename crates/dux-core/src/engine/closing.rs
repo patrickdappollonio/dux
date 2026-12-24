@@ -122,8 +122,11 @@ pub(crate) enum ClosedThing {
         session_id: String,
         /// The tab closed.
         tab_id: String,
-        /// The tab's name, as [`Engine::tab_prose_label`] last gave it.
+        /// The tab's name, as [`Engine::tab_prose_label`] last gave it and its
+        /// busy last said it.
         label: String,
+        /// The provider it was running, when its agent was known.
+        provider: Option<ProviderKind>,
         /// The tab that took the agent's first place at the close.
         promoted: Option<TabId>,
         /// The conversation the tab left in its CLI.
@@ -233,13 +236,121 @@ pub(crate) fn followed_by(
 
 fn terminal_forced_text(label: &str, grace_seconds: u64) -> StatusText {
     crate::status_text![
-        "Terminal ",
-        q(label),
+        n(label),
         format!(
             " did not exit within {grace_seconds} seconds, so dux force-stopped it. Anything \
              that was running in it is gone."
         )
     ]
+}
+
+/// Where a closed tab's first place is as its close is confirmed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FirstPlace<'a> {
+    /// The closed tab was not its agent's first.
+    NotFirst,
+    /// It was, and the tab that took its place holds it, named so.
+    TakenBy(&'a str),
+    /// It was, and the tab that took its place is gone too; the tab that holds
+    /// the place now, when one does.
+    LeftAgain(Option<&'a str>),
+    /// It was, and where the place went is not known: its agent is gone.
+    Unknown,
+}
+
+/// What a closed tab was as it left, which names it when its own name cannot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClosedTabWas {
+    /// Closing, waiting for its program to exit.
+    Closing,
+    /// Running nothing.
+    Stopped,
+}
+
+/// Agent `session_id`'s strip in `strips`, empty when it has none there.
+fn strip_of<'a>(strips: &'a ClosingTabStrips, session_id: &str) -> &'a [(TabId, String)] {
+    strips.get(session_id).map_or(&[], Vec::as_slice)
+}
+
+impl From<bool> for ClosedTabWas {
+    /// What a tab that was running, or not, is as its close takes it off.
+    fn from(running: bool) -> Self {
+        if running {
+            Self::Closing
+        } else {
+            Self::Stopped
+        }
+    }
+}
+
+/// The name tab `id` has on `strip`, as prose names it.
+pub(crate) fn tab_name_on(strip: &[(TabId, String)], id: &str) -> Option<String> {
+    strip
+        .iter()
+        .find(|(tab, _)| tab.as_str() == id)
+        .map(|(_, label)| crate::agent_tabs::prose_tab_label(label))
+}
+
+/// `name`, unless a tab of `strip` other than `closed` holds it.
+pub(crate) fn unheld<'a>(
+    name: Option<&'a str>,
+    strip: &[(TabId, String)],
+    closed: &str,
+) -> Option<&'a str> {
+    name.filter(|name| {
+        !strip.iter().any(|(tab, label)| {
+            tab.as_str() != closed && crate::agent_tabs::prose_tab_label(label) == *name
+        })
+    })
+}
+
+/// The sentence that confirms a tab's close: by its `name`, else by its
+/// `provider` and what it `was`, or by its first place, and where that place
+/// went.
+pub(crate) fn closed_tab_sentence(
+    name: Option<&str>,
+    provider: Option<&str>,
+    was: ClosedTabWas,
+    first: FirstPlace<'_>,
+) -> StatusText {
+    let mut sentence = match (first, name) {
+        (FirstPlace::NotFirst | FirstPlace::Unknown, Some(name)) => {
+            crate::status_text!["Closed the ", n(name), " tab."]
+        }
+        (FirstPlace::NotFirst | FirstPlace::Unknown, None) => match (was, provider) {
+            (ClosedTabWas::Closing, Some(provider)) => {
+                crate::status_text!["Closed the ", n(provider), " tab that was closing."]
+            }
+            (ClosedTabWas::Closing, None) => StatusText::from("Closed the tab that was closing."),
+            (ClosedTabWas::Stopped, Some(provider)) => {
+                crate::status_text!["Closed the stopped ", n(provider), " tab."]
+            }
+            (ClosedTabWas::Stopped, None) => StatusText::from("Closed the stopped tab."),
+        },
+        (FirstPlace::TakenBy(_) | FirstPlace::LeftAgain(_), Some(name)) => {
+            crate::status_text!["Closed the first tab, ", n(name), "."]
+        }
+        (FirstPlace::TakenBy(_) | FirstPlace::LeftAgain(_), None) => {
+            StatusText::from("Closed the agent's first tab.")
+        }
+    };
+    match first {
+        FirstPlace::NotFirst | FirstPlace::Unknown => {}
+        FirstPlace::TakenBy(successor) => sentence.push(crate::status_text![
+            " ",
+            n(successor),
+            " took its place as the agent's first tab."
+        ]),
+        FirstPlace::LeftAgain(Some(holder)) => sentence.push(crate::status_text![
+            " The tab that took its place has closed too, and ",
+            n(holder),
+            " is the agent's first tab now."
+        ]),
+        FirstPlace::LeftAgain(None) => {
+            sentence.push(" The tab that took its place has closed too.");
+        }
+    }
+    sentence
 }
 
 impl ClosedThing {
@@ -251,6 +362,7 @@ impl ClosedThing {
                 session_id: tab.session_id.clone(),
                 tab_id: id.to_string(),
                 label,
+                provider: Some(tab.provider.clone()),
                 promoted: None,
                 conversation_left: None,
                 after: super::ClosedTabEffect::Nothing,
@@ -259,10 +371,11 @@ impl ClosedThing {
     }
 
     /// The sentence that confirms a tab's close, naming it as `as_left` read
-    /// and the tab that took its first place as `once_gone` read; empty for a
-    /// terminal.
+    /// unless a tab on the strip `once_gone` reads holds that name now, and the
+    /// tab in its first place as `once_gone` reads; empty for a terminal.
     fn closed_tab_sentence(
         &self,
+        engine: &Engine,
         as_left: &ClosingTabStrips,
         once_gone: &ClosingTabStrips,
     ) -> StatusText {
@@ -270,6 +383,7 @@ impl ClosedThing {
             session_id,
             tab_id,
             label,
+            provider,
             promoted,
             conversation_left,
             ..
@@ -277,19 +391,36 @@ impl ClosedThing {
         else {
             return StatusText::default();
         };
-        let named = |strips: &ClosingTabStrips, id: &str| {
-            strips
-                .get(session_id)?
-                .iter()
-                .find(|(tab, _)| tab.as_str() == id)
-                .map(|(_, label)| crate::agent_tabs::prose_tab_label(label))
-        };
-        let closed = named(as_left, tab_id).unwrap_or_else(|| label.clone());
+        let now = strip_of(once_gone, session_id);
+        let closed =
+            tab_name_on(strip_of(as_left, session_id), tab_id).unwrap_or_else(|| label.clone());
         let successor = promoted
             .as_ref()
-            .and_then(|id| named(once_gone, id.as_str()));
-        let sentence =
-            super::closed_tab_sentence(promoted.as_ref(), Some(&closed), successor.as_deref());
+            .and_then(|id| tab_name_on(now, id.as_str()));
+        let holder = match (promoted, &successor) {
+            (Some(_), None) if engine.session_by_id(session_id).is_some() => Some(tab_name_on(
+                now,
+                engine
+                    .slot_tab_id_of(SessionIdRef::new(session_id))
+                    .as_str(),
+            )),
+            _ => None,
+        };
+        let first = match (promoted, &successor, &holder) {
+            (None, _, _) => FirstPlace::NotFirst,
+            (Some(_), Some(successor), _) => FirstPlace::TakenBy(successor),
+            (Some(_), None, Some(holder)) => FirstPlace::LeftAgain(holder.as_deref()),
+            (Some(_), None, None) => FirstPlace::Unknown,
+        };
+        let sentence = closed_tab_sentence(
+            unheld(Some(&closed), now, tab_id),
+            provider
+                .as_ref()
+                .map(|provider| crate::agent_tabs::prose_tab_label(provider.as_str()))
+                .as_deref(),
+            ClosedTabWas::Closing,
+            first,
+        );
         match conversation_left {
             Some(left) => left.after(sentence),
             None => sentence,
@@ -304,13 +435,13 @@ impl ClosedThing {
         };
         match self {
             Self::Terminal { label } => {
-                crate::status_text![agent, q(label), ", which was closing, went with it."]
+                crate::status_text![agent, n(label), ", which was closing, went with it."]
             }
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
-                None => crate::status_text![agent, q(name), ", which was closing, went with it."],
+                None => crate::status_text![agent, n(name), ", which was closing, went with it."],
                 Some(others) => crate::status_text![
                     agent,
-                    q(name),
+                    n(name),
                     format!(" and {others}, which were closing, went with it.")
                 ],
             },
@@ -322,11 +453,11 @@ impl ClosedThing {
 
     fn busy(&self) -> StatusText {
         match self {
-            Self::Terminal { label } => crate::status_text!["Closing terminal ", q(label), "…"],
+            Self::Terminal { label } => crate::status_text!["Closing ", n(label), "…"],
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
-                None => crate::status_text!["Closing terminal ", q(name), "…"],
+                None => crate::status_text!["Closing ", n(name), "…"],
                 Some(others) => {
-                    crate::status_text!["Closing terminal ", q(name), format!(" and {others}…")]
+                    crate::status_text!["Closing ", n(name), format!(" and {others}…")]
                 }
             },
             Self::Tab { label, .. } => crate::status_text!["Closing the ", n(label), " tab…"],
@@ -336,21 +467,17 @@ impl ClosedThing {
     /// The busy of a force-stop of `forcing` of this close's programs.
     fn force_busy(&self, forcing: usize) -> StatusText {
         match self {
-            Self::Terminal { label } => {
-                crate::status_text!["Force-stopping terminal ", q(label), "…"]
-            }
+            Self::Terminal { label } => crate::status_text!["Force-stopping ", n(label), "…"],
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
-                None => crate::status_text!["Force-stopping terminal ", q(name), "…"],
+                None => crate::status_text!["Force-stopping ", n(name), "…"],
                 Some(others) if forcing < *tabs => crate::status_text![
-                    format!("Force-stopping {forcing} of the shells of terminal "),
-                    q(name),
+                    format!("Force-stopping {forcing} of the shells of "),
+                    n(name),
                     format!(" and {others}…")
                 ],
-                Some(others) => crate::status_text![
-                    "Force-stopping terminal ",
-                    q(name),
-                    format!(" and {others}…")
-                ],
+                Some(others) => {
+                    crate::status_text!["Force-stopping ", n(name), format!(" and {others}…")]
+                }
             },
             Self::Tab { label, .. } => {
                 crate::status_text!["Force-stopping the program of the ", n(label), " tab…"]
@@ -375,8 +502,8 @@ impl ClosedThing {
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
                 None => terminal_forced_text(name, grace_seconds),
                 Some(others) if forced < *tabs => crate::status_text![
-                    "Closed terminal ",
-                    q(name),
+                    "Closed ",
+                    n(name),
                     format!(
                         " and {others}. {forced} of their shells did not exit within \
                          {grace_seconds} seconds, so dux force-stopped {}. Anything that was \
@@ -385,8 +512,7 @@ impl ClosedThing {
                     )
                 ],
                 Some(others) => crate::status_text![
-                    "Terminal ",
-                    q(name),
+                    n(name),
                     format!(
                         " and {others} did not all exit within {grace_seconds} seconds, so dux \
                          force-stopped them. Anything that was running in them is gone."
@@ -413,27 +539,27 @@ impl ClosedThing {
     fn forced_on_request_final(&self, forced: usize, tab: TabWords) -> super::Final {
         super::Final::info(match self {
             Self::Terminal { label } => crate::status_text![
-                "Force-stopped terminal ",
-                q(label),
+                "Force-stopped ",
+                n(label),
                 ". Anything that was running in it is gone."
             ],
             Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
                 None => crate::status_text![
-                    "Force-stopped terminal ",
-                    q(name),
+                    "Force-stopped ",
+                    n(name),
                     ". Anything that was running in it is gone."
                 ],
                 Some(others) if forced < *tabs => crate::status_text![
-                    "Closed terminal ",
-                    q(name),
+                    "Closed ",
+                    n(name),
                     format!(
                         " and {others}, and dux force-stopped {forced} of their shells. \
                          Anything that was running in them is gone."
                     )
                 ],
                 Some(others) => crate::status_text![
-                    "Force-stopped terminal ",
-                    q(name),
+                    "Force-stopped ",
+                    n(name),
                     format!(" and {others}. Anything that was running in them is gone.")
                 ],
             },
@@ -453,6 +579,35 @@ impl PendingClose {
     /// Whether a person asked to force-stop any of this close's programs.
     pub fn is_forced(&self) -> bool {
         !self.forced_on_request.is_empty()
+    }
+
+    /// This close's busy, naming its tab as `strips` does, when they name it
+    /// otherwise than the busy last did; `None` for a terminal's close.
+    fn renamed_busy(&mut self, strips: &ClosingTabStrips) -> Option<StatusUpdate> {
+        let ClosedThing::Tab {
+            session_id,
+            tab_id,
+            label,
+            ..
+        } = &mut self.closed
+        else {
+            return None;
+        };
+        let now = tab_name_on(strips.get(session_id.as_str())?, tab_id)?;
+        if now == *label {
+            return None;
+        }
+        *label = now;
+        let busy = if self.forced_on_request.is_empty() {
+            self.closed.busy()
+        } else {
+            self.closed.force_busy(self.forced_on_request.len())
+        };
+        Some(
+            StatusUpdate::busy(busy)
+                .with_key(self.key.clone())
+                .with_scope(self.scope.clone()),
+        )
     }
 
     /// The final the reaper emits once the last program of this close is gone,
@@ -475,7 +630,7 @@ impl PendingClose {
             ClosedThing::Tab {
                 session_id, after, ..
             } => TabWords {
-                closed: self.closed.closed_tab_sentence(as_left, once_gone),
+                closed: self.closed.closed_tab_sentence(engine, as_left, once_gone),
                 tail: engine.closed_tab_tail(session_id, *after),
             },
             ClosedThing::Terminal { .. } | ClosedThing::TerminalRow { .. } => TabWords::default(),
@@ -653,6 +808,36 @@ impl Engine {
             .iter()
             .find(|entry| entry.id == id && entry.closing.is_some())
             .map(|entry| entry.client.spawn_dir())
+    }
+
+    /// The sentence that confirms the close of tab `tab_id` of agent
+    /// `session_id` just now: named `closed_label` as it left, unless a tab of
+    /// the strip holds that name now, else by `provider` and what it `was`,
+    /// and with the tab that took its first place, `promoted`, named as the
+    /// strip reads now.
+    pub(crate) fn closed_tab_notice(
+        &self,
+        session_id: &SessionIdRef,
+        tab_id: &str,
+        closed_label: Option<&str>,
+        provider: Option<&ProviderKind>,
+        was: ClosedTabWas,
+        promoted: Option<&TabId>,
+    ) -> StatusText {
+        let strip = self.tab_strip_labels(session_id);
+        let successor = promoted.and_then(|id| tab_name_on(&strip, id.as_str()));
+        closed_tab_sentence(
+            unheld(closed_label, &strip, tab_id),
+            provider
+                .map(|provider| crate::agent_tabs::prose_tab_label(provider.as_str()))
+                .as_deref(),
+            was,
+            match (promoted, &successor) {
+                (None, _) => FirstPlace::NotFirst,
+                (Some(_), Some(successor)) => FirstPlace::TakenBy(successor),
+                (Some(_), None) => FirstPlace::Unknown,
+            },
+        )
     }
 
     /// The number the next person's close of terminals closes them under.
@@ -930,15 +1115,20 @@ impl Engine {
 
     /// Settle the closes waiting on `reaped`, answering the finals of those whose
     /// last program is gone, which name a closed tab as `as_left` read and the
-    /// tab that took its first place as the strip reads now it is gone; a
-    /// reaped terminal leaves its row.
+    /// tab that took its first place as the strip reads now it is gone, and the
+    /// busies, said again, of the tab closes still waiting whose tab the strip
+    /// now names otherwise; a reaped terminal leaves its row.
     pub(crate) fn settle_pending_closes(
         &mut self,
         reaped: &[String],
         forced: &HashSet<String>,
         as_left: &ClosingTabStrips,
-    ) -> Vec<super::ResolvedFinal> {
-        let once_gone = self.closing_tab_strips();
+    ) -> (Vec<super::ResolvedFinal>, Vec<StatusUpdate>) {
+        let once_gone = if reaped.is_empty() {
+            ClosingTabStrips::new()
+        } else {
+            self.closing_tab_strips()
+        };
         for id in reaped {
             self.terminal_rows.leave(id);
             for close in &mut self.pending_closes {
@@ -952,9 +1142,16 @@ impl Engine {
                 .into_iter()
                 .partition(|close| close.pending_ids.is_empty());
         self.pending_closes = waiting;
-        done.iter()
+        let busies = self
+            .pending_closes
+            .iter_mut()
+            .filter_map(|close| close.renamed_busy(&once_gone))
+            .collect();
+        let finals = done
+            .iter()
             .map(|close| close.resolved(self, as_left, &once_gone))
-            .collect()
+            .collect();
+        (finals, busies)
     }
 
     /// The strip labels of every agent a pending tab close belongs to, which a
