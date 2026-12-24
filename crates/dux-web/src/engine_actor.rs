@@ -322,6 +322,12 @@ pub(crate) enum EngineRequest {
     /// Resolve the owning session id of an extra tab, or `None` when the tab is
     /// unknown or is a session's first tab, whose owner is the session pointer.
     TabSession(String, oneshot::Sender<Option<String>>),
+    /// What a terminal or tab a person closed was, while its program has not
+    /// exited yet; `None` for any other id. Only a close route asks it.
+    ClosingState(
+        String,
+        oneshot::Sender<Option<dux_core::engine::ClosingShell>>,
+    ),
     /// Resolve an agent's session-slot tab id (the PTY key of its first tab), or
     /// `None` when the session id names no agent.
     SlotTabId(String, oneshot::Sender<Option<String>>),
@@ -1991,6 +1997,16 @@ impl EngineHandle {
             .await
     }
 
+    /// What terminal or tab `id` was, while a person's close of it waits for its
+    /// program to exit; `None` for anything else.
+    pub(crate) async fn closing_state(
+        &self,
+        id: String,
+    ) -> Result<Option<dux_core::engine::ClosingShell>, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(EngineRequest::ClosingState(id, tx), rx).await
+    }
+
     /// The id of `session_id`'s session-slot tab (its first tab), or `None` when the
     /// session is unknown.
     pub(crate) async fn slot_tab_id(
@@ -2840,6 +2856,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::TerminalRowOf(..)
         | EngineRequest::TerminalRowOpen(..)
         | EngineRequest::TabSession(..)
+        | EngineRequest::ClosingState(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::SessionWorktree(..)
         | EngineRequest::SessionBranchDeleteInputs(..)
@@ -4366,17 +4383,24 @@ impl StatusEmitter {
 fn fingerprint_halves(spine: &dux_core::viewmodel::SpineView) -> (String, String) {
     // Exhaustive over the owner kinds: a new kind must decide which coarse event
     // its churn belongs to instead of silently signalling nothing.
-    let (session_terminals, project_terminals): (Vec<_>, Vec<_>) =
-        spine.terminals.iter().partition(|t| match &t.owner {
-            dux_core::viewmodel::TerminalOwnerView::Session { .. }
-            // Owned by nothing, so it belongs to neither half naturally and must be
-            // chosen: it rides the sessions half, where the flat sidebar list churns.
-            | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => true,
-            dux_core::viewmodel::TerminalOwnerView::Project { .. } => false,
-        });
-    let projects = serde_json::to_string(&(&spine.projects, &project_terminals))
+    let in_sessions_half = |owner: &dux_core::viewmodel::TerminalOwnerView| match owner {
+        dux_core::viewmodel::TerminalOwnerView::Session { .. }
+        // Owned by nothing, so it belongs to neither half naturally and must be
+        // chosen: it rides the sessions half, where the flat sidebar list churns.
+        | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => true,
+        dux_core::viewmodel::TerminalOwnerView::Project { .. } => false,
+    };
+    let (session_terminals, project_terminals): (Vec<_>, Vec<_>) = spine
+        .terminals
+        .iter()
+        .partition(|t| in_sessions_half(&t.owner));
+    let (session_closing, project_closing): (Vec<_>, Vec<_>) = spine
+        .closing_terminals
+        .iter()
+        .partition(|t| in_sessions_half(&t.owner));
+    let projects = serde_json::to_string(&(&spine.projects, &project_terminals, &project_closing))
         .unwrap_or_else(|_| "[]".to_string());
-    let sessions = serde_json::to_string(&(&spine.sessions, &session_terminals))
+    let sessions = serde_json::to_string(&(&spine.sessions, &session_terminals, &session_closing))
         .unwrap_or_else(|_| "[]".to_string());
     (projects, sessions)
 }
@@ -4402,6 +4426,7 @@ fn owned_spine_at(
         // The spine carries terminals flat, so their ownership is one more loop over the
         // same snapshot.
         overlay_terminal_input_owners(&mut spine.terminals, &map);
+        overlay_closing_terminal_input_owners(&mut spine.closing_terminals, &map);
     }
     (spine, owners_epoch)
 }
@@ -4433,23 +4458,45 @@ fn overlay_terminal_input_owners(
     owners: &std::collections::HashMap<dux_core::pty_owners::RowKey, OwnerRecord>,
 ) {
     for terminal in terminals {
-        let agent = match &terminal.owner {
-            dux_core::viewmodel::TerminalOwnerView::Session { session_id } => {
-                Some(session_id.as_str())
-            }
-            dux_core::viewmodel::TerminalOwnerView::Project { .. }
-            | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => None,
-        };
         let terminal_row = terminal.row.as_ref().map(|row| row.id.as_str());
-        // A terminal still standing alone answers for itself, as the
-        // registry does.
-        let row = dux_core::pty_owners::RowKey::of(&terminal.id, agent, terminal_row);
-        let alone = dux_core::pty_owners::RowKey::Terminal(terminal.id.clone());
-        if let Some(record) = owners.get(&row).or_else(|| owners.get(&alone)) {
+        if let Some(record) = terminal_driver(owners, &terminal.id, &terminal.owner, terminal_row) {
             terminal.input_owner = Some(record.conn_id.to_string());
             terminal.input_owner_device.clone_from(&record.device);
         }
     }
+}
+
+/// [`overlay_terminal_input_owners`] for the terminals a person closed, which
+/// keep their row's driver so a surface can name who drives the row.
+fn overlay_closing_terminal_input_owners(
+    terminals: &mut [dux_core::viewmodel::ClosingTerminalView],
+    owners: &std::collections::HashMap<dux_core::pty_owners::RowKey, OwnerRecord>,
+) {
+    for terminal in terminals {
+        let terminal_row = terminal.row.as_ref().map(|row| row.id.as_str());
+        if let Some(record) = terminal_driver(owners, &terminal.id, &terminal.owner, terminal_row) {
+            terminal.input_owner = Some(record.conn_id.to_string());
+            terminal.input_owner_device.clone_from(&record.device);
+        }
+    }
+}
+
+/// Who drives the row of terminal `id`.
+fn terminal_driver<'a>(
+    owners: &'a std::collections::HashMap<dux_core::pty_owners::RowKey, OwnerRecord>,
+    id: &str,
+    owner: &dux_core::viewmodel::TerminalOwnerView,
+    terminal_row: Option<&str>,
+) -> Option<&'a OwnerRecord> {
+    let agent = match owner {
+        dux_core::viewmodel::TerminalOwnerView::Session { session_id } => Some(session_id.as_str()),
+        dux_core::viewmodel::TerminalOwnerView::Project { .. }
+        | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => None,
+    };
+    // A terminal still standing alone answers for itself, as the registry does.
+    let row = dux_core::pty_owners::RowKey::of(id, agent, terminal_row);
+    let alone = dux_core::pty_owners::RowKey::Terminal(id.to_string());
+    owners.get(&row).or_else(|| owners.get(&alone))
 }
 
 /// The revision of the seed document built at loop start. The watch channel
@@ -4794,6 +4841,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::TerminalRowOf(..)
         | EngineRequest::TerminalRowOpen(..)
         | EngineRequest::TabSession(..)
+        | EngineRequest::ClosingState(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::CreateAgentBranchPlan(..)
         | EngineRequest::SessionWorktree(..)
@@ -5480,6 +5528,9 @@ fn handle_request(
             answer(reply, slot_tab_id(engine, &session_id));
         }
         EngineRequest::TabSession(tab_id, reply) => answer(reply, tab_session(engine, &tab_id)),
+        EngineRequest::ClosingState(id, reply) => {
+            answer(reply, engine.closing_state(&id).cloned());
+        }
         EngineRequest::CreateAgentBranchPlan(project_id, name, reply) => {
             handle_create_agent_branch_plan(engine, &project_id, name, reply);
         }
@@ -10356,6 +10407,7 @@ mod tests {
             projects: Vec::new(),
             sessions: Vec::new(),
             terminals: Vec::new(),
+            closing_terminals: Vec::new(),
             sidebar: dux_core::sidebar::build_sidebar(
                 &[],
                 &[],
@@ -10881,6 +10933,43 @@ mod tests {
         )];
         overlay_terminal_input_owners(&mut terminals, &owners.input_owner_records_snapshot().0);
         assert_eq!(terminals[0].input_owner_device.as_deref(), Some("Phone UA"));
+    }
+
+    /// A closing terminal names its row's driver, since a row whose every tab is
+    /// closing has no open terminal to name it.
+    #[test]
+    fn the_overlay_names_the_driver_of_a_closing_terminals_row() {
+        let owners = crate::pty_owners::PtySizeOwners::default();
+        owners.join_row(
+            "term-1",
+            dux_core::pty_owners::RowKey::Terminal("trow-1".to_string()),
+        );
+        let claim = owners.may_write("term-1", 7, Some("Phone UA"), || {});
+        assert!(claim.allowed, "the free row is claimed by its first writer");
+        let mut closing = vec![dux_core::viewmodel::ClosingTerminalView {
+            id: "term-2".to_string(),
+            owner: dux_core::viewmodel::TerminalOwnerView::Standalone {
+                cwd_label: "~".to_string(),
+            },
+            label: "Terminal 2".to_string(),
+            sort_order: 0,
+            created_at: String::new(),
+            list_after: None,
+            row: Some(dux_core::viewmodel::ClosingRowPlaceView {
+                id: "trow-1".to_string(),
+                open_tabs_before: 0,
+            }),
+            input_owner: None,
+            input_owner_device: None,
+        }];
+
+        overlay_closing_terminal_input_owners(
+            &mut closing,
+            &owners.input_owner_records_snapshot().0,
+        );
+
+        assert_eq!(closing[0].input_owner.as_deref(), Some("7"));
+        assert_eq!(closing[0].input_owner_device.as_deref(), Some("Phone UA"));
     }
 
     /// The overlay must iterate EVERY session's tabs, not merely find a first
@@ -12372,6 +12461,11 @@ mod tests {
     /// The third part of [`request_kind_answers`].
     fn request_kind_answers_third() -> Vec<(&'static str, EngineRequest, bool)> {
         vec![
+            (
+                "ClosingState",
+                EngineRequest::ClosingState("t1".into(), dead_reply()),
+                false,
+            ),
             (
                 "ClaimHint",
                 EngineRequest::ClaimHint(TeachingHint::LinkForward, dead_reply()),

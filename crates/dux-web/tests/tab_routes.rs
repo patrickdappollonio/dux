@@ -141,6 +141,20 @@ async fn boot_with_broken_provider() -> (SocketAddr, dux_core::test_scratch::Scr
 async fn boot_with_broken_provider_and_claude(
     claude_command: &str,
 ) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    boot_with_claude(ProviderCommandConfig {
+        command: claude_command.to_string(),
+        args: vec![],
+        resume_args: None,
+        ..Default::default()
+    })
+    .await
+}
+
+/// `boot_with_broken_provider_and_claude`, with the whole `claude` block chosen by
+/// the caller and a shutdown wait longer than any test.
+async fn boot_with_claude(
+    claude: ProviderCommandConfig,
+) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let wt1 = root.join("wt1");
@@ -168,15 +182,12 @@ async fn boot_with_broken_provider_and_claude(
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    engine.config.providers.commands.insert(
-        "claude".to_string(),
-        ProviderCommandConfig {
-            command: claude_command.to_string(),
-            args: vec![],
-            resume_args: None,
-            ..Default::default()
-        },
-    );
+    engine
+        .config
+        .providers
+        .commands
+        .insert("claude".to_string(), claude);
+    engine.config.shutdown_timeout_seconds = 300;
     engine.config.providers.commands.insert(
         "broken".to_string(),
         ProviderCommandConfig {
@@ -508,7 +519,11 @@ async fn a_launched_tab_publishes_its_drop_paste_profile_on_the_spine() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.status(),
+        202,
+        "the record runs until the program exits"
+    );
     let session = wait_for_session(&client, addr, "s1", |s| {
         !s["tabs"]
             .as_array()
@@ -572,6 +587,131 @@ async fn delete_slot_tab_promotes_the_next_tab() {
         tab_has_live_process(&session, &sibling),
         "the promoted tab keeps the process it already had: {session}"
     );
+}
+
+/// Closing the RUNNING first tab names the tab that took its place at once, in
+/// the 202 that carries the record while the closed tab's program shuts down, so
+/// the browser's strip moves the first place without waiting for the next
+/// workspace document.
+#[tokio::test]
+async fn closing_the_running_first_tab_names_its_successor_at_once() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    let launch = client
+        .post(format!("http://{addr}/api/v1/sessions/s1/reconnect"))
+        .json(&serde_json::json!({ "force": false }))
+        .send()
+        .await
+        .unwrap();
+    assert!(launch.status().is_success(), "{}", launch.status());
+    let slot = slot_tab_id(&client, addr, "s1").await;
+    wait_for_session(&client, addr, "s1", |s| tab_has_live_process(s, &slot)).await;
+    let sibling = create_extra_tab(&client, addr, "s1").await;
+
+    let resp = client
+        .delete(format!("http://{addr}/api/v1/sessions/s1/tabs/{slot}"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 202, "its program is still shutting down");
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["kind"], "tab.close", "{body}");
+    assert_eq!(
+        body["promoted"], sibling,
+        "the answer names the tab that took the first place: {body}"
+    );
+    assert_eq!(body["detached"], false, "{body}");
+}
+
+/// A tab whose program ignores the close is listed only among the agent's
+/// closing tabs; closing it again finds it at its own address, says it is
+/// already closing, and with `force_stop=true` stops its program at once, which
+/// ends both records with the final's sentence.
+#[tokio::test]
+async fn a_closing_tab_is_found_again_and_force_stopped_only_when_asked() {
+    let (addr, _tmp) = boot_with_claude(ProviderCommandConfig {
+        command: "sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done".to_string(),
+        ],
+        resume_args: None,
+        ..Default::default()
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let tab = create_extra_tab(&client, addr, "s1").await;
+    wait_for_session(&client, addr, "s1", |s| {
+        s["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tab.as_str() && t["has_output"] == true)
+    })
+    .await;
+    let address = format!("http://{addr}/api/v1/sessions/s1/tabs/{tab}");
+
+    let resp = client.delete(&address).send().await.unwrap();
+    assert_eq!(resp.status(), 202);
+    let first_close = resp.headers()["location"].to_str().unwrap().to_string();
+    let session = wait_for_session(&client, addr, "s1", |_| true).await;
+    assert!(
+        !session["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tab.as_str()),
+        "a closing tab is not an open one: {session}"
+    );
+    assert_eq!(session["closing_tabs"][0]["id"], tab.as_str(), "{session}");
+    assert_eq!(
+        session["closing_tabs"][0]["provider"], "claude",
+        "{session}"
+    );
+
+    let resp = client
+        .delete(format!("{address}?operation=1"))
+        .send()
+        .await
+        .unwrap();
+    let again = followed_outcome(&client, addr, resp).await;
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("is already closing")),
+        "{again}"
+    );
+    let resp = client
+        .delete(format!(
+            "http://{addr}/api/v1/sessions/s2/tabs/{tab}?force_stop=true"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404, "the tab is not the other agent's");
+
+    let resp = client
+        .delete(format!("{address}?force_stop=true&operation=1"))
+        .send()
+        .await
+        .unwrap();
+    let forced = followed_outcome(&client, addr, resp).await;
+    let said = forced["message"].as_str().expect("a sentence").to_string();
+    assert!(said.ends_with("dux force-stopped its program."), "{forced}");
+    let original: serde_json::Value = client
+        .get(format!("http://{addr}{first_close}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(original["message"], said.as_str(), "{original}");
+    let session = wait_for_session(&client, addr, "s1", |s| s.get("closing_tabs").is_none()).await;
+    assert!(session.get("closing_tabs").is_none(), "{session}");
+    let resp = client.delete(&address).send().await.unwrap();
+    assert_eq!(resp.status(), 404, "a stopped tab is gone");
 }
 
 /// Making an extra tab first moves the pin and nothing else: the session names
@@ -784,11 +924,12 @@ async fn delete_extra_tab_removes_its_row() {
         .send()
         .await
         .unwrap();
-    // An extra-tab close returns 200 + `{ "detached": bool }` (matching the
-    // session-slot branch) rather than a bare 204, so a caller can learn
-    // whether this close detached the agent without a follow-up poll. Here it
-    // was the agent's only live tab, so it must report detached.
-    assert_eq!(resp.status(), 200);
+    // An extra-tab close carries `{ "detached": bool }` (matching the
+    // session-slot branch), here beside the record that runs until the tab's
+    // program exits, so a caller can learn whether this close detached the
+    // agent without a follow-up poll. Here it was the agent's only live tab, so
+    // it must report detached.
+    assert_eq!(resp.status(), 202);
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["detached"], true);
     assert!(
@@ -1317,7 +1458,7 @@ async fn deleting_a_tab_closes_its_attached_socket_and_frees_the_sub_quota() {
         .send()
         .await
         .unwrap();
-    assert_eq!(del.status(), 200);
+    assert_eq!(del.status(), 202, "the record runs until the program exits");
 
     // The socket must close on its own (Close frame or stream end), not merely
     // go quiet.

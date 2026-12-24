@@ -2966,9 +2966,11 @@ impl Engine {
                 force,
             } => {
                 if let Some(status) = self.close_closing_tab(&session_id, &tab_id, force.into()) {
-                    return Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                        WireStatus::from_update(&status),
-                    )));
+                    // Its program was already shutting down, so this close detaches nothing.
+                    return Ok(WireDispatch::handled(WireCommandOutcome {
+                        detached: Some(false),
+                        ..WireCommandOutcome::with_status(WireStatus::from_update(&status))
+                    }));
                 }
                 let (status, outcome) = self.close_agent_tab_wire(&session_id, &tab_id)?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_close_tab(

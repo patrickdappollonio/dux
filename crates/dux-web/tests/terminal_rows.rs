@@ -4,7 +4,9 @@
 //! `/api/v1/terminal-rows/:row/reorder`, loses one tab at that terminal's own
 //! address and closes whole at `/api/v1/terminal-rows/:row`. The row's id and
 //! its place in the list stay the same whichever tabs close, the first
-//! included, and it stops at `[ui] agent_tabs_max` tabs.
+//! included, and it stops at `[ui] agent_tabs_max` tabs. A closed terminal
+//! whose shell has not exited yet is listed as closing, and a close of it is
+//! found again: with `force_stop=true` it stops the shell at once.
 
 use std::net::SocketAddr;
 
@@ -25,8 +27,21 @@ use serve::serve_on_loopback;
 mod paths;
 use paths::paths_in;
 
+/// A shell that ignores the signals a close sends, so its close waits out the
+/// shutdown wait; it prints once it ignores them.
+const STUBBORN: &str = "trap '' TERM HUP INT; echo ready; while :; do sleep 1; done";
+
 /// A server with project `p1`, agent `s1` and a limit of three tabs a row.
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    boot_running("cat", &[]).await
+}
+
+/// [`boot`], its terminals running `command` with `args`, and a shutdown wait
+/// longer than any test.
+async fn boot_running(
+    command: &str,
+    args: &[&str],
+) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let repo = root.join("repo");
@@ -79,9 +94,10 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    engine.config.terminal.command = "cat".to_string();
-    engine.config.terminal.args = vec![];
+    engine.config.terminal.command = command.to_string();
+    engine.config.terminal.args = args.iter().map(ToString::to_string).collect();
     engine.config.ui.agent_tabs_max = 3;
+    engine.config.shutdown_timeout_seconds = 300;
     let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let addr = serve_on_loopback(app).await;
@@ -183,6 +199,67 @@ async fn place(addr: SocketAddr, id: &str) -> (String, u64, u64, Value, u64) {
     )
 }
 
+/// The operation record at `location` once it has an outcome.
+async fn outcome(addr: SocketAddr, location: &str) -> Value {
+    for _ in 0..15 {
+        let record: Value = reqwest::get(format!("http://{addr}{location}?wait_seconds=2"))
+            .await
+            .expect("read the record")
+            .json()
+            .await
+            .expect("a record");
+        if record["state"] != "running" {
+            return record;
+        }
+    }
+    panic!("the operation at {location} never finished");
+}
+
+/// The workspace document once `settled` holds of it.
+async fn workspace_where(addr: SocketAddr, settled: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let workspace: Value = reqwest::get(format!("http://{addr}/api/v1/workspace"))
+            .await
+            .expect("GET workspace")
+            .json()
+            .await
+            .expect("a workspace document");
+        if settled(&workspace) {
+            return workspace;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the workspace never settled: {workspace}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// The ids in the workspace's collection `name`.
+fn ids_in(workspace: &Value, name: &str) -> Vec<String> {
+    workspace[name].as_array().map_or_else(Vec::new, |listed| {
+        listed
+            .iter()
+            .map(|item| item["id"].as_str().expect("an id").to_string())
+            .collect()
+    })
+}
+
+/// Wait until terminal `id` has printed, which a stubborn shell does once it
+/// ignores the signals a close sends.
+async fn wait_until_printed(addr: SocketAddr, id: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !terminals(addr)
+        .await
+        .iter()
+        .any(|terminal| terminal["id"] == id && terminal["has_output"] == true)
+    {
+        assert!(tokio::time::Instant::now() < deadline, "{id} never printed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 fn id_of(created: &Value) -> String {
     created["terminal_id"]
         .as_str()
@@ -255,7 +332,7 @@ async fn a_terminal_row_grows_reorders_and_keeps_its_identity_as_tabs_close() {
             None,
         )
         .await;
-        assert_eq!(status, 204, "{body}");
+        assert_eq!(status, 202, "the record runs until the shell exits: {body}");
     }
     assert_eq!(
         place(addr, &tabs[1]).await,
@@ -287,14 +364,16 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
         "an agent's terminal is in no row"
     );
 
-    let (status, _, body) = send(
+    let (status, location, body) = send(
         addr,
         Method::DELETE,
         &format!("/api/v1/terminal-rows/{row}"),
         None,
     )
     .await;
-    assert_eq!(status, 204, "{body}");
+    assert_eq!(status, 202, "the record runs until the shells exit: {body}");
+    let record = outcome(addr, &location.expect("the record's address")).await;
+    assert_eq!(record["state"], "succeeded", "{record}");
 
     let listed: Vec<String> = terminals(addr)
         .await
@@ -463,4 +542,178 @@ async fn a_row_reorder_names_the_first_workspace_revision_that_shows_it() {
         (0, 1),
         "a document at or past the named revision shows the new order"
     );
+}
+
+/// A terminal whose shell ignores the close stays listed as closing, and only
+/// there; closing it again finds it at its own address, says it is already
+/// closing, and with `force_stop=true` stops the shell at once, which ends both
+/// records with the final's sentence.
+#[tokio::test]
+async fn a_closing_terminal_is_found_again_and_force_stopped_only_when_asked() {
+    let (addr, _tmp) = boot_running("sh", &["-c", STUBBORN]).await;
+    let (created_terminal, _) = created(addr, "/api/v1/terminals").await;
+    let id = id_of(&created_terminal);
+    let row = created_terminal["row_id"]
+        .as_str()
+        .expect("a row")
+        .to_string();
+    wait_until_printed(addr, &id).await;
+    let address = format!("/api/v1/terminals/{id}");
+
+    let (status, location, body) = send(addr, Method::DELETE, &address, None).await;
+    assert_eq!(status, 202, "{body}");
+    let first_close = location.expect("the record's address");
+    assert!(
+        !terminals(addr).await.iter().any(|t| t["id"] == id.as_str()),
+        "a closing terminal is not a live one"
+    );
+    let workspace = workspace_where(addr, |w| {
+        ids_in(w, "closing_terminals") == std::slice::from_ref(&id)
+    })
+    .await;
+    assert!(
+        !ids_in(&workspace, "terminals").contains(&id),
+        "{workspace}"
+    );
+    assert_eq!(workspace["closing_terminals"][0]["row"]["id"], row.as_str());
+    let closing: Value = reqwest::get(format!("http://{addr}/api/v1/closing-terminals"))
+        .await
+        .expect("GET closing terminals")
+        .json()
+        .await
+        .expect("a JSON listing");
+    assert_eq!(
+        closing, workspace["closing_terminals"],
+        "the thin read lists it too"
+    );
+
+    let (status, location, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("{address}?operation=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    let again = outcome(addr, &location.expect("the record's address")).await;
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("is already closing")),
+        "{again}"
+    );
+    let (status, _, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("/api/v1/projects/p1/terminals/{id}?force_stop=true"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "a standalone terminal is not the project's: {body}"
+    );
+    assert_eq!(
+        ids_in(&workspace_where(addr, |_| true).await, "closing_terminals"),
+        std::slice::from_ref(&id),
+        "a close without force_stop leaves it closing"
+    );
+
+    let (status, location, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("{address}?force_stop=true&operation=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    let forced = outcome(addr, &location.expect("the record's address")).await;
+    let said = forced["message"].as_str().expect("a sentence").to_string();
+    assert!(said.starts_with("Force-stopped terminal"), "{forced}");
+    assert_eq!(outcome(addr, &first_close).await["message"], said.as_str());
+    workspace_where(addr, |w| ids_in(w, "closing_terminals").is_empty()).await;
+    let (status, _, body) = send(addr, Method::DELETE, &address, None).await;
+    assert_eq!(status, 404, "a stopped terminal is gone: {body}");
+}
+
+/// A row whose every tab is closing is still found at its address: closing it
+/// again says it is already closing, and with `force_stop=true` stops them all.
+#[tokio::test]
+async fn a_closing_terminal_row_is_force_stopped_only_when_asked() {
+    let (addr, _tmp) = boot_running("sh", &["-c", STUBBORN]).await;
+    let (first, _) = created(addr, "/api/v1/projects/p1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row").to_string();
+    let (second, _) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    for tab in [id_of(&first), id_of(&second)] {
+        wait_until_printed(addr, &tab).await;
+    }
+    let address = format!("/api/v1/terminal-rows/{row}");
+
+    let (status, _, body) = send(addr, Method::DELETE, &address, None).await;
+    assert_eq!(status, 202, "{body}");
+    workspace_where(addr, |w| ids_in(w, "closing_terminals").len() == 2).await;
+
+    let (status, location, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("{address}?operation=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    let again = outcome(addr, &location.expect("the record's address")).await;
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("is already closing")),
+        "{again}"
+    );
+
+    let (status, _, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("{address}?force_stop=true"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    workspace_where(addr, |w| ids_in(w, "closing_terminals").is_empty()).await;
+    let (status, _, body) = send(addr, Method::DELETE, &address, None).await;
+    assert_eq!(status, 404, "the row ends with its last tab: {body}");
+}
+
+/// An agent's closing terminal is nested under the agent in the agents read,
+/// apart from its open ones, and is force-stopped at the agent's address.
+#[tokio::test]
+async fn an_agents_closing_terminal_is_listed_under_the_agent_and_found_at_its_address() {
+    let (addr, _tmp) = boot_running("sh", &["-c", STUBBORN]).await;
+    let (own, _) = created(addr, "/api/v1/sessions/s1/terminals").await;
+    let id = id_of(&own);
+    wait_until_printed(addr, &id).await;
+    let address = format!("/api/v1/sessions/s1/terminals/{id}");
+
+    let (status, _, body) = send(addr, Method::DELETE, &address, None).await;
+    assert_eq!(status, 202, "{body}");
+    let agents: Value = reqwest::get(format!("http://{addr}/api/v1/sessions"))
+        .await
+        .expect("GET sessions")
+        .json()
+        .await
+        .expect("a JSON listing");
+    assert_eq!(agents[0]["terminals"], json!([]), "{agents}");
+    assert_eq!(
+        ids_in(&agents[0], "closing_terminals"),
+        std::slice::from_ref(&id),
+        "{agents}"
+    );
+
+    let (status, _, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("{address}?force_stop=true"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    workspace_where(addr, |w| ids_in(w, "closing_terminals").is_empty()).await;
 }

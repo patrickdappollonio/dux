@@ -472,6 +472,22 @@ fn system_reason(error: &std::io::Error) -> String {
 
 /// 202: dux accepted the change, and `record` holds how it stands.
 pub fn record(record: &dux_core::operations::OperationView) -> Response {
+    record_carrying(record, &serde_json::Map::new())
+}
+
+/// [`record`] with the fields of `made` beside the record's own: what the
+/// change already did at dispatch, which a client needs before the record ends.
+pub fn record_carrying(
+    record: &dux_core::operations::OperationView,
+    made: &impl serde::Serialize,
+) -> Response {
+    #[derive(serde::Serialize)]
+    struct Carrying<'a, T> {
+        #[serde(flatten)]
+        record: &'a dux_core::operations::OperationView,
+        #[serde(flatten)]
+        made: &'a T,
+    }
     (
         StatusCode::ACCEPTED,
         [
@@ -481,7 +497,7 @@ pub fn record(record: &dux_core::operations::OperationView) -> Response {
             ),
             (HeaderName::from_static(OPERATION_HEADER), record.id.clone()),
         ],
-        axum::Json(record),
+        axum::Json(Carrying { record, made }),
     )
         .into_response()
 }

@@ -3984,7 +3984,11 @@ async fn terminal_rest_create_and_delete() {
         .send()
         .await
         .unwrap();
-    assert_eq!(deleted.status().as_u16(), 204, "delete → 204");
+    assert_eq!(
+        deleted.status().as_u16(),
+        202,
+        "delete → 202 while the shell exits"
+    );
     assert!(
         wait_for_workspace(addr, |spine| !spine_has_terminal(spine, &terminal_id)).await,
         "spine still contained terminal {terminal_id} after delete"
@@ -4117,7 +4121,11 @@ async fn project_terminal_rest_create_and_delete() {
         .send()
         .await
         .unwrap();
-    assert_eq!(deleted.status().as_u16(), 204, "delete → 204");
+    assert_eq!(
+        deleted.status().as_u16(),
+        202,
+        "delete → 202 while the shell exits"
+    );
     assert!(
         wait_for_workspace(addr, |spine| !spine_has_project_terminal(
             spine,
@@ -4258,8 +4266,8 @@ async fn a_standalone_terminal_opens_streams_and_closes_at_un_nested_addresses()
         .unwrap();
     assert_eq!(
         del.status().as_u16(),
-        204,
-        "standalone delete should be 204"
+        202,
+        "standalone delete should be 202 while the shell exits"
     );
     assert!(
         wait_for_workspace(addr, |spine| !spine_has_standalone_terminal(spine, &tid)).await,

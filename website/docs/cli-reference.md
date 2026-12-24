@@ -860,7 +860,7 @@ dux agents tabs [OPTIONS] <COMMAND>
 
 - [`dux agents tabs ls`](#dux-agents-tabs-ls): List an agent's tabs.
 - [`dux agents tabs add`](#dux-agents-tabs-add): Add a tab to an agent.
-- [`dux agents tabs rm`](#dux-agents-tabs-rm): Close a tab.
+- [`dux agents tabs rm`](#dux-agents-tabs-rm): Close a tab. A tab already closing, whose program has not exited yet, is force-stopped at once.
 - [`dux agents tabs set`](#dux-agents-tabs-set): Change the provider one tab runs. It takes effect when the tab next starts; a running tab keeps its current provider until then.
 - [`dux agents tabs start`](#dux-agents-tabs-start): Start a tab.
 - [`dux agents tabs stop`](#dux-agents-tabs-stop): Stop a tab.
@@ -910,7 +910,7 @@ dux agents tabs add [OPTIONS] <AGENT>
 
 Also: `remove`
 
-Close a tab.
+Close a tab. A tab already closing, whose program has not exited yet, is force-stopped at once.
 
 ```text
 dux agents tabs rm [OPTIONS] <AGENT> <TAB>
@@ -1243,7 +1243,7 @@ dux terminals [OPTIONS] <COMMAND>
 
 - [`dux terminals ls`](#dux-terminals-ls): List terminals.
 - [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last: in an agent's worktree, at a project's root as a new row, as a new tab of a terminal row with `--row`, or a standalone one when none is named.
-- [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of.
+- [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of. A terminal already closing, whose shell has not exited yet, is force-stopped at once, and so are the tabs of a row already closing.
 - [`dux terminals move`](#dux-terminals-move): Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away. `top` and `bottom` go as far as the sidebar can show the row; `up` and `down` move it one place the sidebar can show, past the next row you see. A position it cannot show the row at is refused, naming the ones it can.
 
 ### `dux terminals ls`
@@ -1283,7 +1283,7 @@ dux terminals add [OPTIONS]
 
 Also: `remove`
 
-Close a terminal, or with `--row` the whole terminal row it is a tab of.
+Close a terminal, or with `--row` the whole terminal row it is a tab of. A terminal already closing, whose shell has not exited yet, is force-stopped at once, and so are the tabs of a row already closing.
 
 ```text
 dux terminals rm [OPTIONS] <TERMINAL>

@@ -52,6 +52,22 @@ describe("terminalsApi", () => {
     expect(lastCall(fetchMock).url).toBe("/api/v1/terminals/t2?force_connected=k1")
   })
 
+  it("every close asks to force-stop a terminal already closing only when told to", async () => {
+    const fetchMock = stubOkFetch(204, null)
+    await terminalsApi.remove("s1", "t2", null, true)
+    expect(lastCall(fetchMock).url).toBe("/api/v1/sessions/s1/terminals/t2?force_stop=true")
+    await terminalsApi.removeForProject("p1", "t2", ["k1"], true)
+    expect(lastCall(fetchMock).url).toBe(
+      "/api/v1/projects/p1/terminals/t2?force_connected=k1&force_stop=true",
+    )
+    await terminalsApi.removeStandalone("t2", null, true)
+    expect(lastCall(fetchMock).url).toBe("/api/v1/terminals/t2?force_stop=true")
+    await terminalsApi.removeRow("trow-1", null, true)
+    expect(lastCall(fetchMock).url).toBe("/api/v1/terminal-rows/trow-1?force_stop=true")
+    await terminalsApi.removeRow("trow-1")
+    expect(lastCall(fetchMock).url).toBe("/api/v1/terminal-rows/trow-1")
+  })
+
   it("createForProject POSTs the project-nested terminals endpoint", async () => {
     const fetchMock = stubOkFetch(201, { terminal_id: "t1", label: "Terminal 1" })
     const created = await terminalsApi.createForProject("p1")
