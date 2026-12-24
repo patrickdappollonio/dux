@@ -115,7 +115,9 @@ fn select_session(app: &mut App, session_id: &str) {
     app.selected_left = pos;
 }
 
+#[track_caller]
 fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
+    let waiting_at = std::panic::Location::caller();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         app.drain_worker_events();
@@ -124,7 +126,17 @@ fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
         if done(app) {
             return;
         }
-        assert!(Instant::now() < deadline, "background work never settled");
+        assert!(
+            Instant::now() < deadline,
+            "the wait at {waiting_at} never settled; status: {:?}; folder statuses: {:?}; watched path: {:?}",
+            app.status.message(),
+            app.engine
+                .sessions
+                .iter()
+                .map(|s| (s.id.clone(), app.engine.folder_repo_status(&s.id)))
+                .collect::<Vec<_>>(),
+            app.engine.watched_worktree_path(),
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -362,6 +374,12 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
     // the poll is a read that fails rather than a repository change.
     std::fs::remove_dir_all(&fx.made).unwrap();
     std::fs::write(&fx.made, "no longer a folder\n").unwrap();
+    // A look that began between the removal and the write may have found the
+    // path missing; a newer verdict makes the engine refuse that older one.
+    let _ =
+        fx.app
+            .engine
+            .record_folder_repo_status("made", FolderRepoStatus::NoRepo, Instant::now());
 
     // A short test cadence reaches and passes the warning threshold without
     // waiting on real seconds.
