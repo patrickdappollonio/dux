@@ -1247,17 +1247,19 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
     }
     delete_branches_kept_with_leftovers(&kept_with_leftovers, report);
     // A connection another process holds keeps SQLite's write-ahead files beside the
-    // database; they go first, so a reset that stops at the database leaves no log beside it.
-    for suffix in ["-wal", "-shm"] {
-        let mut companion = paths.sessions_db_path.clone().into_os_string();
-        companion.push(suffix);
-        if let Err(error) = remove_file_with_message(Path::new(&companion), report) {
-            report.warn(format_args!("warning: {error:#}; remove it yourself"));
-        }
+    // database. Once the log is written into the database they go first, so a reset that
+    // stops at the database leaves it whole with no log beside it; a log that could not be
+    // written in goes only after the database, which needs it while it stays.
+    let folded = log_written_into_database(paths, report);
+    if folded {
+        remove_write_ahead_files(paths, report);
     }
     if let Err(kept) = remove_file_with_message(&paths.sessions_db_path, report) {
         record_reset_removals(paths, &removed, report);
         return Err(kept);
+    }
+    if !folded {
+        remove_write_ahead_files(paths, report);
     }
     // No record names them any more, so they are the person's.
     for (path, mark) in &kept_folders {
@@ -1276,6 +1278,43 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Writes the session database's write-ahead log into the database, answering whether every
+/// change got there; a failure is said as a warning.
+fn log_written_into_database(paths: &DuxPaths, report: &mut ResetReport) -> bool {
+    if !paths.sessions_db_path.exists() {
+        return true;
+    }
+    let folded = SessionStore::open_live(&paths.sessions_db_path)
+        .and_then(|store| store.checkpoint_write_ahead_log());
+    match folded {
+        Ok(true) => true,
+        Ok(false) => {
+            report.warn(format_args!(
+                "warning: another program was reading the session database, so not every                  change in its write-ahead log could be written into it; the log is removed                  after the database"
+            ));
+            false
+        }
+        Err(error) => {
+            report.warn(format_args!(
+                "warning: {error:#}; the log is removed after the database"
+            ));
+            false
+        }
+    }
+}
+
+/// Removes the session database's write-ahead log and shared-memory index; one that cannot be
+/// removed is said as a warning.
+fn remove_write_ahead_files(paths: &DuxPaths, report: &mut ResetReport) {
+    for suffix in ["-wal", "-shm"] {
+        let mut companion = paths.sessions_db_path.clone().into_os_string();
+        companion.push(suffix);
+        if let Err(error) = remove_file_with_message(Path::new(&companion), report) {
+            report.warn(format_args!("warning: {error:#}; remove it yourself"));
+        }
+    }
 }
 
 /// Records in the database a reset that stopped keeps that it removed `removed`
@@ -3262,6 +3301,31 @@ mod tests {
             left.is_empty(),
             "the reset left {left:?} beside the database"
         );
+    }
+
+    /// A reset that stops at the database leaves it with the changes its write-ahead log held,
+    /// read from the database file alone.
+    #[test]
+    fn a_factory_reset_that_cannot_remove_the_database_leaves_it_whole() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        drop(SessionStore::open(&paths.sessions_db_path).expect("store"));
+        let (holder, _) = database_with_write_ahead_files(&paths);
+        REFUSED_REMOVALS.with_borrow_mut(|refused| refused.push(paths.sessions_db_path.clone()));
+
+        let outcome = reset_agent_data(&paths, &mut ResetReport::discarding());
+
+        // Immutable: SQLite reads the file as it is, with no lock and no write-ahead log.
+        let file_alone = rusqlite::Connection::open_with_flags(
+            format!("file:{}?immutable=1", paths.sessions_db_path.display()),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .expect("the database file");
+        let kept: Result<i64, _> =
+            file_alone.query_row("SELECT x FROM stale", [], |row| row.get(0));
+        drop(holder);
+        assert!(outcome.is_err(), "the refused database stops the reset");
+        assert_eq!(kept.ok(), Some(1));
     }
 
     /// A write-ahead file the reset cannot remove is said, and the reset still removes
