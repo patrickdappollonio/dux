@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
@@ -24,6 +25,8 @@ interface RowFit {
   spacing: number[] | null
 }
 
+/** Invisible real text over the terminal's screen, so the device's own
+ * selection, handles and Copy work on what the canvas shows. */
 export function SelectTextOverlay({
   snapshot,
   rootRef,
@@ -63,7 +66,7 @@ export function SelectTextOverlay({
         if (!(el instanceof HTMLElement)) return
         const bare = el.getBoundingClientRect().width
         spacing[i] = itemLetterSpacing(item, bare, pitch.cellWidth)
-        if (prior?.single || item.kind !== "run") return
+        if (item.kind !== "run") return
         el.style.letterSpacing = `${spacing[i]}px`
         const spaced = el.getBoundingClientRect().width
         misses ||= runMissesCells(spaced, item.cells, pitch.cellWidth, ratio)
@@ -73,6 +76,16 @@ export function SelectTextOverlay({
     })
     setFitted({ rows, pitch, fits: measured })
   }, [rows, pitch, rootRef, fits])
+
+  // A font that finishes loading after the items were measured changes their
+  // widths, so the screen is drawn bare and measured again.
+  useEffect(() => {
+    const fonts = document.fonts
+    if (!fonts) return
+    const remeasure = () => setFitted(null)
+    fonts.addEventListener("loadingdone", remeasure)
+    return () => fonts.removeEventListener("loadingdone", remeasure)
+  }, [])
 
   return (
     <div

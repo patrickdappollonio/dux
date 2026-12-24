@@ -272,10 +272,10 @@ async function outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plai
   const x = (col) => Math.round((boxes.left + col * cellW) * ratio)
   const problems = []
   let one = null
-  for (const { what, from, to, edges } of [
+  for (const { what, from, to, wantEdges } of [
     { what: "two words of a line", from: ["plain text", 0], to: ["plain text", 9] },
     { what: "the blocks' row and the check mark's row", from: [BLOCK_ROW, 0], to: [MARKED, MARKED.length - 1] },
-    { what: "a wide character", from: [WIDE_ROW, 0], to: [WIDE_ROW, 1], edges: true },
+    { what: "a wide character", from: [WIDE_ROW, 0], to: [WIDE_ROW, 1], wantEdges: true },
   ]) {
     const rows = await selectCells(dev.page, from[0], from[1], to[0], to[1])
     H.expect(rows !== null, `the rows to select for ${what} ${tag} should be on the screen`)
@@ -292,7 +292,7 @@ async function outsideSelections(ctx, H, dev, { boxes, ratio, cellW, cellH, plai
         left: x(row === rows[0] ? from[1] : 0),
         end: x(end),
         right: Math.round((boxes.left + boxes.width) * ratio),
-        edges: edges === true,
+        edges: wantEdges === true,
       })
     }
     // The blank at column 5 of "plain text line", in the middle of its row.

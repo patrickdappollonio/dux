@@ -178,7 +178,10 @@ async function pressWhileMenuFades(H, dev, box) {
     S.OVERLAY,
   )
   await dev.page.evaluate(() => {
-    for (const animation of document.getAnimations()) animation.finish()
+    // Only the closing menu's own; finish() throws on one that never ends.
+    for (const closing of document.querySelectorAll("[data-closed]")) {
+      for (const animation of closing.getAnimations({ subtree: true })) animation.finish()
+    }
     document.getElementById("select-check-slow-fade").remove()
   })
   await H.waitFor(dev.page, () => document.querySelector('[data-slot$="-backdrop"]') === null, "the menu's backdrop to be gone once its fade is finished")

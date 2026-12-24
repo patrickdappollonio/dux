@@ -309,6 +309,8 @@ const observers: { cb: () => void; targets: Element[] }[] = []
 
 let touch = true
 let fits = true
+// The font's advance for every character, which a late font changes.
+let advance = ADVANCE
 
 function installStubs() {
   const mem = new Map<string, string>()
@@ -364,7 +366,10 @@ function layout(this: HTMLElement): DOMRect {
   if (this.dataset.kind !== undefined) {
     const obeyed = fits || (this.textContent ?? "").length === 1
     const spacing = obeyed ? parseFloat(this.style.letterSpacing || "0") : 0
-    return rect(0, 0, (this.textContent ?? "").length * (ADVANCE + spacing), 10)
+    // When runs miss, a narrow letter, so single characters need spacing of their own.
+    const text = this.textContent ?? ""
+    const width = [...text].reduce((sum, ch) => sum + (!fits && ch === "i" ? 3 : advance) + spacing, 0)
+    return rect(0, 0, width, 10)
   }
   return rect(0, 0, 0, 0)
 }
@@ -579,6 +584,7 @@ beforeEach(() => {
   observers.length = 0
   touch = true
   fits = true
+  advance = ADVANCE
   TermStub.deferWrites = false
   resetFlapHiddenForTests()
   mockState = makeState()
@@ -696,6 +702,33 @@ describe("entering", () => {
     expect(row0.map((el) => el.style.width)).toEqual(Array(10).fill("10px"))
     // Each character's text, and so its highlight, fills its whole cell.
     expect(row0.map((el) => el.getBoundingClientRect().width)).toEqual(Array(10).fill(10))
+    // Each character is spaced for its own advance: the narrow "i" gets more.
+    expect(row0.map((el) => el.style.letterSpacing)).toEqual(
+      ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].map((ch) => (ch === "i" ? "7px" : "4px")),
+    )
+  })
+
+  it("measures again when the fonts finish loading while the mode is on", async () => {
+    const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() })
+    const removed = vi.spyOn(fonts, "removeEventListener")
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true })
+    try {
+      renderPane()
+      await enterSelectMode()
+      const run = () => overlay()!.querySelector<HTMLElement>("[data-row='0'] > [data-kind='run']")!
+      expect(run().style.letterSpacing).toBe("4px")
+      advance = 8
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"))
+      })
+      expect(run().style.letterSpacing).toBe("2px")
+      expect(removed).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId("pane-select-done"))
+      expect(overlay()).toBeNull()
+      expect(removed).toHaveBeenCalledWith("loadingdone", expect.any(Function))
+    } finally {
+      Reflect.deleteProperty(document, "fonts")
+    }
   })
 
   it("forwards nothing to a program that tracks the mouse", async () => {
