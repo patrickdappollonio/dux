@@ -52,7 +52,7 @@ icons in place of its plain ones: a repository for the project, a star for stand
 the pull-request and warning marks, the disclosure chevrons, and the serving and
 terminals chips in the header. It also draws the pin on an agent's first tab, a bell on
 an agent that needs you and a cross on one that failed, an icon for each kind of status
-line message, and its own checkboxes and radio choices in dialogs. By default dux draws the plain set, which looks right in
+line message, its own checkboxes and radio choices in dialogs, and the markers on the server screen's log lines (what `dux server` prints to a terminal or a log file stays plain). By default dux draws the plain set, which looks right in
 any font and is the one every screenshot in these docs shows:
 
 ![The terminal UI sidebar: three active agents, one of them running three tabs, and a collapsed Inactive tail.](/screens/tui-agent-list-two-line.png)

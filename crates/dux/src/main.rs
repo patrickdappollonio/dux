@@ -166,6 +166,11 @@ fn run_tui_with_flip() -> Result<()> {
                 let theme_name = engine.config.ui.theme.clone();
                 let paths = engine.paths.clone();
                 let keys = engine.config.keys.clone();
+                let icons = if engine.config.ui.nerd_font_icons {
+                    dux_tui::IconSet::Nerd
+                } else {
+                    dux_tui::IconSet::Plain
+                };
 
                 // The log buffer is shared by the web console (producer, in
                 // serve_with_engine) and the status screen's viewer, so both get one handle.
@@ -183,6 +188,7 @@ fn run_tui_with_flip() -> Result<()> {
                         &theme_name,
                         &paths,
                         &keys,
+                        icons,
                         activity.clone(),
                     ),
                     &urls,

@@ -194,7 +194,7 @@ pub(crate) struct Glyphs {
 
 /// Which glyph set the terminal UI draws its icons from (`[ui] nerd_font_icons`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IconSet {
+pub enum IconSet {
     /// The Nerd Fonts add-on.
     Nerd,
     /// The default set, which needs no special font.
@@ -252,7 +252,7 @@ impl Glyphs {
 
     /// The opt-in Nerd Font set, each codepoint named after its entry in the
     /// official `glyphnames.json`; every one draws the same picture in Nerd
-    /// Fonts 2 and 3, and none is in the retired range.
+    /// Fonts 2 and 3, and none is in a range one of them lacks.
     pub(crate) const NERD: Glyphs = Glyphs {
         // nf-oct-repo
         project: "\u{F401}",
@@ -1222,11 +1222,12 @@ mod tests {
         );
     }
 
-    /// The Nerd set is pinned against the official glyph names, must stay
-    /// clear of U+F500-U+FD46 (the Material Design range Nerd Fonts v3
-    /// retired, which draws nothing in a current font), and must differ from
-    /// the plain set glyph for glyph, or that icon does not belong in the set;
-    /// the owned-by arrow is the one mark both sets share.
+    /// The Nerd set is pinned against the official glyph names, and must differ
+    /// from the plain set glyph for glyph, or that icon does not belong in the
+    /// set; the owned-by arrow is the one mark both sets share. Neither set
+    /// has a glyph in U+F500 to U+FD46 (other icons in fonts patched before
+    /// Nerd Fonts 3) or in the Material Design range from U+F0001 (missing
+    /// from those fonts).
     #[test]
     fn the_nerd_set_uses_current_nerd_font_codepoints() {
         assert_eq!(Glyphs::NERD.project, "\u{F401}", "nf-oct-repo");
@@ -1268,13 +1269,18 @@ mod tests {
             Glyphs::for_config(crate::theme::IconSet::Nerd),
             &Glyphs::NERD
         );
+        for (set, glyphs) in [("plain", &Glyphs::PLAIN), ("nerd", &Glyphs::NERD)] {
+            for (name, glyph) in glyphs.all() {
+                for cp in glyph.chars().map(u32::from) {
+                    assert!(
+                        !(0xF500..=0xFD46).contains(&cp) && cp < 0xF0001,
+                        "{set} {name} uses U+{cp:X}, which Nerd Fonts 2 or 3 does not draw as one icon"
+                    );
+                }
+            }
+        }
         let plain = Glyphs::PLAIN.all();
         for (index, (name, glyph)) in Glyphs::NERD.all().into_iter().enumerate() {
-            let cp = u32::from(glyph.chars().next().unwrap());
-            assert!(
-                !(0xF500..=0xFD46).contains(&cp),
-                "nerd {name} uses retired codepoint U+{cp:X}"
-            );
             // No Nerd icon outside Material Design, which Nerd Fonts 2 lacks, draws this arrow.
             if name != "owned_by" {
                 assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");

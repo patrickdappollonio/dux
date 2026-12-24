@@ -425,6 +425,7 @@ impl ServerStatusScreen {
         theme_name: &str,
         paths: &DuxPaths,
         keys: &KeysConfig,
+        icons: crate::theme::IconSet,
         activity: ActivityRing,
     ) -> Result<Self> {
         // The status screen has no status line and the TUI already surfaces the
@@ -444,7 +445,7 @@ impl ServerStatusScreen {
             urls_version: 0,
             started: Instant::now(),
             last_drawn_secs: 0,
-            view: LogView::new(activity.capacity(), &Glyphs::PLAIN),
+            view: LogView::new(activity.capacity(), Glyphs::for_config(icons)),
             activity,
             browsers: 0,
             scroll: LogScroll::default(),
@@ -2193,6 +2194,63 @@ mod tests {
                 "{tone:?}"
             );
             assert!(line.text().contains(tone.glyph()), "{tone:?}");
+        }
+    }
+
+    /// The screen's log panel, drawn the way the status screen draws it, shows
+    /// the Nerd markers when the option is on and the plain ones when it is off.
+    #[test]
+    fn the_screen_s_log_panel_draws_its_markers_by_the_option() {
+        let theme = Theme::default_dark();
+        let bindings = RuntimeBindings::from_keys_config(&KeysConfig::default());
+        for (icons, markers) in [
+            (
+                crate::theme::IconSet::Nerd,
+                ["\u{F061}", "\u{F00C}", "\u{F071}", "\u{F467}"],
+            ),
+            (
+                crate::theme::IconSet::Plain,
+                ["\u{279c}", "\u{2713}", "\u{26a0}", "\u{2717}"],
+            ),
+        ] {
+            let ring = ActivityRing::new(10);
+            for tone in [LogTone::Info, LogTone::Ok, LogTone::Warn, LogTone::Error] {
+                ring.push(LogLine::event("12:00:00", tone, "message"));
+            }
+            let mut view = LogView::new(ring.capacity(), Glyphs::for_config(icons));
+            view.sync(&ring, &theme);
+            let mut scroll = LogScroll::default();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_log_panel(
+                        frame,
+                        frame.area(),
+                        &theme,
+                        &bindings,
+                        &mut view,
+                        &mut scroll,
+                        PanelTitles {
+                            left: "Log",
+                            right: String::new(),
+                        },
+                    );
+                })
+                .unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(40)
+                .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+                .collect();
+            for marker in markers {
+                assert!(
+                    rows.iter().any(|row| row.contains(marker)),
+                    "{icons:?}: {marker:?} missing from {rows:?}"
+                );
+            }
         }
     }
 
