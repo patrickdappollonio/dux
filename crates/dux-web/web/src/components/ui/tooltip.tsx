@@ -1,5 +1,7 @@
+import { useContext } from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 
+import { PortalContainer } from "@/lib/portalContainer"
 import { cn } from "@/lib/utils"
 
 function TooltipProvider({
@@ -37,8 +39,9 @@ function TooltipContent({
     TooltipPrimitive.Positioner.Props,
     "align" | "alignOffset" | "anchor" | "side" | "sideOffset"
   >) {
+  const container = useContext(PortalContainer) ?? undefined
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={container}>
       <TooltipPrimitive.Positioner
         align={align}
         anchor={anchor}

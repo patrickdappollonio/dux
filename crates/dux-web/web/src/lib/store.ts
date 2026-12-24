@@ -250,7 +250,7 @@ import {
   pruneRootDrafts,
   syncBeforeUnloadGuard,
 } from "./editorDrafts"
-import { isImagePreviewPath } from "./editorPreview"
+import { opensInViewer } from "./editorPreview"
 import { newClientId } from "./uid"
 import { assertNever } from "./assertNever"
 import {
@@ -6129,14 +6129,15 @@ export function editorOpenFile(
   )
 }
 
-// Coerces to "file" when the root has no diff pipeline or the path is a binary image.
+// Coerces to "file" when the root has no diff pipeline or the path opens in a viewer
+// (a picture, a video or a song) rather than as text.
 function editorMode(
   root: EditorRoot,
   mode: EditorViewMode,
   path: string | null,
 ): EditorViewMode {
   if (!rootHasDiff(root)) return "file"
-  return path !== null && isImagePreviewPath(path) ? "file" : mode
+  return path !== null && opensInViewer(path) ? "file" : mode
 }
 
 export function editorActivateTab(root: EditorRoot, tabId: string): void {

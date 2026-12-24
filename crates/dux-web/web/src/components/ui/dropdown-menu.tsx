@@ -6,6 +6,7 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useBackDismiss } from "@/hooks/use-back-dismiss"
+import { PortalContainer } from "@/lib/portalContainer"
 import { usePopupFinalFocus } from "@/lib/popupFinalFocus"
 import {
   MENU_ITEM_TOUCH_HEIGHT_CLASS,
@@ -49,9 +50,10 @@ function DropdownMenuContent({
   >) {
   const isMobile = useIsMobile()
   const [attachPopup, closeFocus] = usePopupFinalFocus(finalFocus)
+  const container = React.useContext(PortalContainer) ?? undefined
   if (isMobile) {
     return (
-      <MenuPrimitive.Portal>
+      <MenuPrimitive.Portal container={container}>
         <MenuPrimitive.Backdrop
           data-slot="dropdown-menu-backdrop"
           className={SHEET_BACKDROP_CLASS}
@@ -76,7 +78,7 @@ function DropdownMenuContent({
     )
   }
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
         align={align}

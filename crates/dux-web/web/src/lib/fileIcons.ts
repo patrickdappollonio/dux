@@ -1,5 +1,6 @@
 // Maps file paths to tree icon kinds (rendered by `FileTreeIcon`, distinct from git status).
 
+import { mediaKindForPath } from "@/lib/mediaKinds"
 import { extensionForPath, fileNameForPath } from "@/lib/pathExt"
 
 export type FileIconKind =
@@ -8,6 +9,8 @@ export type FileIconKind =
   | "folder-empty"
   | "code"
   | "image"
+  | "video"
+  | "audio"
   | "config"
   | "markdown"
   | "text"
@@ -60,6 +63,8 @@ export function fileIconKind(path: string): FileIconKind {
   if (CONFIG_FILENAMES.has(name)) return "config"
   if (CODE_EXTENSIONS.has(ext)) return "code"
   if (IMAGE_EXTENSIONS.has(ext)) return "image"
+  const media = mediaKindForPath(path)
+  if (media !== null) return media
   if (CONFIG_EXTENSIONS.has(ext)) return "config"
   if (MARKDOWN_EXTENSIONS.has(ext)) return "markdown"
   if (TEXT_EXTENSIONS.has(ext)) return "text"

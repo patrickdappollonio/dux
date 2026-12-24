@@ -27,6 +27,7 @@ import {
   type EditorStatusSource,
   type StatusBarPlan,
 } from "@/lib/editorStatus"
+import { formatMediaTime } from "@/lib/mediaPlayer"
 import { cn } from "@/lib/utils"
 import { copyToClipboard } from "@/lib/clipboard"
 import { notifyError, notifySuccess } from "@/lib/notify"
@@ -224,6 +225,13 @@ export function EditorStatusBar({
               <span className={DESKTOP_ONLY}>{plan.eol ?? status.eol}</span>
             )}
           </>
+        )}
+        {plan.duration !== null && (
+          <SimpleTooltip content="Length">
+            <span className="tabular-nums">
+              {formatMediaTime(plan.duration, plan.duration)}
+            </span>
+          </SimpleTooltip>
         )}
         {plan.dimensions !== null && (
           <span className="tabular-nums">

@@ -90,6 +90,15 @@ export interface ImageDimensions {
   height: number
 }
 
+// What the browser has reported about a video or audio file, tagged with its path
+// like `ImageDimensions`; a value it has not reported yet is null.
+export interface MediaFacts {
+  path: string
+  duration: number | null
+  width: number | null
+  height: number | null
+}
+
 export interface StatusBarInput {
   tab: { path: string; mode: "file" | "diff" } | null
   dirty: boolean
@@ -97,6 +106,9 @@ export interface StatusBarInput {
   image: boolean
   // Tagged with path so a loading image never borrows the previous image's dimensions.
   imageDims: ImageDimensions | null
+  // A video or audio file, shown in the player.
+  media: boolean
+  mediaFacts: MediaFacts | null
   fileReady: boolean
   binary: boolean
   preview: boolean
@@ -124,6 +136,8 @@ export interface StatusBarPlan {
   readOnly: boolean
   size: number | null
   dimensions: { width: number; height: number } | null
+  // A video's or a song's length in seconds, once known.
+  duration: number | null
   // True while Monaco's code editor is on screen (enables cursor, lines, indent, EOL).
   editing: boolean
   language: boolean
@@ -142,6 +156,7 @@ const EMPTY_PLAN: StatusBarPlan = {
   readOnly: false,
   size: null,
   dimensions: null,
+  duration: null,
   editing: false,
   language: false,
   encoding: null,
@@ -159,6 +174,16 @@ export function planStatusBar(input: StatusBarInput): StatusBarPlan {
         ? { width: input.imageDims.width, height: input.imageDims.height }
         : null
     return { ...EMPTY_PLAN, path: tab.path, dimensions: dims }
+  }
+  if (input.media) {
+    const facts = input.mediaFacts?.path === tab.path ? input.mediaFacts : null
+    const { width, height, duration } = facts ?? { width: null, height: null, duration: null }
+    return {
+      ...EMPTY_PLAN,
+      path: tab.path,
+      dimensions: width !== null && height !== null && width > 0 && height > 0 ? { width, height } : null,
+      duration: duration !== null && Number.isFinite(duration) ? duration : null,
+    }
   }
   if (tab.mode === "diff") {
     // Diffs show two versions so single-file size/cursor omit; the language picker still highlights the diff.

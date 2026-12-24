@@ -44,7 +44,7 @@ The standalone tab works on phones, best-effort:
 - The file explorer is shown while no file is open and hides when you open one, so the file gets the width (the header's toggle reopens it at a phone-sized width), and the editor stays above the soft keyboard. Nothing about the explorer on a phone is remembered: back in the computer layout, it comes back at the width and collapsed state you left it in there.
 - The header keeps the **‹** Back button, the explorer toggle, the name of what the editor is rooted at and **Save**.
 - The File/Diff switch (on changed files), the preview toggle, the syntax language and, when dux is opened at a local address, **Open local editor** fold into one `⋯` menu at the end of the row.
-- The status bar keeps the file's path, the unsaved-changes dot, the read-only badge where it applies, an image's pixel dimensions and the file's encoding.
+- The status bar keeps the file's path, the unsaved-changes dot, the read-only badge where it applies, the pixel dimensions of an image or a video, the length of a video or a song, and the file's encoding.
 
 ## Editing next to a terminal
 
@@ -115,7 +115,8 @@ Only what applies is shown:
 - **A preview or a diff** leaves out the cursor, line count, indentation and line endings, which appear only while the text editor itself is on screen.
 - **A binary file** shows its path and size.
 - **An image** shows its path and pixel dimensions.
-- **On a phone** the bar keeps just the path, the unsaved dot, the read-only badge, an image's dimensions and the encoding.
+- **A video or a song** shows its path and length, and a video its pixel dimensions too.
+- **On a phone** the bar keeps just the path, the unsaved dot, the read-only badge, the pixel dimensions of an image or a video, the length of a video or a song, and the encoding.
 
 ### Syntax language
 
@@ -158,8 +159,8 @@ The tree keeps up with files you did not create yourself, which is most of them 
 
 Each row carries a monochrome file-type icon on the left, so it never competes with the
 git-status marker on the right: folders differ open, closed and empty, and files get an
-icon for their kind (code, image, config, Markdown, lockfile, binary, and a generic
-fallback).
+icon for their kind (code, image, video, audio, config, Markdown, lockfile, binary, and a
+generic fallback).
 
 The **Search files…** box does a fast, case-insensitive match on file **paths**, not contents.
 
@@ -448,6 +449,62 @@ in and out. Ctrl+scroll (Cmd+scroll on a Mac) and a pinch zoom around the spot y
 at, dragging pans a picture bigger than the pane, and a double-click or double-tap goes
 from Fit to 100% at that spot, and from any other zoom back to Fit. SVG previews zoom the same way, and every file opens
 fitted again.
+
+## Video and audio
+
+Video files (MP4, M4V, WebM, MOV and OGV) and audio files (MP3, WAV, OGG, OGA, M4A, AAC,
+FLAC, Opus and WebA) skip the editor too and open in dux's own player, in any editor: an
+agent's worktree, a terminal's folder, on a computer or a phone. As with images there is nothing
+to save, no preview toggle and no diff view, and clicking a changed video in the Changes pane
+plays the file as it is on disk right now. The status bar shows the path, the length, and for
+a video its size in pixels.
+
+![The player on a video in the editor, paused part-way through: the picture, the control bar under it, and the length and picture size in the status bar.](/screens/editor-media-player.png)
+
+A video is fitted to the pane without stretching; a song shows its name instead of a picture.
+Nothing plays until you press **Play**, and it stops when you open another file or close
+the editor. Under the picture sits the control bar:
+
+- **Play** and **Pause**, which turns into a replay button once the file reaches its end (the last frame stays on screen).
+- A seek bar that shows how much has played and how much has loaded. Click or drag anywhere on it to jump; pointing at it shows the time at that spot.
+- The current time and the length.
+- **Mute**, and a volume slider beside it. An iPhone or an iPad does not let a page set the volume, so there you get **Mute** alone and use the device's own volume buttons.
+- **Playback speed**, a menu from half speed to double.
+- **Full screen**, for a video: the picture fills the screen, fitted without stretching, with
+  the same bar under it. The bar fades while the video plays and you leave the mouse alone,
+  and comes back as soon as you move it, touch the screen or press a key; it stays put while
+  the video is paused. A control you click in full screen hands the keyboard back to the
+  player, so the space bar still plays and pauses. Press **Exit full screen**, or leave the
+  way your browser always lets you, and the editor is just as you left it.
+
+![The player on a song: the file's name where a picture would be, part-way through, with the length in the status bar.](/screens/editor-media-player-audio.png)
+
+While the player has the keyboard focus, the keyboard plays, pauses, skips and, where
+there is a volume slider, sets the volume the way a browser's own player does. Those keys stay with the player: they do not
+also scroll the page or reach the editor around it, and every other key does. In full screen
+no key reaches dux behind the video.
+
+A song, and a video whose picture does not show, have no **Full screen**. Neither does an
+iPhone, whose browsers can show only their own video player full screen, nor a page that
+is not allowed to go full screen (dux opened inside a frame that forbids it); there the
+button is simply not there. Current browsers on a computer, an iPad or an Android phone
+offer it.
+
+A long video plays without waiting for the whole file, and you can jump anywhere in it at
+once; there is no size limit. Which formats actually play depends on your browser:
+
+- A file whose format it cannot decode, or a damaged one, shows a short explanation instead
+  of the player, with **Download** to save it and open it elsewhere, and **Retry**.
+- A video whose sound plays but whose picture does not (an HEVC recording in a browser with
+  no HEVC decoder, for one) keeps the song's layout and plays the sound, with a line saying
+  there is no picture and **Download** under it. A video file that holds only sound looks
+  the same: most browsers do not say which of the two a file is, so dux treats them alike.
+- When the file changes on disk while it is open, is moved or deleted, stops loading
+  part-way while dux still has it unchanged, or dux stops answering (the connection dropped,
+  or the browser's sign-in ended), the player says which of these happened rather than
+  blaming the format, and **Retry** loads the file again.
+- A video or song whose path leads outside the folder, through a link, or into `.git` does
+  not play: the player says it cannot be read from there.
 
 ## Diffs against HEAD
 

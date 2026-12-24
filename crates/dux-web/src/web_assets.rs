@@ -175,6 +175,26 @@ fn serve_embedded(
     accepts_br: ClientBrotli,
     request_headers: &HeaderMap,
 ) -> Response {
+    let mut response =
+        serve_embedded_bytes(content_type, path, content, accepts_br, request_headers);
+    if content_type.starts_with("text/html") {
+        // The editor's player plays files from dux's own file routes and nothing
+        // else; the page's other loads are left as they were.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("media-src 'self'"),
+        );
+    }
+    response
+}
+
+fn serve_embedded_bytes(
+    content_type: &str,
+    path: &str,
+    content: rust_embed::EmbeddedFile,
+    accepts_br: ClientBrotli,
+    request_headers: &HeaderMap,
+) -> Response {
     let etag = etag_for(&content);
     let cache_control = cache_policy(path);
     if if_none_match_matches(request_headers, &etag) {
@@ -571,6 +591,21 @@ mod tests {
         let second = static_handler(&uri, &headers);
         assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(second.headers().get(header::ETAG).unwrap(), &etag);
+    }
+
+    #[test]
+    fn the_page_lets_audio_and_video_load_from_dux_alone() {
+        for path in ["/", "/index.html", "/some/client/route"] {
+            let uri: Uri = path.parse().unwrap();
+            let resp = static_handler(&uri, &HeaderMap::new());
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .and_then(|v| v.to_str().ok()),
+                Some("media-src 'self'"),
+                "{path}"
+            );
+        }
     }
 
     #[test]

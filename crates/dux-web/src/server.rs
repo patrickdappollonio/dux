@@ -929,7 +929,13 @@ async fn assert_answer_contract(request: Request, next: Next) -> Response {
     let uri = request.uri().clone();
     let response = next.run(request).await;
     let status = response.status();
-    if status == StatusCode::SWITCHING_PROTOCOLS || status == StatusCode::NOT_MODIFIED {
+    // HTTP's own answers to a protocol request header (an upgrade, a revalidation,
+    // and on the raw file route, the one that reads `Range`, a range past the end),
+    // which carry no dux reason.
+    if status == StatusCode::SWITCHING_PROTOCOLS
+        || status == StatusCode::NOT_MODIFIED
+        || (status == StatusCode::RANGE_NOT_SATISFIABLE && uri.path().ends_with("/files/raw"))
+    {
         return response;
     }
     if status == StatusCode::ACCEPTED {
@@ -5505,6 +5511,22 @@ mod tests {
                 "{payload}: got {message:?}, expected tail {expected_tail:?}"
             );
         }
+    }
+
+    /// The byte-range refusal is HTTP's own answer only on the raw file route, the
+    /// one route that reads `Range`; anywhere else it still owes a dux reason.
+    #[tokio::test]
+    #[should_panic(expected = "lacks x-dux-reason")]
+    async fn a_bare_416_off_the_raw_file_route_breaks_the_answer_contract() {
+        use axum::response::IntoResponse;
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let handle = test_engine_handle(&tmp);
+        let probe = Router::<AppState>::new().route(
+            "/api/v1/probe-range",
+            axum::routing::get(|| async { StatusCode::RANGE_NOT_SATISFIABLE.into_response() }),
+        );
+        let app = build_app(handle, probe, RouterParams::plain_http());
+        let _ = oneshot_status(&app, "GET", "/api/v1/probe-range", None).await;
     }
 
     /// With auth off the gate passes; an unknown session resolves to 404 (the

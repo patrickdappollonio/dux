@@ -13,6 +13,15 @@ describe("fileIconKind", () => {
     expect(fileIconKind("icon.svg")).toBe("image")
   })
 
+  it("video and audio files map to their own kinds", () => {
+    for (const p of ["clip.mp4", "clip.WEBM", "clip.mov", "clip.m4v", "clip.ogv"]) {
+      expect(fileIconKind(p), p).toBe("video")
+    }
+    for (const p of ["a.mp3", "a.wav", "a.ogg", "a.oga", "a.m4a", "a.aac", "a.flac", "a.opus", "a.weba"]) {
+      expect(fileIconKind(p), p).toBe("audio")
+    }
+  })
+
   it("config/data map to config, including bare filenames", () => {
     expect(fileIconKind("config.json")).toBe("config")
     expect(fileIconKind("config.toml")).toBe("config")

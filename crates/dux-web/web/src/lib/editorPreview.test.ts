@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest"
 import {
   isImagePreviewPath,
   isSvgPath,
+  opensInViewer,
   previewKind,
+  viewerForPath,
 } from "./editorPreview"
 
 // The two predicates split the image world deliberately:
@@ -50,6 +52,24 @@ describe("isImagePreviewPath", () => {
     for (const p of ["main.rs", "notes.md", "archive.zip", "Makefile"]) {
       expect(isImagePreviewPath(p), p).toBe(false)
     }
+  })
+})
+
+describe("viewerForPath", () => {
+  it("picks the picture for images and the player for video and audio", () => {
+    expect(viewerForPath("logo.png")).toBe("image")
+    expect(viewerForPath("demo/clip.mp4")).toBe("video")
+    expect(viewerForPath("demo/CLIP.MOV")).toBe("video")
+    expect(viewerForPath("demo/song.mp3")).toBe("audio")
+    expect(viewerForPath("demo/song.opus")).toBe("audio")
+  })
+
+  it("leaves text, SVG and other binaries to the editor", () => {
+    for (const p of ["main.rs", "icons/logo.svg", "archive.zip", ".mp4", "mp4"]) {
+      expect(viewerForPath(p), p).toBe(null)
+      expect(opensInViewer(p), p).toBe(false)
+    }
+    expect(opensInViewer("clip.webm")).toBe(true)
   })
 })
 

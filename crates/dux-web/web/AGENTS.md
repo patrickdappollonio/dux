@@ -35,10 +35,10 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - `lib/shellLayout.ts` alone decides the phone or computer layout, read through `useIsMobile` and the `md:`/`max-md:` classes; a per-device choice from the app menu wins over detection.
 - Ask what the hardware can do with `isPhoneDevice`, never the layout.
 - The pointer, never the layout, decides whether typing starts in the compose bar, and a per-device choice wins over it; detection changing moves the default only.
-- Theater is the one way to hide the phone's top bar; nothing else hides it.
+- Theater is the one way the app's layout hides the phone's top bar; the video player's full screen covers the whole page and is the browser's, not a layout.
 - In theater on a phone, a hidden part that needs attention is signalled only by the pill's part switch, which pulses and names it.
 - The floating pill carries controls that act, never status; its `⋯` is the pane's whole menu.
-- Never add the Fullscreen API, Keyboard Lock or a fullscreen toggle; every directive of the viewport meta in `index.html` is load-bearing.
+- The editor's video player is the one user of the Fullscreen API, on its own element; the app has no fullscreen toggle and never uses Keyboard Lock; every directive of the viewport meta in `index.html` is load-bearing.
 
 ## Typing into terminals
 
