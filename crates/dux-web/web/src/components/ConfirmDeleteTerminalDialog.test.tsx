@@ -263,6 +263,8 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
           label: `Terminal ${i + 7}`,
           sort_order: 0,
           created_at: "",
+          updated_at: "",
+          foreground_cmd: null,
           row: { id: "trow-1", open_tabs_before: 0 },
         })),
       })

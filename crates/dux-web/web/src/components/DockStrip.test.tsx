@@ -443,6 +443,8 @@ describe("DockStrip with a terminal closing", () => {
     label: "Terminal 9",
     sort_order: 2,
     created_at: "",
+    updated_at: "",
+    foreground_cmd: null,
   } as const
 
   it("draws it where its manual order puts it, reading Closing, with Force stop… alone in its menu, and picking it shows its card", async () => {

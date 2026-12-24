@@ -35,6 +35,8 @@ function closing(id: string, rowId = "trow-1"): ClosingTerminalView {
     label: `Terminal ${id}`,
     sort_order: 0,
     created_at: "",
+    updated_at: "",
+    foreground_cmd: null,
     row: { id: rowId, open_tabs_before: 0 },
   }
 }

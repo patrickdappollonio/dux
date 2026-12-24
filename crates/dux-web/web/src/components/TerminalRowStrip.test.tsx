@@ -204,8 +204,27 @@ describe("TerminalRowStrip with a tab closing", () => {
     label: "Terminal 7",
     sort_order: 0,
     created_at: "",
+    updated_at: "",
+    foreground_cmd: null,
     row: { id: "trow-1", open_tabs_before: 1 },
   } as const
+
+  // The server refuses a tab in a row whose every tab is closing.
+  it("turns the + off on a row whose every tab is closing, saying the row is closing", async () => {
+    render(
+      <TerminalRowStrip
+        rowId="trow-1"
+        owner={owner}
+        tabs={[]}
+        closing={[{ ...closing, row: { id: "trow-1", open_tabs_before: 0 } }]}
+        activeTerminal="c1"
+      />,
+    )
+    const plus = screen.getByLabelText("New terminal tab")
+    expect(plus).toHaveProperty("disabled", true)
+    fireEvent.click(plus.parentElement!)
+    expect(await screen.findByText("This terminal is closing, so no tab can be added to it")).toBeTruthy()
+  })
 
   it("draws it in the place it was closed from, and a middle click asks to force-stop it", () => {
     openForceStopClosingMock.mockClear()

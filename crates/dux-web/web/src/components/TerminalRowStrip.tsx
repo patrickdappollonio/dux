@@ -64,15 +64,18 @@ export function TerminalRowStrip({
   const cap = maxTabs ?? DEFAULT_AGENT_TABS_MAX
   const atCap = tabs.length >= cap
   const adding = state.addRowTabInFlight.includes(rowId)
-  const hint =
-    block !== null
+  // dux refuses a tab in a row whose every tab is closing.
+  const rowClosing = tabs.length === 0 && closing.length > 0
+  const hint = rowClosing
+    ? "This terminal is closing, so no tab can be added to it"
+    : block !== null
       ? addToTerminalRowBlockHint(block, device)
       : atCap
         ? tabLimitHint(cap)
         : adding
           ? ADDING_TAB_HINT
           : "New terminal tab"
-  const disabled = block !== null || atCap || adding
+  const disabled = rowClosing || block !== null || atCap || adding
   const changeReason = block === null ? null : changeBlockReason(block, "terminal", device)
   return (
     <TabStrip

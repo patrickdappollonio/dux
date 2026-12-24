@@ -142,10 +142,11 @@ describe("closingListRows", () => {
     })
   })
 
+  // The row's keys are sent too, so only its open tab keeps it out.
   it("gives no entry to a row that still has an open tab, nor to an agent's own terminal", () => {
     const rows = closingListRows(
       [
-        closing("x", row("trow-1")),
+        closing("x", row("trow-1", keys)),
         closing("own", { owner: { kind: "session", session_id: "s1" } }),
       ],
       [live("a", { row: { id: "trow-1", tab_index: 0, tab_count: 1 } })],

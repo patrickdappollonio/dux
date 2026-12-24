@@ -145,9 +145,9 @@ describe("assembleFlatTerminals", () => {
       [],
       projectName,
       [
-        { id: "b", owner, label: "b", sort_order: 0, created_at: "", row: { id: "trow-1", open_tabs_before: 1 } },
-        { id: "x", owner, label: "x", sort_order: 0, created_at: "", row: { id: "trow-2", open_tabs_before: 0 } },
-        { id: "y", owner, label: "y", sort_order: 0, created_at: "", row: { id: "trow-2", open_tabs_before: 0 } },
+        { id: "b", owner, label: "b", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-1", open_tabs_before: 1 } },
+        { id: "x", owner, label: "x", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-2", open_tabs_before: 0 } },
+        { id: "y", owner, label: "y", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-2", open_tabs_before: 0 } },
       ],
     )
     expect(flat.map((f) => [f.terminal.id, f.closing, f.drawnTabs])).toEqual([

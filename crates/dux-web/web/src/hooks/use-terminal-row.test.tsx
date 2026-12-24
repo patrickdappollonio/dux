@@ -25,7 +25,7 @@ describe("useTerminalRow", () => {
           { id: "a", owner, label: "a", sort_order: 0, row: { id: "trow-1", tab_index: 0, tab_count: 1 } },
         ],
         closing_terminals: [
-          { id: "b", owner, label: "b", sort_order: 1, created_at: "", row: { id: "trow-1", open_tabs_before: 1 } },
+          { id: "b", owner, label: "b", sort_order: 1, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-1", open_tabs_before: 1 } },
         ],
       },
     } as unknown as DuxState

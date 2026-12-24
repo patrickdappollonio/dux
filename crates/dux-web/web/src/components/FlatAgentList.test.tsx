@@ -457,10 +457,12 @@ describe("FlatAgentList with a terminal row closing", () => {
     expect(closingRow(container)).toBeTruthy()
   })
 
-  it("is found by the program any of its tabs last ran", () => {
+  // The list entry stands for the row's first closing tab, so the second's
+  // program is found only through the row's closing tabs.
+  it("is found by the program only its second closing tab ran", () => {
     const state = withClosing()
     const closing = state.spine!.closing_terminals!
-    closing[1] = { ...closing[1], foreground_cmd: "htop" }
+    closing[2] = { ...closing[2], foreground_cmd: "htop" }
     ;(state as unknown as { agentSearch: string }).agentSearch = "htop"
     mockState = state
     const { container } = render(<FlatAgentList handlers={handlers} />)

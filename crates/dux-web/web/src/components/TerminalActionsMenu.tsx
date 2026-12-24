@@ -60,9 +60,16 @@ export function TerminalActionsMenu({
     sessionId !== null ? { sessionId } : { terminalId },
   )
   const closeReason = useMenuReason(reasonAbove === undefined ? changeReason : null)
-  // A closing terminal has no shell for an editor to find its folder by; the one
-  // thing left to do to it is to stop it now, as its card offers.
-  if (closingTerminalOf(spine, terminalId) !== undefined) {
+  // A closing terminal has no shell for an editor to find its folder by; what
+  // is left to do to it is to stop it now, as its card offers, or to close its
+  // whole row while the row still has open tabs, which force-stops it too.
+  const closing = closingTerminalOf(spine, terminalId)
+  if (closing !== undefined) {
+    const closingRow = closing.row?.id
+    const openRow =
+      closingRow !== undefined && terminals?.some((t) => t.row?.id === closingRow) === true
+        ? closingRow
+        : null
     return (
       <DropdownMenuGroup>
         <DropdownMenuLabel>{MENU_GROUP_LABELS.terminal}</DropdownMenuLabel>
@@ -74,6 +81,16 @@ export function TerminalActionsMenu({
           <OctagonX />
           Force stop…
         </DropdownMenuItem>
+        {openRow !== null ? (
+          <DropdownMenuItem
+            disabled={changeReason !== null}
+            aria-describedby={closeReason.describedBy ?? reasonAbove?.describedBy}
+            onClick={() => openDeleteTerminalRow(openRow)}
+          >
+            <X />
+            Close…
+          </DropdownMenuItem>
+        ) : null}
         <MenuItemReason reason={closeReason} />
       </DropdownMenuGroup>
     )

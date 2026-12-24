@@ -127,7 +127,7 @@ describe("the terminal's own actions", () => {
     spineExtra = {
       terminals: [{ id: "t7", owner: { kind: "standalone" }, row: { id: "trow-1", tab_index: 0, tab_count: 1 } }],
       closing_terminals: [
-        { id: "t8", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "", row: { id: "trow-1", open_tabs_before: 1 } },
+        { id: "t8", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null, row: { id: "trow-1", open_tabs_before: 1 } },
       ],
     }
     await open(owner)
@@ -142,7 +142,7 @@ describe("the terminal's own actions", () => {
     listedTerminals = []
     spineExtra = {
       closing_terminals: [
-        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "" },
+        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null },
       ],
     }
     await open({ kind: "standalone" })
@@ -151,11 +151,35 @@ describe("the terminal's own actions", () => {
     expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "terminal", terminalId: "t7" })
   })
 
+  // The row's Close… closes its open tabs and force-stops its closing ones.
+  it("offers a closing tab of a row with open tabs Force stop… first and the row's Close… after it", async () => {
+    spineExtra = {
+      terminals: [{ id: "t8", owner: { kind: "standalone" }, row: { id: "trow-1", tab_index: 0, tab_count: 1 } }],
+      closing_terminals: [
+        {
+          id: "t7",
+          owner: { kind: "standalone" },
+          label: "T",
+          sort_order: 0,
+          created_at: "",
+          updated_at: "",
+          foreground_cmd: null,
+          row: { id: "trow-1", open_tabs_before: 1 },
+        },
+      ],
+    }
+    await open({ kind: "standalone" })
+    expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Force stop…", "Close…"])
+    fireEvent.click(item("Close…"))
+    expect(openDeleteTerminalRowMock).toHaveBeenCalledWith("trow-1")
+    expect(openDeleteTerminalMock).not.toHaveBeenCalled()
+  })
+
   it("disables a closing terminal's Force stop… on a row nobody drives, saying why", async () => {
     listedTerminals = []
     spineExtra = {
       closing_terminals: [
-        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "" },
+        { id: "t7", owner: { kind: "standalone" }, label: "T", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null },
       ],
     }
     registerPaneCover("t7", "card", { row: "terminal:t7", driver: "nobody" })

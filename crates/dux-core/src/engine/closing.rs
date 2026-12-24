@@ -144,8 +144,7 @@ pub(crate) enum SaidBy {
     Delete,
 }
 
-/// The strip labels of every agent a pending tab close belongs to, read just
-/// before a reap, by agent id.
+/// The strip labels of every agent a pending tab close belongs to, by agent id.
 pub(crate) type ClosingTabStrips = HashMap<String, Vec<(TabId, String)>>;
 
 /// What a tab's final says beyond the force-stop, worked out when it is said.
@@ -959,7 +958,7 @@ impl Engine {
     }
 
     /// The strip labels of every agent a pending tab close belongs to, which a
-    /// reap reads before it takes anything off a strip.
+    /// reap reads both before and after it takes the reaped tabs off.
     pub(crate) fn closing_tab_strips(&self) -> ClosingTabStrips {
         let mut strips = ClosingTabStrips::new();
         for close in &self.pending_closes {

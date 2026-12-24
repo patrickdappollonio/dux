@@ -338,6 +338,8 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
             label: "Terminal 4",
             sort_order: 0,
             created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
             row: { id: "trow-1", open_tabs_before: 0 },
           },
         ],
@@ -370,6 +372,8 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
             label: "Terminal 4",
             sort_order: 0,
             created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
             row: { id: "trow-1", open_tabs_before: 0 },
           },
         ],
@@ -382,6 +386,8 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
     const pill = screen.getByTestId("theater-pill")
     expect(pill.contains(screen.getByLabelText("Leave theater mode"))).toBe(true)
     expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
+    // The pill's layer clips its shadow to the pane as it does over a terminal.
+    expect(pill.closest("[data-testid='pane-overlay-layer']")?.className).toContain("[clip-path:polygon(")
   })
 
   it("shows an agent's closing dock terminal on screen as its card in the dock's part, the agent's screen beside it", () => {
@@ -396,6 +402,8 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
             label: "Terminal 2",
             sort_order: 0,
             created_at: "",
+            updated_at: "",
+            foreground_cmd: null,
           },
         ],
       } as DuxState["spine"],

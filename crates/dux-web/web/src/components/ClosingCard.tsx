@@ -1,6 +1,7 @@
 import { CircleDashed, OctagonX } from "lucide-react"
 import { useId, type ReactNode } from "react"
 
+import { PaneOverlayLayer } from "@/components/PaneOverlayLayer"
 import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
 import { useRowChangeReason } from "@/hooks/use-agent-active-elsewhere"
@@ -91,12 +92,7 @@ export function ClosingTerminalCard({
   return (
     <div className="relative h-full min-h-0">
       {card}
-      <div
-        data-testid="pane-overlay-layer"
-        className="pointer-events-none absolute inset-0 z-30 *:pointer-events-auto"
-      >
-        {overlay}
-      </div>
+      <PaneOverlayLayer>{overlay}</PaneOverlayLayer>
     </div>
   )
 }

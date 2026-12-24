@@ -19,16 +19,31 @@ export interface TabLabelCase {
 }
 
 // App typecheck has no Node types, so `node:fs` is loaded via an opaque variable
-// and typed minimally here (only tests import this module). Vitest runs in
-// `crates/dux-web/web`, which the path is read from.
+// and typed minimally here (only tests import this module). The path is read
+// from this file's own place, whatever folder the tests start in.
 const NODE_FS = "node:fs"
+const NODE_PATH = "node:path"
+const NODE_URL = "node:url"
 const { readFileSync } = (await import(/* @vite-ignore */ NODE_FS)) as {
   readFileSync(path: string, encoding: "utf8"): string
+}
+const { dirname, join } = (await import(/* @vite-ignore */ NODE_PATH)) as {
+  dirname(path: string): string
+  join(...paths: string[]): string
+}
+const { fileURLToPath } = (await import(/* @vite-ignore */ NODE_URL)) as {
+  fileURLToPath(url: string): string
 }
 
 export const TAB_LABEL_CASES = (
   JSON.parse(
-    readFileSync("../../dux-core/tests/fixtures/tab_labels_cross_language.json", "utf8"),
+    readFileSync(
+      join(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../../../dux-core/tests/fixtures/tab_labels_cross_language.json",
+      ),
+      "utf8",
+    ),
   ) as { cases: TabLabelCase[] }
 ).cases
 

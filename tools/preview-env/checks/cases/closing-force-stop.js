@@ -1,6 +1,7 @@
 // A terminal tab whose shell ignores the signals a close sends stays in its
 // row's strip as Closing; picking it shows its card in the row's pane, the pane
-// header's menu leads with Force stop… and offers no editor, its pill's menu
+// header's menu leads its terminal actions with Force stop…, then the row's
+// Close…, after any header controls folded into it, and offers no editor, its pill's menu
 // holds Force stop… alone, which asks first with Cancel focused, and confirming
 // stops it so its pill leaves and the view lands on the row's other tab. The
 // row gets its second tab through the API, and the undo is registered before
@@ -11,7 +12,7 @@ const STUBBORN = "trap '' HUP TERM INT"
 
 module.exports = {
   protects:
-    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, the pane header's menu offers Force stop… first and no editor, its pill's menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
+    "On a computer, a terminal tab closed from elsewhere whose shell ignores the close shows as Closing in its row's strip, picking it shows its closing card in the row's pane with no terminal screen, the pane header's menu offers Force stop… before any other terminal action and the row's Close… right after it, and no editor, its pill's menu offers Force stop… alone, the confirmation opens on Cancel, and Force-stop removes it and lands on the row's other tab.",
   async run(ctx, H) {
     const { rowId, hash, first } = await standaloneRow(H)
     await closeAddedTabsAfter(ctx, H, rowId)
@@ -58,7 +59,9 @@ module.exports = {
     )
 
     // The pane header's menu offers what can be done to the closing tab: Force
-    // stop… first, and no editor, which a closing terminal cannot root.
+    // stop… before the row's Close…, which closes the open tab and force-stops
+    // this one, and no editor, which a closing terminal cannot root. Header
+    // controls folded into the menu on a narrow header come before both.
     const visibleItems = () =>
       dev.page.evaluate(() =>
         [...document.querySelectorAll('[role="menuitem"]')]
@@ -71,9 +74,13 @@ module.exports = {
       within: "header:has([data-testid=changes-pane-spacer])",
     })
     const paneItems = await visibleItems()
+    const forceAt = paneItems.indexOf("Force stop…")
     H.expect(
-      paneItems[0] === "Force stop…" && !paneItems.some((i) => /editor/i.test(i)),
-      `the pane header's menu should offer Force stop… first and no editor; it holds ${paneItems.map((i) => `"${i}"`).join(", ")}`,
+      forceAt >= 0 &&
+        !paneItems.slice(0, forceAt).some((i) => /^Close/.test(i)) &&
+        paneItems[forceAt + 1] === "Close…" &&
+        !paneItems.some((i) => /editor/i.test(i)),
+      `the pane header's menu should offer Force stop…, then the row's Close…, and no editor; it holds ${paneItems.map((i) => `"${i}"`).join(", ")}`,
     )
     await dev.page.keyboard.press("Escape")
 

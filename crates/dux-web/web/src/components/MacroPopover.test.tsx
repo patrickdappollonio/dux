@@ -599,7 +599,7 @@ describe("MacroPopover over something closing", () => {
       projects: [],
       terminals: [],
       closing_terminals: [
-        { id: "t9", owner: { kind: "standalone", cwd_label: "~" }, label: "T", sort_order: 0, created_at: "" },
+        { id: "t9", owner: { kind: "standalone", cwd_label: "~" }, label: "T", sort_order: 0, created_at: "", updated_at: "", foreground_cmd: null },
       ],
       sessions: [
         {

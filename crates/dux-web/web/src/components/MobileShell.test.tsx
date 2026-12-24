@@ -2167,6 +2167,8 @@ describe("MobileShell on a phone, with something closing", () => {
     label: `Terminal ${id}`,
     sort_order: 0,
     created_at: "",
+    updated_at: "",
+    foreground_cmd: null,
   })
 
   // Agent s1 with `closingTabs`, the dock terminals `live`, the dock's closing
@@ -2201,6 +2203,8 @@ describe("MobileShell on a phone, with something closing", () => {
               label: "Terminal r1",
               sort_order: 9,
               created_at: "",
+              updated_at: "",
+              foreground_cmd: null,
               row: { id: "trow-1", open_tabs_before: 0 },
             },
           ]

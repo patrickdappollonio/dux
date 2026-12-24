@@ -293,6 +293,46 @@ describe("an agent's menu over one of its companion terminals", () => {
     }
   })
 
+  // A closing dock terminal is listed only among the closing ones, and the
+  // agent's menu still reaches the one thing left to do to it.
+  it.each([
+    [
+      "the computer's pane header",
+      (pane: typeof terminalPane) => (
+        <PaneMenu
+          subject={{ kind: "agent", session: session() }}
+          pane={pane}
+          appearance="header"
+          settingsDrill={false}
+        />
+      ),
+    ],
+    [
+      "the phone's flap",
+      (pane: typeof terminalPane) => (
+        <MobileActionFlap target={pane} subject={{ kind: "agent", session: session() }} band="strip" />
+      ),
+    ],
+  ])("offers Force stop… over a closing dock terminal from %s", async (_anchor, anchor) => {
+    const state = makeState(false)
+    ;(state.spine as unknown as { closing_terminals: unknown[] }).closing_terminals = [
+      {
+        id: "t5",
+        owner: { kind: "session", session_id: "s1" },
+        label: "Terminal 5",
+        sort_order: 0,
+        created_at: "",
+        updated_at: "",
+        foreground_cmd: null,
+      },
+    ]
+    mockState = state
+    render(anchor({ ...terminalPane, terminalId: "t5" }))
+    await openFrom(screen.getByLabelText(PANE_MENU_AGENT_LABEL))
+    expect(screen.getByText("Terminal")).toBeTruthy()
+    expect(labels().some((t) => t?.includes("Force stop…"))).toBe(true)
+  })
+
   // A terminal just created is on screen before the agents list names it, and
   // until then its group has no Close… to offer and its editor is the agent's.
   it("adds no empty Terminal group for a terminal the list does not name yet", async () => {
