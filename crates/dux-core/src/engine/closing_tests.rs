@@ -1671,7 +1671,10 @@ fn a_closes_busy_names_its_tab_again_once_the_strip_renumbers() {
 fn busy_said_again(engine: &mut Engine, key: &str) -> String {
     let reaped = engine.reap_terminating_ptys();
     let [busy] = reaped.busies.as_slice() else {
-        panic!("the waiting close's busy is said again: {:?}", reaped.busies);
+        panic!(
+            "the waiting close's busy is said again: {:?}",
+            reaped.busies
+        );
     };
     assert_eq!(busy.tone, StatusTone::Busy);
     assert_eq!(busy.key.as_deref(), Some(key));

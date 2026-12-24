@@ -4845,10 +4845,7 @@ pub fn terminals_add(
                 format!(" ({})", owner_words(&first.owner, &document))
             });
             (
-                format!(
-                    "Open a terminal as a new tab of {}{owner}",
-                    row.name()
-                ),
+                format!("Open a terminal as a new tab of {}{owner}", row.name()),
                 format!("/api/v1/terminal-rows/{}/terminals", segment(&row.id)),
             )
         }
@@ -5813,17 +5810,11 @@ pub fn terminals_move(client: &Client, query: &str, to: MoveTo) -> Result<Planne
         ));
     };
     let rows = plan.rows.len();
-    let (index, update) = match sidebar_move(
-        &state,
-        &plan,
-        from,
-        to,
-        &terminal_words(&name),
-        &name,
-    )? {
-        SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
-        SidebarMove::To { index, update } => (index, update),
-    };
+    let (index, update) =
+        match sidebar_move(&state, &plan, from, to, &terminal_words(&name), &name)? {
+            SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
+            SidebarMove::To { index, update } => (index, update),
+        };
     let success = format!(
         "Moved {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
         index + 1,
@@ -9096,7 +9087,9 @@ mod ordering_tests {
         let refused = terminals_move(&dux.client, "t1", MoveTo::Top).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert!(
-            refused.message.starts_with("Terminal 1 belongs to an agent")
+            refused
+                .message
+                .starts_with("Terminal 1 belongs to an agent")
                 && refused.message.contains("docks under the agent"),
             "{}",
             refused.message
