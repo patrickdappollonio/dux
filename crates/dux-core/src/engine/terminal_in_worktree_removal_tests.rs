@@ -200,6 +200,7 @@ fn the_kept_message_names_the_terminal_standing_in_the_worktree() {
         None,
     );
     let alive = cwd_of(pid).is_some();
+    let name = engine.companion_terminals[&terminal_id].label.clone();
     if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
         terminal.client.force_terminate();
     }
@@ -209,7 +210,10 @@ fn the_kept_message_names_the_terminal_standing_in_the_worktree() {
     };
     assert!(worktree.exists(), "kept");
     assert!(alive, "the terminal was not ended to make way");
-    assert!(message.contains("project terminal"), "{message}");
+    assert!(
+        message.contains(&format!("under \"{name}\" of project \"p1-name\")")),
+        "{message}"
+    );
     assert!(
         message.contains("Stop it and delete the worktree, or keep the worktree."),
         "{message}"

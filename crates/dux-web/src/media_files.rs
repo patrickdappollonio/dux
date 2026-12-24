@@ -105,6 +105,7 @@ struct Validators {
 impl Validators {
     fn of(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
+        // quote-ok: an HTTP entity tag, whose syntax wraps it in quotation marks; no person reads it.
         let etag = format!(
             "\"{:x}-{:x}-{:x}-{:x}.{:x}-{:x}.{:x}\"",
             meta.dev(),

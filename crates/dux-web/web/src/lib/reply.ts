@@ -656,6 +656,12 @@ export function answeredOk(outcome: Outcome<unknown>): boolean {
   return outcome.reply.status === 200
 }
 
+/** True when the answer is HTTP's 416 to a range that starts past the end of a
+ * file of no bytes: the first byte of an empty file. */
+export function isEmptyFileRange(outcome: Outcome<unknown>): boolean {
+  return outcome.reply.status === 416 && outcome.reply.headers?.get("content-range") === "bytes */0"
+}
+
 /** True when an answer that names no reason refuses with a 401, 404 or 405: what
  * a proxy or another server sends to a route dux's own never refuses that way. */
 export function isStrangerRefusal(outcome: Outcome<unknown>): boolean {
