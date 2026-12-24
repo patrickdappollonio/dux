@@ -116,9 +116,9 @@ export function drawnDock(
   return placeBefore(open, closing, (c) => sortOrderPlace(open, c.sort_order))
 }
 
-/** One list entry per terminal row whose every tab is closing, named after its
- * first closing tab and sorted as the terminal UI sorts it: never busy, last
- * updated when it opened. */
+/** One list entry per terminal row whose every tab is closing, named and
+ * sorted by the keys the server sends for it (`list_row`): what it was named and
+ * sorted by just before its last open tabs closed. It is never busy. */
 export function closingListRows(
   closing: readonly ClosingTerminalView[],
   live: readonly TerminalView[],
@@ -128,21 +128,22 @@ export function closingListRows(
   const out: TerminalView[] = []
   for (const c of closing) {
     const rowId = c.row?.id
-    if (rowId === undefined || liveRows.has(rowId) || seen.has(rowId)) continue
+    const keys = c.row?.list_row
+    if (rowId === undefined || keys === undefined || liveRows.has(rowId) || seen.has(rowId)) continue
     seen.add(rowId)
     out.push({
       id: c.id,
       owner: c.owner,
-      label: c.label,
+      label: keys.name,
       has_output: false,
       working: false,
       typing: false,
       ...(c.input_owner !== undefined ? { input_owner: c.input_owner } : {}),
       ...(c.input_owner_device !== undefined ? { input_owner_device: c.input_owner_device } : {}),
-      foreground_cmd: null,
+      foreground_cmd: c.foreground_cmd,
       sort_order: c.sort_order,
-      created_at: c.created_at,
-      updated_at: c.created_at,
+      created_at: keys.created_at,
+      updated_at: keys.updated_at,
       list_after: c.list_after ?? null,
       // No open tab is left, so the row counts none.
       row: { id: rowId, tab_index: 0, tab_count: 0 },

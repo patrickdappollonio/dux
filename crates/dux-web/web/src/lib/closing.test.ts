@@ -38,6 +38,8 @@ function closing(id: string, over: Partial<ClosingTerminalView> = {}): ClosingTe
     label: `Terminal ${id}`,
     sort_order: 0,
     created_at: "2026-07-17T11:00:00Z",
+    updated_at: "2026-07-17T11:30:00Z",
+    foreground_cmd: null,
     ...over,
   }
 }
@@ -102,25 +104,40 @@ describe("drawnDock", () => {
 })
 
 describe("closingListRows", () => {
-  const row = (id: string, before = 0) => ({ row: { id, open_tabs_before: before } })
+  const keys = {
+    name: "Terminal 2",
+    created_at: "2026-07-17T10:00:00Z",
+    updated_at: "2026-07-17T13:00:00Z",
+  }
+  const row = (id: string, listRow?: typeof keys, before = 0) => ({
+    row: { id, open_tabs_before: before, ...(listRow ? { list_row: listRow } : {}) },
+  })
 
-  it("gives a row whose every tab is closing one entry, named after its first closing tab", () => {
+  it("gives a row whose every tab is closing one entry, named and sorted by the keys the server sends", () => {
     const rows = closingListRows(
       [
-        closing("x", { ...row("trow-1"), label: "Terminal 1", sort_order: 4, list_after: "s1" }),
-        closing("y", { ...row("trow-1"), label: "Terminal 2", sort_order: 6 }),
+        closing("x", {
+          ...row("trow-1", keys),
+          label: "Terminal 1",
+          sort_order: 4,
+          list_after: "s1",
+          foreground_cmd: "vim",
+        }),
+        closing("y", { ...row("trow-1", keys), label: "Terminal 2", sort_order: 6 }),
       ],
       [],
     )
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({
       id: "x",
-      label: "Terminal 1",
+      label: "Terminal 2",
       sort_order: 4,
       list_after: "s1",
       working: false,
       typing: false,
-      updated_at: "2026-07-17T11:00:00Z",
+      foreground_cmd: "vim",
+      created_at: "2026-07-17T10:00:00Z",
+      updated_at: "2026-07-17T13:00:00Z",
       row: { id: "trow-1", tab_index: 0, tab_count: 0 },
     })
   })

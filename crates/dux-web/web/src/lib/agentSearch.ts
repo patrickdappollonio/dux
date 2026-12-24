@@ -243,7 +243,7 @@ export function matchesSessionQuery(
 }
 
 export function matchesTerminalQuery(
-  terminal: TerminalView,
+  terminal: Pick<TerminalView, "label" | "foreground_cmd">,
   ownerLabel: string,
   projectName: string,
   query: string,

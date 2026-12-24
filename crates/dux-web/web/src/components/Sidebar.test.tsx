@@ -2216,7 +2216,13 @@ describe("AppSidebar collapsed rail lists live work only", () => {
     label: "Terminal 9",
     sort_order: 5,
     created_at: "",
-    row: { id: "trow-9", open_tabs_before: 0 },
+    updated_at: "",
+    foreground_cmd: null,
+    row: {
+      id: "trow-9",
+      open_tabs_before: 0,
+      list_row: { name: "Terminal 9", created_at: "", updated_at: "" },
+    },
   }
 
   it("draws a row whose every tab is closing, and a click shows its card", () => {

@@ -103,7 +103,12 @@ import {
   terminalStateWord,
   type FlatTerminal,
 } from "@/lib/flatTerminals"
-import { closingListRows, closingTerminalsOf, withClosingRows } from "@/lib/closing"
+import {
+  closingListRows,
+  closingTerminalsOf,
+  rowClosingTerminals,
+  withClosingRows,
+} from "@/lib/closing"
 import { ClosingGlyph } from "@/components/ClosingGlyph"
 import { MenuReasonsHead } from "@/components/MenuReason"
 import { useMenuReason } from "@/hooks/use-menu-reason"
@@ -1095,10 +1100,13 @@ function flatAgentListModel(dux: DuxState) {
     if (row.kind === "agent") return sessionMatch(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
     const rowId = entry.terminal.row?.id
+    // A closing row is found by its name and by what any of its tabs last ran.
     const tabs =
-      rowId === undefined || entry.closing
+      rowId === undefined
         ? [entry.terminal]
-        : terminalRowTabs(terminals, rowId)
+        : entry.closing
+          ? [entry.terminal, ...rowClosingTerminals(closing, rowId)]
+          : terminalRowTabs(terminals, rowId)
     return tabs.some((t) => matchesTerminalQuery(t, entry.ownerLabel, entry.projectName, query))
       ? "direct"
       : null

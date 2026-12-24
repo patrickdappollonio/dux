@@ -371,19 +371,29 @@ describe("FlatAgentList with a terminal row closing", () => {
     label: `Terminal ${id}`,
     sort_order: sortOrder,
     created_at: "2026-07-17T12:00:00Z",
+    updated_at: "2026-07-17T12:00:00Z",
+    foreground_cmd: null,
     list_after: "alpha",
     row: { id: rowId, open_tabs_before: before },
   })
-  // `trow-2` has both its tabs closing; `trow-1` one of its two.
+  // `trow-2` has both its tabs closing, and the server names it after `y`, the
+  // tab it was named after when they closed; `trow-1` has one of its two closing.
   function withClosing(): DuxState {
     const state = makeState("manual")
     state.spine!.terminals = [
       makeTerminal({ id: "a", label: "Terminal a", owner, list_after: "alpha", sort_order: 1, row: { id: "trow-1", tab_index: 0, tab_count: 1 } }),
     ]
+    const listRow = {
+      name: "Terminal y",
+      created_at: "2026-07-17T11:00:00Z",
+      updated_at: "2026-07-17T13:00:00Z",
+    }
+    const x = closingTab("x", "trow-2", 3)
+    const y = closingTab("y", "trow-2", 4)
     state.spine!.closing_terminals = [
       closingTab("b", "trow-1", 2, 1),
-      closingTab("x", "trow-2", 3),
-      closingTab("y", "trow-2", 4),
+      { ...x, row: { ...x.row, list_row: listRow } },
+      { ...y, row: { ...y.row, list_row: listRow } },
     ]
     return state
   }
@@ -402,7 +412,8 @@ describe("FlatAgentList with a terminal row closing", () => {
       "terminal-row:trow-2",
     ])
     const row = closingRow(container)
-    expect(row.textContent).toContain("Terminal x")
+    expect(row.textContent).toContain("Terminal y")
+    expect(row.textContent).not.toContain("Terminal x")
     expect(row.textContent).toContain("2 tabs")
     expect(screen.getAllByText("Closing")[0].className).toContain("text-dux-detached")
     expect(row.querySelector('[data-slot="closing-glyph"]')?.textContent).toBe("◌")
@@ -440,7 +451,17 @@ describe("FlatAgentList with a terminal row closing", () => {
 
   it("is found by its name", () => {
     const state = withClosing()
-    ;(state as unknown as { agentSearch: string }).agentSearch = "Terminal x"
+    ;(state as unknown as { agentSearch: string }).agentSearch = "Terminal y"
+    mockState = state
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    expect(closingRow(container)).toBeTruthy()
+  })
+
+  it("is found by the program any of its tabs last ran", () => {
+    const state = withClosing()
+    const closing = state.spine!.closing_terminals!
+    closing[1] = { ...closing[1], foreground_cmd: "htop" }
+    ;(state as unknown as { agentSearch: string }).agentSearch = "htop"
     mockState = state
     const { container } = render(<FlatAgentList handlers={handlers} />)
     expect(closingRow(container)).toBeTruthy()
