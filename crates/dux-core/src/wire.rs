@@ -11754,7 +11754,7 @@ mod tests {
         // A clone holds its destination however it is spelled: a second clone
         // through a symlinked parent with a trailing slash is refused, and so
         // is an init there. A clone into the folder the commit holds is too.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let parent = std::fs::canonicalize(tmp.path()).unwrap();
         let link = parent.join("link");
         std::os::unix::fs::symlink(&parent, &link).unwrap();
@@ -13297,7 +13297,7 @@ mod tests {
         );
 
         // A clone whose add fails keeps the clone, creates no agent, and says so.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let remote = crate::git::test_support::bare_remote_with_commit(tmp.path());
         let dest = std::fs::canonicalize(tmp.path()).unwrap().join("cloned");
         engine
@@ -13321,7 +13321,7 @@ mod tests {
 
     #[test]
     fn each_clone_check_refuses_with_its_own_sentence_before_git_runs() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let fixture = refusal_fixture(&root);
         for case in plain_clone_refusals(&fixture)
@@ -13777,7 +13777,7 @@ mod tests {
 
     #[test]
     fn a_clone_that_stops_short_of_a_project_adds_none() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let empty = crate::git::test_support::empty_bare_remote(&root);
         let broken_root = root.join("broken");
@@ -14631,7 +14631,7 @@ mod tests {
 
     #[test]
     fn a_user_and_token_in_the_address_reach_no_status_or_log_line() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_scratch::ScratchDir::new();
         let dest = std::fs::canonicalize(tmp.path()).unwrap().join("dest");
         // A transport git has no helper for, so it fails without the network.
         let url = "nohelper://me:ghp_secret@example.invalid/repo.git";

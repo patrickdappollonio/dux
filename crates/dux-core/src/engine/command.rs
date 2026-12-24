@@ -1257,6 +1257,13 @@ impl Engine {
             self.declined = Some(declined);
             return EventReaction::Status(refusal);
         }
+        // Before the engine records anything of the create, so a refusal leaves none.
+        #[cfg(any(test, feature = "test-support"))]
+        let in_test_folders: Vec<crate::test_scratch::BackgroundGit> = request
+            .git_folders(&self.paths.worktrees_root)
+            .into_iter()
+            .map(|folder| crate::test_scratch::admit_background_git(folder, "a create-agent job"))
+            .collect();
         // An agent created on an existing folder (an adopted worktree or the
         // user's own folder) holds it until its launch lands, so a removal
         // waits or keeps it; a new worktree is held from inside the job.
@@ -1332,12 +1339,6 @@ impl Engine {
             worktrees: self.worktree_ops().clone(),
             moves: self.checkout_move_guard(),
         };
-        #[cfg(any(test, feature = "test-support"))]
-        let in_test_folders: Vec<crate::test_scratch::BackgroundGit> = request
-            .git_folders()
-            .into_iter()
-            .map(|folder| crate::test_scratch::admit_background_git(folder, "a create-agent job"))
-            .collect();
         let reaction = self.spawn_command_worker(
             CommandWorkerSpec {
                 label: "create-agent".into(),

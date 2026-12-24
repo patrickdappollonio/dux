@@ -206,6 +206,20 @@ fn leading_branch_guess_warning(
     ]))
 }
 
+/// Test builds only: admits the folders a clone's job runs git in, the destination
+/// and, for a pull request, the worktrees root its first agent's worktree is made under.
+#[cfg(any(test, feature = "test-support"))]
+fn admit_clone_folders(
+    destination: &std::path::Path,
+    paths: &crate::config::DuxPaths,
+    offer: Option<&crate::pr_reference::PullRequestCloneOffer>,
+) -> Vec<crate::test_scratch::BackgroundGit> {
+    std::iter::once(destination)
+        .chain(offer.map(|_| paths.worktrees_root.as_path()))
+        .map(|folder| crate::test_scratch::admit_background_git(folder, "a clone job"))
+        .collect()
+}
+
 impl Engine {
     /// Start a clone: answers the clone's keyed busy, or the sentence of the
     /// check that refused it, in which case nothing was started.
@@ -250,6 +264,9 @@ impl Engine {
         let prepared =
             crate::clone_project::prepare_clone(request, home::home_dir().as_deref(), &projects)?;
         let destination = prepared.destination;
+        // Before the engine records anything of the clone, so a refusal leaves none.
+        #[cfg(any(test, feature = "test-support"))]
+        let held = admit_clone_folders(&destination, &self.paths, offer.as_ref());
         let key = InFlightKey::Clone(destination.clone());
         if !self.mark_in_flight(key.clone()) {
             return Err(self.clone_destination_busy(&destination));
@@ -310,7 +327,12 @@ impl Engine {
             mode,
             git_env: self.clones.git_env.clone(),
         };
-        self.spawn_clone_worker(job, prepared.agent_name);
+        self.spawn_clone_worker(
+            job,
+            prepared.agent_name,
+            #[cfg(any(test, feature = "test-support"))]
+            held,
+        );
         Ok(pending)
     }
 
@@ -403,7 +425,14 @@ impl Engine {
     /// Start the clone worker for `job`, whose in-flight key, hold and busy are
     /// already taken; the clone answers through `RepositoryCloned` however the
     /// worker ends or fails to start.
-    fn spawn_clone_worker(&self, job: CloneJob, agent_name: String) {
+    fn spawn_clone_worker(
+        &self,
+        job: CloneJob,
+        agent_name: String,
+        #[cfg(any(test, feature = "test-support"))] in_test_folders: Vec<
+            crate::test_scratch::BackgroundGit,
+        >,
+    ) {
         let worker_tx = self.worker_tx.clone();
         let op_id = job.status_op_id.clone();
         let destination = job.destination.clone();
@@ -416,6 +445,8 @@ impl Engine {
             repository_key.clone(),
         );
         let spawned = super::spawn_worker::spawn_engine_thread("dux-clone", move || {
+            #[cfg(any(test, feature = "test-support"))]
+            let _in_test_folders = in_test_folders;
             // A panicking job still ends the key and the op, through the event below.
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::clone_project::run_clone_job(job, &worker_tx);
@@ -851,6 +882,41 @@ mod tests {
             .expect("the busy gets a final");
         assert_eq!(last.tone, StatusTone::Error, "{applied:?}");
         assert!(last.message.contains("injected test failure"), "{last:?}");
+        assert!(engine.mark_in_flight(InFlightKey::Clone(destination)));
+    }
+
+    /// A clone runs git in its destination after the dispatch returns, so a
+    /// destination in no scratch directory fails the test that starts the clone,
+    /// before the engine marks anything in flight.
+    #[test]
+    fn a_clone_into_a_folder_no_scratch_directory_holds_fails_the_test_that_starts_it() {
+        let (mut engine, tmp) = test_engine();
+        let plain = tempfile::tempdir().unwrap();
+        let destination = std::fs::canonicalize(plain.path()).unwrap().join("dest");
+        let request = CloneRequest {
+            url: tmp.path().join("remote").to_string_lossy().into_owned(),
+            path: destination.to_string_lossy().into_owned(),
+            agent_name: Some("first".to_string()),
+            random_name: false,
+            pull_request: None,
+            add_existing: false,
+            review_copy: UpfrontReviewCopy::default(),
+        };
+        // Without the admission the clone would run git; this ends it at the spawn.
+        crate::engine::fail_next_worker_spawn();
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.begin_clone_project(&request, CloneAskedBy::OtherSurface)
+        }));
+        let payload = started.expect_err("the clone was dispatched");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            message.starts_with("a clone job runs git in ")
+                && message.contains(&destination.display().to_string()),
+            "not the admission's panic: {message}"
+        );
         assert!(engine.mark_in_flight(InFlightKey::Clone(destination)));
     }
 }

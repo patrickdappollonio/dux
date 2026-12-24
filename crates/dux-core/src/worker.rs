@@ -1041,14 +1041,33 @@ impl CreateAgentRequest {
         }
     }
 
-    /// Test builds only: the project's repository and the worktree the request names,
-    /// the folders its create runs git in.
+    /// Test builds only: the folders the request's create runs git in or writes with
+    /// git: the project's repository, the worktree it adopts or, when it makes one,
+    /// `worktrees_root`, which it makes the worktree under, and for a fork the source
+    /// agent's worktree.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn git_folders(&self) -> Vec<&std::path::Path> {
+    pub(crate) fn git_folders<'a>(
+        &'a self,
+        worktrees_root: &'a std::path::Path,
+    ) -> Vec<&'a std::path::Path> {
         match self {
-            Self::NewProject { project, .. }
-            | Self::PullRequest { project, .. }
-            | Self::ForkSession { project, .. } => vec![std::path::Path::new(&project.path)],
+            Self::NewProject { project, .. } | Self::PullRequest { project, .. } => {
+                vec![std::path::Path::new(&project.path), worktrees_root]
+            }
+            Self::ForkSession {
+                project,
+                source_session,
+                ..
+            } => {
+                let mut folders = vec![std::path::Path::new(&project.path), worktrees_root];
+                folders.extend(
+                    source_session
+                        .workspace
+                        .project_worktree()
+                        .map(|worktree| std::path::Path::new(worktree.worktree_path)),
+                );
+                folders
+            }
             Self::ExistingManagedWorktree {
                 project,
                 worktree_path,

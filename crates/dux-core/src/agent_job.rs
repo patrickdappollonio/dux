@@ -8257,20 +8257,89 @@ mod tests {
         );
     }
 
+    /// Dispatches `request` to an engine and returns the message of the panic the
+    /// dispatch ended in, or `None` when it returned.
+    fn dispatch_panic_message(
+        engine: &mut crate::engine::Engine,
+        project: Project,
+        request: CreateAgentRequest,
+    ) -> Option<String> {
+        engine.projects.push(project);
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.apply(crate::engine::Command::DispatchCreateAgentRequest {
+                request: Box::new(request),
+                busy_message: "Creating...".to_string().into(),
+                term_size: (24, 80),
+            })
+        }));
+        let payload = dispatched.err()?;
+        Some(
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The panic that names `folder` as the one in no scratch directory.
+    fn assert_refused_for(message: Option<String>, folder: &Path) {
+        let message = message.expect("the dispatch panicked");
+        assert!(
+            message.starts_with("a create-agent job runs git in ")
+                && message.contains(&folder.display().to_string()),
+            "not the admission's panic for {}: {message}",
+            folder.display()
+        );
+    }
+
     /// A create's job runs git in its repository after the dispatch returns, so a
-    /// repository in no scratch directory fails the test that dispatches the create.
+    /// repository in no scratch directory fails the test that dispatches the create,
+    /// and the engine holds nothing of a create it refused.
     #[test]
     fn a_create_in_a_repository_no_scratch_directory_holds_fails_the_test_that_starts_it() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
         let repo = tempfile::tempdir().unwrap();
-        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drive_create_through_engine(&mut engine, pull_request_request(repo.path(), None))
-        }));
-        assert!(dispatched.is_err(), "the create was dispatched");
-        assert!(
-            std::fs::read_dir(repo.path()).unwrap().next().is_none(),
-            "git ran in the repository's folder"
+        let message = dispatch_panic_message(
+            &mut engine,
+            test_project(repo.path()),
+            pull_request_request(repo.path(), None),
         );
+        assert_refused_for(message, repo.path());
+        assert!(engine.pending_create_ops.is_empty());
+        assert!(!engine.is_in_flight(&crate::engine::InFlightKey::CreateAgent));
+    }
+
+    /// A managed create runs `git worktree add` under the engine's worktrees root,
+    /// and the engine's own folder is usually dropped before the repository's.
+    #[test]
+    fn a_create_whose_worktrees_root_no_scratch_directory_holds_fails_the_test_that_starts_it() {
+        let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
+        let repo = crate::test_scratch::ScratchDir::new();
+        let root = tempfile::tempdir().unwrap();
+        engine.paths.worktrees_root = root.path().join("worktrees");
+        let message = dispatch_panic_message(
+            &mut engine,
+            test_project(repo.path()),
+            pull_request_request(repo.path(), None),
+        );
+        assert_refused_for(message, &engine.paths.worktrees_root);
+    }
+
+    /// A fork reads the source agent's worktree, wherever that is.
+    #[test]
+    fn a_fork_of_a_worktree_no_scratch_directory_holds_fails_the_test_that_starts_it() {
+        let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
+        let repo = crate::test_scratch::ScratchDir::new();
+        let source = tempfile::tempdir().unwrap();
+        let request = CreateAgentRequest::ForkSession {
+            project: test_project(repo.path()),
+            source_session: Box::new(fork_source_session(source.path())),
+            source_label: "src agent".to_string(),
+            custom_name: Some("forked-agent".to_string()),
+        };
+        let message = dispatch_panic_message(&mut engine, test_project(repo.path()), request);
+        assert_refused_for(message, source.path());
     }
 
     /// An ordinary create whose startup command fails has no notes to add, so it
