@@ -4913,8 +4913,7 @@ pub fn terminals_rm(
         // is already closing.
         ListedTerminal::Closing(closing) => (
             format!(
-                "Force-stop terminal {} ({owner}), which is already closing: its shell has not \
-                 exited yet",
+                "Force-stop {} ({owner}), which is already closing: its shell has not exited yet",
                 closing.label
             ),
             format!("{path}?force_stop=true"),
@@ -8600,7 +8599,7 @@ mod terminal_row_tests {
         .unwrap();
         assert_eq!(one.path, "/api/v1/terminals/term-5?force_stop=true");
         assert!(
-            one.question.starts_with("Force-stop terminal Old shell"),
+            one.question.starts_with("Force-stop Old shell ("),
             "{}",
             one.question
         );

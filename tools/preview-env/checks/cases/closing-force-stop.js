@@ -84,7 +84,7 @@ module.exports = {
       `the closing tab's menu should hold Force stop… alone; it holds ${items.map((i) => `"${i}"`).join(", ")}`,
     )
     await H.press(dev, { name: "^Force stop…$", selector: "[role=menuitem]" })
-    const d = await H.waitForDialog(dev, "^Force-stop terminal .+\\?$")
+    const d = await H.waitForDialog(dev, "^Force-stop .+\\?$")
     const focus = await H.focused(dev.page)
     H.expect(
       focus.name === "Cancel" && !focus.typed,

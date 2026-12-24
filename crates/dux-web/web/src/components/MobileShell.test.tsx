@@ -2238,7 +2238,7 @@ describe("MobileShell on a phone, with something closing", () => {
     expect(pill.textContent).toContain("Closing")
     const box = screen.getByTestId("stack-dock-box")
     expect(box.dataset.onScreen).toBe("true")
-    expect(box.textContent).toContain("Terminal Terminal d1 is closing: dux is waiting for its shell to exit.")
+    expect(box.textContent).toContain("Terminal d1 is closing: dux is waiting for its shell to exit.")
     expect(within(box).getByRole("button", { name: "Force stop…" })).toBeTruthy()
     expect(screen.queryAllByTestId("terminal-part-stub").some((el) => el.dataset.id === "d1")).toBe(false)
   })
@@ -2264,7 +2264,7 @@ describe("MobileShell on a phone, with something closing", () => {
     })
     expect(pill.getAttribute("aria-selected")).toBe("true")
     expect(document.body.textContent).toContain(
-      "Terminal Terminal r1 is closing: dux is waiting for its shell to exit.",
+      "Terminal r1 is closing: dux is waiting for its shell to exit.",
     )
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull()
   })
@@ -2322,7 +2322,7 @@ describe("MobileShell on a phone, with something closing", () => {
     )
     view.rerender(shell())
     const dialog = await screen.findByRole("dialog")
-    expect(dialog.textContent).toContain("Force-stop terminal Terminal d1?")
+    expect(dialog.textContent).toContain("Force-stop Terminal d1?")
     const cancel = within(dialog).getByRole("button", { name: "Cancel" })
     await waitFor(() => expect(document.activeElement).toBe(cancel))
     expect(within(dialog).getByRole("button", { name: "Force-stop" })).toBeTruthy()

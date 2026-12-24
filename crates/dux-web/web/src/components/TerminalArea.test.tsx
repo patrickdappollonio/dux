@@ -349,7 +349,7 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
     expect(screen.queryByText("Terminal not found")).toBeNull()
     expect(
       screen.getAllByText((_, el) =>
-        el?.textContent === "Terminal Terminal 4 is closing: dux is waiting for its shell to exit.",
+        el?.textContent === "Terminal 4 is closing: dux is waiting for its shell to exit.",
       ).length,
     ).toBeGreaterThan(0)
     expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
@@ -409,7 +409,7 @@ describe("TerminalArea on a terminal or tab that is closing", () => {
     expect(document.querySelector('[data-pty="d1"]')).toBeNull()
     expect(
       screen.getAllByText((_, el) =>
-        el?.textContent === "Terminal Terminal 2 is closing: dux is waiting for its shell to exit.",
+        el?.textContent === "Terminal 2 is closing: dux is waiting for its shell to exit.",
       ).length,
     ).toBeGreaterThan(0)
     const pill = within(screen.getByTestId("dock-strip")).getByRole("tab", { name: /Terminal 2/ })

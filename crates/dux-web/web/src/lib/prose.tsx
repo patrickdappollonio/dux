@@ -202,7 +202,7 @@ type ClosingThing = { kind: "terminal"; label: string } | { kind: "tab"; label: 
 
 function closingStateProse(thing: ClosingThing, state: string): Prose {
   return thing.kind === "terminal"
-    ? prose`Terminal ${quotedChip(thing.label)} ${state}: dux is waiting for its shell to exit.`
+    ? prose`${chip(thing.label)} ${state}: dux is waiting for its shell to exit.`
     : prose`The ${chip(thing.label)} tab ${state}: dux is waiting for its program to exit.`
 }
 
@@ -222,9 +222,9 @@ export function alreadyClosingProse(thing: ClosingThing): Prose {
  * tabs of its row when it has `tabs` of them. */
 export function forceStopTerminalProse(label: string, tabs: number): Prose {
   const others = tabs - 1
-  if (others <= 0) return prose`Force-stop terminal ${chip(label)}?`
-  if (others === 1) return prose`Force-stop terminal ${chip(label)} and its other tab?`
-  return prose`Force-stop terminal ${chip(label)} and its other ${others} tabs?`
+  if (others <= 0) return prose`Force-stop ${chip(label)}?`
+  if (others === 1) return prose`Force-stop ${chip(label)} and its other tab?`
+  return prose`Force-stop ${chip(label)} and its other ${others} tabs?`
 }
 
 export function forceStopTerminalWarningProse(): Prose {

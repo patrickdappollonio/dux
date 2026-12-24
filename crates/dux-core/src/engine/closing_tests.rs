@@ -637,7 +637,8 @@ fn a_closing_tab_closed_again_with_force_is_gone_at_the_next_reap() {
 }
 
 /// One press of the agent's Force stop says how its closing tab ended once,
-/// in its own count: the tab's close only retires its busy.
+/// in its own count: the tab's close ends its record with a sentence no
+/// surface shows.
 #[test]
 fn force_stopping_an_agent_reaches_its_closing_tab_and_says_so_once() {
     let mut fixture = fixture(STUBBORN);
@@ -664,9 +665,18 @@ fn force_stopping_an_agent_reaches_its_closing_tab_and_says_so_once() {
         engine.closing_state("t2").is_none(),
         "gone at the next reap"
     );
-    assert!(
-        matches!(finals.as_slice(), [EventReaction::ClearStatus(key)] if key == "close-pty:t2"),
-        "the close's busy is retired without a second sentence: {finals:?}"
+    let [EventReaction::Status(status)] = finals.as_slice() else {
+        panic!("the close ends its record with a sentence: {finals:?}");
+    };
+    assert_eq!(status.key.as_deref(), Some("close-pty:t2"));
+    assert_eq!(
+        status.message,
+        "The agent was force-stopped, and its closing Claude 2 tab went with it."
+    );
+    assert_eq!(
+        status.quiet_on,
+        crate::statusline::QuietSurfaces::BOTH,
+        "no surface shows a second sentence: {status:?}"
     );
 }
 
@@ -796,7 +806,7 @@ fn deleting_an_agent_force_stops_its_closing_tab_and_terminal_and_its_worktree_w
         (
             format!("close-pty:{terminal}"),
             format!(
-                "The agent was deleted, and its closing terminal \"{terminal_label}\" went with it."
+                "The agent was deleted, and \"{terminal_label}\", which was closing, went with it."
             ),
         ),
     ];
@@ -1513,9 +1523,10 @@ fn a_closes_final_names_its_tab_by_the_number_it_has_when_it_ends() {
 }
 
 /// The tab that took the first place is named in the final as the strip reads
-/// it then, after an older closing tab left.
+/// it once the closed tab has left, while the closed tab keeps the number it
+/// had as it left.
 #[test]
-fn a_closes_final_names_the_new_first_tab_by_the_number_it_has_when_it_ends() {
+fn a_closes_final_names_the_new_first_tab_as_the_strip_reads_once_the_closed_one_left() {
     let mut fixture = fixture(STUBBORN);
     agent_with_three_claude_tabs(&mut fixture);
     let engine = &mut fixture.engine;
@@ -1530,10 +1541,14 @@ fn a_closes_final_names_the_new_first_tab_by_the_number_it_has_when_it_ends() {
 
     let finals = reap_one(engine, "s1-slot");
 
+    assert_eq!(
+        strip_labels(engine),
+        vec![("t3".to_string(), "claude".to_string())]
+    );
     assert_eq!(finals.len(), 1, "{finals:?}");
     assert!(
         finals[0].message.starts_with(
-            "Closed the first tab, Claude. Claude 2 took its place as the agent's first tab."
+            "Closed the first tab, Claude. Claude took its place as the agent's first tab."
         ),
         "{}",
         finals[0].message
@@ -1574,6 +1589,38 @@ fn closing_tabs_left_of_the_first_tab_keep_their_order() {
         .map(|tab| (tab.id.as_str(), tab.open_tabs_before))
         .collect();
     assert_eq!(placed, [("t2", 0), ("t3", 0)]);
+    end_the_wait(engine);
+    reap_all(engine);
+}
+
+/// A closing tab whose place ties an open tab's sits after that tab on the
+/// strip, and the workspace document counts that tab before it.
+#[test]
+fn a_closing_tab_tied_with_an_open_tabs_place_follows_it() {
+    let mut fixture = fixture(STUBBORN);
+    agent_with_four_claude_tabs(&mut fixture);
+    let engine = &mut fixture.engine;
+    engine.close_tab("s1", "t2").expect("close t2");
+    engine
+        .agent_tabs
+        .get_mut(crate::ids::TabIdRef::new("t3"))
+        .expect("t3")
+        .sort_order = 1;
+
+    let strip: Vec<String> = engine
+        .strip_tab_ids(crate::ids::SessionIdRef::new("s1"))
+        .into_iter()
+        .map(TabId::into_string)
+        .collect();
+
+    assert_eq!(strip, ["s1-slot", "t3", "t2", "t4"]);
+    let spine = engine.spine();
+    let placed: Vec<(&str, usize)> = spine.sessions[0]
+        .closing_tabs
+        .iter()
+        .map(|tab| (tab.id.as_str(), tab.open_tabs_before))
+        .collect();
+    assert_eq!(placed, [("t2", 2)]);
     end_the_wait(engine);
     reap_all(engine);
 }

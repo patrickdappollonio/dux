@@ -79,7 +79,7 @@ describe("ConfirmForceStopClosingDialog", () => {
     render(<ConfirmForceStopClosingDialog />)
     const dialog = await screen.findByRole("dialog")
     expect(within(dialog).getByText("Terminal t1", { selector: "code" })).toBeTruthy()
-    expect(dialog.textContent).toContain("Force-stop terminal Terminal t1?")
+    expect(dialog.textContent).toContain("Force-stop Terminal t1?")
     expect(dialog.textContent).toContain(
       "It is already closing. dux stops it now instead of waiting for it to exit, and anything still running in it is gone.",
     )
@@ -94,7 +94,7 @@ describe("ConfirmForceStopClosingDialog", () => {
     seed({ kind: "row", rowId: "trow-1" }, [closing("t1"), closing("t2"), closing("t3", "trow-9")])
     render(<ConfirmForceStopClosingDialog />)
     expect((await screen.findByRole("dialog")).textContent).toContain(
-      "Force-stop terminal Terminal t1 and its other tab?",
+      "Force-stop Terminal t1 and its other tab?",
     )
   })
 

@@ -133,14 +133,14 @@ pub(crate) enum ClosedThing {
     },
 }
 
-/// Which action already told the person how a close ended.
+/// Which action already told the person how a close ended. The close's final
+/// still ends a record that follows it, with a sentence no surface shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SaidBy {
     /// The agent's Force stop, which counts the close's program in its own
-    /// sentence: the close's final only retires its busy.
+    /// sentence.
     ForceStop,
-    /// The agent's delete: the close's final ends a record that follows it
-    /// with a sentence no surface shows.
+    /// The agent's delete.
     Delete,
 }
 
@@ -259,9 +259,14 @@ impl ClosedThing {
         }
     }
 
-    /// The sentence that confirms a tab's close, naming it and the tab that
-    /// took its first place as `strips` read; empty for a terminal.
-    fn closed_tab_sentence(&self, strips: &ClosingTabStrips) -> StatusText {
+    /// The sentence that confirms a tab's close, naming it as `as_left` read
+    /// and the tab that took its first place as `once_gone` read; empty for a
+    /// terminal.
+    fn closed_tab_sentence(
+        &self,
+        as_left: &ClosingTabStrips,
+        once_gone: &ClosingTabStrips,
+    ) -> StatusText {
         let Self::Tab {
             session_id,
             tab_id,
@@ -273,15 +278,17 @@ impl ClosedThing {
         else {
             return StatusText::default();
         };
-        let named = |id: &str| {
+        let named = |strips: &ClosingTabStrips, id: &str| {
             strips
                 .get(session_id)?
                 .iter()
                 .find(|(tab, _)| tab.as_str() == id)
                 .map(|(_, label)| crate::agent_tabs::prose_tab_label(label))
         };
-        let closed = named(tab_id).unwrap_or_else(|| label.clone());
-        let successor = promoted.as_ref().and_then(|id| named(id.as_str()));
+        let closed = named(as_left, tab_id).unwrap_or_else(|| label.clone());
+        let successor = promoted
+            .as_ref()
+            .and_then(|id| named(once_gone, id.as_str()));
         let sentence =
             super::closed_tab_sentence(promoted.as_ref(), Some(&closed), successor.as_deref());
         match conversation_left {
@@ -290,28 +297,27 @@ impl ClosedThing {
         }
     }
 
-    /// What a close's final says when the agent's delete force-stopped it.
-    fn deleted_with_agent(&self) -> StatusText {
+    /// What a close's final says when `said_by` force-stopped it with its agent.
+    fn went_with_agent(&self, said_by: SaidBy) -> StatusText {
+        let agent = match said_by {
+            SaidBy::Delete => "The agent was deleted, and ",
+            SaidBy::ForceStop => "The agent was force-stopped, and ",
+        };
         match self {
-            Self::Terminal { label } => crate::status_text![
-                "The agent was deleted, and its closing terminal ",
-                q(label),
-                " went with it."
-            ],
-            Self::TerminalRow { name, tabs } => {
-                let others =
-                    other_tabs(*tabs).map_or_else(String::new, |others| format!(" and {others}"));
-                crate::status_text![
-                    "The agent was deleted, and its closing terminal ",
-                    q(name),
-                    format!("{others} went with it.")
-                ]
+            Self::Terminal { label } => {
+                crate::status_text![agent, q(label), ", which was closing, went with it."]
             }
-            Self::Tab { label, .. } => crate::status_text![
-                "The agent was deleted, and its closing ",
-                n(label),
-                " tab went with it."
-            ],
+            Self::TerminalRow { name, tabs } => match other_tabs(*tabs) {
+                None => crate::status_text![agent, q(name), ", which was closing, went with it."],
+                Some(others) => crate::status_text![
+                    agent,
+                    q(name),
+                    format!(" and {others}, which were closing, went with it.")
+                ],
+            },
+            Self::Tab { label, .. } => {
+                crate::status_text![agent, "its closing ", n(label), " tab went with it."]
+            }
         }
     }
 
@@ -451,22 +457,18 @@ impl PendingClose {
     }
 
     /// The final the reaper emits once the last program of this close is gone,
-    /// naming a tab as `strips` read and saying what the close did to its agent
-    /// as `engine` says it is now.
+    /// naming the closed tab as `as_left` read and the tab that took its
+    /// first place as `once_gone` read, and saying what the close did to its
+    /// agent as `engine` says it is now.
     pub(crate) fn resolved(
         &self,
         engine: &Engine,
-        strips: &ClosingTabStrips,
+        as_left: &ClosingTabStrips,
+        once_gone: &ClosingTabStrips,
     ) -> super::ResolvedFinal {
-        let said = match self.outcome_said {
-            Some(SaidBy::ForceStop) => Some(super::Final::clear()),
-            Some(SaidBy::Delete) => Some(
-                super::Final::info(self.closed.deleted_with_agent())
-                    .quiet_on(crate::statusline::QuietSurfaces::BOTH),
-            ),
-            None => None,
-        };
-        if let Some(said) = said {
+        if let Some(said_by) = self.outcome_said {
+            let said = super::Final::info(self.closed.went_with_agent(said_by))
+                .quiet_on(crate::statusline::QuietSurfaces::BOTH);
             return super::ResolvedFinal::new(self.key.clone(), said)
                 .with_scope(self.scope.clone());
         }
@@ -474,7 +476,7 @@ impl PendingClose {
             ClosedThing::Tab {
                 session_id, after, ..
             } => TabWords {
-                closed: self.closed.closed_tab_sentence(strips),
+                closed: self.closed.closed_tab_sentence(as_left, once_gone),
                 tail: engine.closed_tab_tail(session_id, *after),
             },
             ClosedThing::Terminal { .. } | ClosedThing::TerminalRow { .. } => TabWords::default(),
@@ -860,9 +862,8 @@ impl Engine {
     }
 
     /// Force-stop every tab of agent `session_id` that is closing, as the
-    /// agent's force stop does, answering how many were force-stopped. Their
-    /// closes end without a sentence of their own, since the force stop's
-    /// counts them.
+    /// agent's force stop does, answering how many were force-stopped. No
+    /// surface shows their closes end, since the force stop counts them.
     pub(crate) fn force_stop_closing_tabs_of(&mut self, session_id: &str) -> usize {
         let closing: Vec<(String, ClosingShell)> = self
             .closing_tabs_of(session_id)
@@ -929,14 +930,16 @@ impl Engine {
     }
 
     /// Settle the closes waiting on `reaped`, answering the finals of those whose
-    /// last program is gone, which name tabs as `strips` read; a reaped
-    /// terminal leaves its row.
+    /// last program is gone, which name a closed tab as `as_left` read and the
+    /// tab that took its first place as the strip reads now it is gone; a
+    /// reaped terminal leaves its row.
     pub(crate) fn settle_pending_closes(
         &mut self,
         reaped: &[String],
         forced: &HashSet<String>,
-        strips: &ClosingTabStrips,
+        as_left: &ClosingTabStrips,
     ) -> Vec<super::ResolvedFinal> {
+        let once_gone = self.closing_tab_strips();
         for id in reaped {
             self.terminal_rows.leave(id);
             for close in &mut self.pending_closes {
@@ -951,7 +954,7 @@ impl Engine {
                 .partition(|close| close.pending_ids.is_empty());
         self.pending_closes = waiting;
         done.iter()
-            .map(|close| close.resolved(self, strips))
+            .map(|close| close.resolved(self, as_left, &once_gone))
             .collect()
     }
 

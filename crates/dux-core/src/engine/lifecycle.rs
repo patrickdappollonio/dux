@@ -1748,8 +1748,8 @@ impl Engine {
             return ReapedTerminations::default();
         }
         let now = Instant::now();
-        // A close's final names tabs as the strip reads with the reaped ones still on it.
-        let strips = self.closing_tab_strips();
+        // A close's final names the closed tab as the strip reads with it still on it.
+        let as_left = self.closing_tab_strips();
         let mut dispatch = Vec::new();
         let mut reaped_ids = Vec::new();
         // The ids that had to be SIGKILLed, which is the only thing that tells a
@@ -1819,7 +1819,7 @@ impl Engine {
         }
 
         let mut finals = self.settle_pending_detachments(&reaped_ids, &forced_ids);
-        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids, &strips));
+        finals.extend(self.settle_pending_closes(&reaped_ids, &forced_ids, &as_left));
 
         ReapedTerminations {
             removals: dispatch,
