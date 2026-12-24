@@ -19,6 +19,7 @@ import {
   ChevronRight,
   Folder,
   GitPullRequest,
+  OctagonX,
   Plus,
   SquarePlus,
   SquareTerminal,
@@ -97,10 +98,16 @@ import {
 } from "@/lib/flatList"
 import {
   assembleFlatTerminals,
+  CLOSING_WORD,
   foldTerminalRows,
   terminalStateWord,
   type FlatTerminal,
 } from "@/lib/flatTerminals"
+import { closingListRows, closingTerminalsOf, withClosingRows } from "@/lib/closing"
+import { ClosingGlyph } from "@/components/ClosingGlyph"
+import { MenuReasonsHead } from "@/components/MenuReason"
+import { useMenuReason } from "@/hooks/use-menu-reason"
+import { usePartChangeReason } from "@/hooks/use-agent-active-elsewhere"
 import {
   prAriaLabel,
   prIconClass,
@@ -124,6 +131,7 @@ import {
   agentSortValue,
   isWorkspaceUnreachable,
   openAddProject,
+  openForceStopClosing,
   openNewAgentPicker,
   placeTerminalsInList,
   reorderAgents,
@@ -664,7 +672,7 @@ function AgentFlatRow({
 }
 
 function TerminalFlatRow({
-  entry: { terminal, siblings, owner, ownerLabel },
+  entry: { terminal, siblings, owner, ownerLabel, drawnTabs },
   active,
   onSelect,
   sortable,
@@ -687,7 +695,7 @@ function TerminalFlatRow({
       : terminalTitle(terminal, siblings)
   const working = terminal.working && !terminal.typing
   const word = terminalStateWord(terminal)
-  const tabCount = terminal.row?.tab_count ?? 1
+  const tabCount = drawnTabs
   const frameRef = useRef<HTMLSpanElement>(null)
   const wordRef = useRef<HTMLSpanElement>(null)
   useWorkingPulseAnchor(working, frameRef, wordRef)
@@ -771,6 +779,80 @@ function TerminalFlatRow({
               // Settings lives in the surrounding shell's cog outside this menu.
               settingsDrill={false}
             />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </FlatRowShell>
+    </div>
+  )
+}
+
+// A terminal row whose every tab a person closed and whose shells have not
+// exited yet: drawn in its place with the word Closing, never picked, dragged
+// or typed into; its menu's one action force-stops them.
+function ClosingTerminalFlatRow({
+  entry: { terminal, owner, ownerLabel, drawnTabs },
+  query,
+}: {
+  entry: FlatTerminal
+  query: string
+}) {
+  const isStandalone = matchOwner(owner, {
+    session: () => false,
+    project: () => false,
+    standalone: () => true,
+  })
+  const changeReason = usePartChangeReason()({ terminalId: terminal.id })
+  const reason = useMenuReason(changeReason)
+  const rowId = terminal.row?.id
+  return (
+    <div data-sidebar-row={terminalRowKey(terminal)} data-closing-row={terminal.id}>
+      <FlatRowShell selected={false} picked={false}>
+        <div className="flex min-w-0 flex-1 items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10">
+          <ClosingGlyph size="row" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex items-center gap-2">
+              <RowName text={terminal.label} query={query} />
+            </span>
+            <RowLineTwo>
+              {isStandalone ? (
+                <StandaloneTag label={ownerLabel} query={query} />
+              ) : (
+                <span className="flex min-w-0 shrink items-baseline gap-1">
+                  <span aria-hidden>↳</span>
+                  <span className="min-w-0 truncate">
+                    <HighlightedText text={ownerLabel} query={query} />
+                  </span>
+                </span>
+              )}
+              <Dot className="text-muted-foreground" />
+              <RowStateWord word={CLOSING_WORD} working={false} />
+              <RowTabCount count={drawnTabs} />
+            </RowLineTwo>
+          </span>
+        </div>
+        <DropdownMenu>
+          <EllipsisMenuTrigger
+            placement="row"
+            reveal="hover-or-focus"
+            fit="compact"
+            aria-label="Terminal actions"
+          />
+          <DropdownMenuContent side="right" align="start">
+            <MenuReasonsHead reasons={[reason]} />
+            <DropdownMenuItem
+              disabled={changeReason !== null}
+              aria-describedby={reason.describedBy}
+              onClick={() =>
+                openForceStopClosing(
+                  rowId === undefined
+                    ? { kind: "terminal", terminalId: terminal.id }
+                    : { kind: "row", rowId },
+                )
+              }
+            >
+              <OctagonX />
+              Force stop…
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </FlatRowShell>
@@ -989,10 +1071,14 @@ function flatAgentListModel(dux: DuxState) {
   })
   // One entry per terminal row, so a row of several tabs sorts and shows once;
   // the drop plan still reads every terminal, which the server's order names.
-  const listTerminals = foldTerminalRows(terminals)
+  const liveListTerminals = foldTerminalRows(terminals)
+  // A row whose every tab is closing is listed in its place until they exit,
+  // and sorts as the terminal UI sorts it; nothing drags it or drops on it.
+  const closing = closingTerminalsOf(spine)
+  const listTerminals = withClosingRows(liveListTerminals, closingListRows(closing, terminals))
   const { main, inactive } = orderFlatRows(sessions, listTerminals, agentSort)
   const decorated = new Map(
-    assembleFlatTerminals(listTerminals, sessions, rawProjects, projectName).map(
+    assembleFlatTerminals(listTerminals, sessions, rawProjects, projectName, closing).map(
       (entry) => [entry.terminal.id, entry],
     ),
   )
@@ -1000,7 +1086,10 @@ function flatAgentListModel(dux: DuxState) {
     if (row.kind === "agent") return sessionMatch(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
     const rowId = entry.terminal.row?.id
-    const tabs = rowId === undefined ? [entry.terminal] : terminalRowTabs(terminals, rowId)
+    const tabs =
+      rowId === undefined || entry.closing
+        ? [entry.terminal]
+        : terminalRowTabs(terminals, rowId)
     return tabs.some((t) => matchesTerminalQuery(t, entry.ownerLabel, entry.projectName, query))
       ? "direct"
       : null
@@ -1026,7 +1115,7 @@ function flatAgentListModel(dux: DuxState) {
     agentSort,
     sessions,
     terminals,
-    listTerminals,
+    liveListTerminals,
     decorated,
     projectName,
     visibleMain,
@@ -1054,7 +1143,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     agentSort,
     sessions,
     terminals,
-    listTerminals,
+    liveListTerminals,
     decorated,
     projectName,
     visibleMain,
@@ -1084,15 +1173,20 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     // does not auto-open the inactive tail, and terminals do not count as active.
     anyActive: sessions.some((session) => !isQuietSession(session)),
   })
+  // A closing row is never picked: it has nothing to show.
+  const isClosingRow = (row: FlatRow) =>
+    row.kind === "terminal" && decorated.get(row.terminal.id)!.closing
   const searchPick = useSearchPick<SearchPickRow>({
     query,
     items: [
-      ...visibleMain.map(
-        (row): SearchPickRow =>
-          row.kind === "agent"
-            ? row
-            : { kind: "terminal", terminal: decorated.get(row.terminal.id)! },
-      ),
+      ...visibleMain
+        .filter((row) => !isClosingRow(row))
+        .map(
+          (row): SearchPickRow =>
+            row.kind === "agent"
+              ? row
+              : { kind: "terminal", terminal: decorated.get(row.terminal.id)! },
+        ),
       ...(quietTail.open
         ? visibleQuiet.map((session) => ({ kind: "agent" as const, session }))
         : []),
@@ -1120,7 +1214,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
       return
     }
     const plan = planListDrop(
-      listDragBaseline(sessions, listTerminals, agentSort),
+      listDragBaseline(sessions, liveListTerminals, agentSort),
       String(active.id),
       String(over.id),
       sessions,
@@ -1215,12 +1309,21 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
               onDragEnd={handleDragEnd}
             >
               <SortableContext
-                items={visibleMain.map(flatRowKey)}
+                items={visibleMain.filter((row) => !isClosingRow(row)).map(flatRowKey)}
                 strategy={verticalListSortingStrategy}
               >
                 <ScrollListRows gap="normal" semantics="none">
                   {visibleMain.map((row) => {
                     const key = flatRowKey(row)
+                    if (isClosingRow(row) && row.kind === "terminal") {
+                      return (
+                        <ClosingTerminalFlatRow
+                          key={key}
+                          entry={decorated.get(row.terminal.id)!}
+                          query={query}
+                        />
+                      )
+                    }
                     return row.kind === "agent" ? (
                       <AgentFlatRow
                         key={key}

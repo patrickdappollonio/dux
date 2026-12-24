@@ -2,6 +2,8 @@ import { SearchX, SquareTerminal } from "lucide-react"
 import { useId } from "react"
 
 import { AgentNotFound } from "@/components/AgentNotFound"
+import { ClosingCard } from "@/components/ClosingCard"
+import { closingTerminalOf } from "@/lib/closing"
 import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -27,10 +29,31 @@ export function RouteNotFoundScreen({ missing }: { missing: RouteNotFound }) {
     case "agent":
       return <AgentNotFound sessionId={missing.sessionId} />
     case "terminal":
-      return <TerminalNotFound terminalId={missing.terminalId} owner={missing.owner} />
+      return <TerminalMissing terminalId={missing.terminalId} owner={missing.owner} />
     default:
       return assertNever(missing)
   }
+}
+
+// A terminal closed from elsewhere, or named by a link, whose shell has not
+// exited yet shows its closing card until it has.
+function TerminalMissing({
+  terminalId,
+  owner,
+}: {
+  terminalId: string
+  owner: TerminalOwnerRef
+}) {
+  const closing = closingTerminalOf(useDux().spine, terminalId)
+  if (closing === undefined) return <TerminalNotFound terminalId={terminalId} owner={owner} />
+  return (
+    <ClosingCard
+      thing={{ kind: "terminal", label: closing.label }}
+      target={{ kind: "terminal", terminalId }}
+      row={owner.kind === "session" ? { sessionId: owner.sessionId } : { terminalId }}
+      withBack
+    />
+  )
 }
 
 function TerminalNotFound({

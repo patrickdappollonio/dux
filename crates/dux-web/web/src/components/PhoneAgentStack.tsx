@@ -1,3 +1,4 @@
+import { ClosingTabCard } from "@/components/ClosingCard"
 import { Suspense, type ReactNode } from "react"
 
 import { ChunkBoundary } from "@/components/ChunkBoundary"
@@ -49,7 +50,9 @@ export function PhoneAgentStack({
   }
   // Only on screen: a card has no connection to keep alive out of sight.
   const card =
-    model.tab !== undefined && on.agent && model.agentCard !== null ? (
+    model.closingTab !== undefined && on.agent ? (
+      <ClosingTabCard sessionId={sessionId} tab={model.closingTab} />
+    ) : model.tab !== undefined && on.agent && model.agentCard !== null ? (
       <DormantTabSurface
         sessionId={sessionId}
         tabId={model.tab.id}

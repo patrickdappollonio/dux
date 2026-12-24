@@ -20,6 +20,7 @@ const openStopTabMock = vi.fn()
 const makeTabFirstMock = vi.fn()
 const clickTabMock = vi.fn()
 const reorderTabsMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
 // The real strip, with its props captured. A drag runs under jsdom, but every
 // rect is empty, so where it would drop cannot be computed (the pure part is in
 // SortableStrip.test.tsx); the tests hand the strip the drop it would produce.
@@ -49,6 +50,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     makeTabFirst: (...args: unknown[]) => makeTabFirstMock(...args),
     clickTab: (...args: unknown[]) => clickTabMock(...args),
     reorderTabs: (...args: unknown[]) => reorderTabsMock(...args),
+    openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
   }
 })
 
@@ -86,6 +88,7 @@ beforeEach(() => {
   makeTabFirstMock.mockClear()
   clickTabMock.mockClear()
   reorderTabsMock.mockClear()
+  openForceStopClosingMock.mockClear()
   mockState = {
     bootstrap: { available_providers: ["claude", "codex", "opencode"] },
     spine: {
@@ -958,5 +961,68 @@ describe("AgentTabsStrip provider marks", () => {
     expect(tabs[0].querySelector('[data-provider-mark="claude"]')).toBeTruthy()
     expect(tabs[1].querySelector('[data-provider-mark="robot"]')).toBeTruthy()
     expect(tabs[1].querySelector('[data-provider-mark="codex"]')).toBeNull()
+  })
+})
+
+describe("AgentTabsStrip with a tab closing", () => {
+  // `s1` and `c3` are open; `b2`, made between them, was closed from between them.
+  function withClosing(): SessionView {
+    const agent = session()
+    agent.tabs = [
+      { ...agent.tabs[0], provider: "codex", created_at_ms: 1 },
+      { ...agent.tabs[1], id: "c3", created_at_ms: 3 },
+    ]
+    agent.closing_tabs = [
+      { id: "b2", provider: "codex", label: "codex 2", created_at_ms: 2, open_tabs_before: 1 },
+    ]
+    return agent
+  }
+  const pillTexts = () => screen.getAllByRole("tab").map((tab) => tab.textContent)
+
+  it("draws it in its place, reading Closing, and no open tab takes its name", () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    expect(pillTexts()).toEqual(["codex", "◌codex 2 · Closing", "codex 3"])
+    const word = within(screen.getAllByRole("tab")[1]).getByText("Closing")
+    expect(word.className).toContain("text-dux-detached")
+  })
+
+  it("does not drag it, nor pick it", () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    expect(sortableProps?.ids).toEqual(["s1", "c3"])
+    fireEvent.click(screen.getAllByRole("tab")[1])
+    fireEvent.keyDown(screen.getAllByRole("tab")[1], { key: "Enter" })
+    expect(clickTabMock).not.toHaveBeenCalled()
+  })
+
+  it("offers Force stop… alone in its menu, and a middle click asks the same", async () => {
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Force stop…"])
+    fireEvent.click(menu.getByText("Force stop…"))
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "tab", sessionId: "s1", tabId: "b2" })
+    openForceStopClosingMock.mockClear()
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openForceStopClosingMock).toHaveBeenCalledTimes(1)
+    expect(openCloseTabMock).not.toHaveBeenCalled()
+  })
+
+  it("disables Force stop… and says who drives while another device drives the row", async () => {
+    registerPaneCover("s1", "card", { row: agentRowKey("s1"), driver: "other" })
+    render(<AgentTabsStrip session={withClosing()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getByText(/active on another device/i)).toBeTruthy()
+    const item = menu.getByText("Force stop…").closest("[role='menuitem']")
+    expect(item?.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(menu.getByText("Force stop…"))
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openForceStopClosingMock).not.toHaveBeenCalled()
   })
 })

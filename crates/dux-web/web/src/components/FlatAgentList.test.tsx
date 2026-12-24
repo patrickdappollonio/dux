@@ -65,6 +65,7 @@ const openEditorMock = vi.fn()
 const terminalRowLandingMock = vi.fn((id: string) => id)
 const openDeleteTerminalMock = vi.fn()
 const openDeleteTerminalRowMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
 const notifyInfoMock = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
@@ -88,6 +89,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     terminalRowLanding: (id: string) => terminalRowLandingMock(id),
     openDeleteTerminal: (...args: unknown[]) => openDeleteTerminalMock(...args),
     openDeleteTerminalRow: (...args: unknown[]) => openDeleteTerminalRowMock(...args),
+    openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
   }
 })
 
@@ -358,6 +360,90 @@ describe("FlatAgentList terminal rows", () => {
     render(<FlatAgentList handlers={handlers} />)
     drop(listDragEnd(), "terminal-row:trow-1", "agent:mike")
     expect(placeTerminalsInListMock).toHaveBeenCalledWith({ a: "mike" })
+  })
+})
+
+describe("FlatAgentList with a terminal row closing", () => {
+  const owner = { kind: "standalone", cwd_label: "~/play" } as const
+  const closingTab = (id: string, rowId: string, sortOrder: number, before = 0) => ({
+    id,
+    owner,
+    label: `Terminal ${id}`,
+    sort_order: sortOrder,
+    created_at: "2026-07-17T12:00:00Z",
+    list_after: "alpha",
+    row: { id: rowId, open_tabs_before: before },
+  })
+  // `trow-2` has both its tabs closing; `trow-1` one of its two.
+  function withClosing(): DuxState {
+    const state = makeState("manual")
+    state.spine!.terminals = [
+      makeTerminal({ id: "a", label: "Terminal a", owner, list_after: "alpha", sort_order: 1, row: { id: "trow-1", tab_index: 0, tab_count: 1 } }),
+    ]
+    state.spine!.closing_terminals = [
+      closingTab("b", "trow-1", 2, 1),
+      closingTab("x", "trow-2", 3),
+      closingTab("y", "trow-2", 4),
+    ]
+    return state
+  }
+  const closingRow = (container: HTMLElement) =>
+    container.querySelector('[data-sidebar-row="terminal-row:trow-2"]')!
+
+  it("draws a row whose every tab is closing in its place, reading Closing in the detached colour", () => {
+    mockState = withClosing()
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const rows = [...container.querySelectorAll("[data-sidebar-row]")].map((r) =>
+      r.getAttribute("data-sidebar-row"),
+    )
+    expect(rows.slice(rows.indexOf("agent:alpha"), rows.indexOf("agent:alpha") + 3)).toEqual([
+      "agent:alpha",
+      "terminal-row:trow-1",
+      "terminal-row:trow-2",
+    ])
+    const row = closingRow(container)
+    expect(row.textContent).toContain("Terminal x")
+    expect(row.textContent).toContain("2 tabs")
+    expect(screen.getAllByText("Closing")[0].className).toContain("text-dux-detached")
+    expect(row.querySelector('[data-slot="closing-glyph"]')?.textContent).toBe("◌")
+  })
+
+  it("counts a row's closing tab among its tabs while the row still has an open one", () => {
+    mockState = withClosing()
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const row = container.querySelector('[data-sidebar-row="terminal-row:trow-1"]')!
+    expect(row.textContent).toContain("2 tabs")
+    expect(row.textContent).not.toContain("Closing")
+  })
+
+  it("is never picked, dragged or opened: it has no button but its menu", () => {
+    mockState = withClosing()
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const row = closingRow(container)
+    const buttons = [...row.querySelectorAll("button")]
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Terminal actions"])
+    expect(row.querySelector('[aria-roledescription="sortable"]')).toBeNull()
+    drop(listDragEnd(), "terminal-row:trow-1", "terminal-row:trow-2")
+    expect(placeTerminalsInListMock).not.toHaveBeenCalled()
+    expect(reorderTerminalsMock).not.toHaveBeenCalled()
+  })
+
+  it("offers Force stop… alone in its menu, for every closing tab of the row", async () => {
+    mockState = withClosing()
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    fireEvent.click(closingRow(container).querySelector('[aria-label="Terminal actions"]')!)
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent)).toEqual(["Force stop…"])
+    fireEvent.click(items[0])
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "row", rowId: "trow-2" })
+  })
+
+  it("is found by its name", () => {
+    const state = withClosing()
+    ;(state as unknown as { agentSearch: string }).agentSearch = "Terminal x"
+    mockState = state
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    expect(closingRow(container)).toBeTruthy()
   })
 })
 

@@ -1,4 +1,5 @@
-import { dormantTabNeedsCard, slotTabIdOf } from "@/lib/agentTabs"
+import { dormantTabNeedsCard, slotTabIdOf, tabProseLabel } from "@/lib/agentTabs"
+import { closingTabOf, closingTabsOf, dockClosingTerminals } from "@/lib/closing"
 import {
   partsOnScreen,
   resolveStackOpening,
@@ -13,7 +14,12 @@ import { reorderById } from "@/lib/reorder"
 import type { StackMemory } from "@/lib/stackMemory"
 import type { DuxState } from "@/lib/store"
 import { terminalsForOwner } from "@/lib/terminals"
-import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
+import type {
+  AgentTabView,
+  ClosingTerminalView,
+  SessionView,
+  TerminalView,
+} from "@/lib/types"
 
 import type { SelectedTarget } from "./terminalAreaModel"
 
@@ -22,9 +28,14 @@ export interface AgentStackModel {
   /** The provider tab on top. */
   tabId: string
   tab: AgentTabView | undefined
+  /** The tab on top when it is one a person closed elsewhere whose program has
+   * not exited yet: the agent's part shows its card and opens no socket. */
+  closingTab: { id: string; label: string } | undefined
   slotTabId: string
   /** The agent's own terminals, in dock order. */
   dock: TerminalView[]
+  /** The agent's terminals a person closed whose shell has not exited yet. */
+  dockClosing: ClosingTerminalView[]
   activeTerminal: string | null
   /** A terminal selected the moment its create answered, before the workspace
    * lists it, or null. */
@@ -41,9 +52,10 @@ export interface AgentStackModel {
   /** The pty typing goes to: the chosen one while it is a part on screen, else
    * a part that is, or null with no part at all. */
   typingPtyId: string | null
-  /** What the agent's slot shows when it has no live part: the short card of a
-   * stopped agent beside its dock, the full card otherwise. */
-  agentCard: "short" | "full" | null
+  /** What the agent's slot shows when it has no live part: the closing card of
+   * a closing tab, the short card of a stopped agent beside its dock, the full
+   * card otherwise. */
+  agentCard: "closing" | "short" | "full" | null
   /** Both strips show, or neither. */
   stripsShown: boolean
   /** Whether the agent's strip shows with no terminals; used for non-driving
@@ -58,6 +70,8 @@ export function agentStackModel(ctx: {
   target: SelectedTarget
   session: SessionView
   terminals: readonly TerminalView[]
+  /** The workspace's closing terminals; none when absent. */
+  closingTerminals?: readonly ClosingTerminalView[]
   stackLayouts: DuxState["stackLayouts"]
   stackTerminals: DuxState["stackTerminals"]
   stackTabs: DuxState["stackTabs"]
@@ -102,6 +116,15 @@ export function agentStackModel(ctx: {
         ? shownHere
         : slotTabId
   const tab = session.tabs.find((t) => t.id === tabId)
+  const closing = target.kind === "agent" ? closingTabOf(session, tabId) : undefined
+  const closingTab =
+    closing === undefined
+      ? undefined
+      : {
+          id: closing.id,
+          label: tabProseLabel(session.tabs, closing.id, closingTabsOf(session)) ?? closing.label,
+        }
+  const dockClosing = dockClosingTerminals(ctx.closingTerminals ?? [], sessionId)
   const terminalRunning = dock.length > 0
   const agentStopped = terminalRunning && session.status !== "active"
 
@@ -116,7 +139,9 @@ export function agentStackModel(ctx: {
     ctx.endedInViewTab,
     terminalRunning,
   )
-  const agentTab: AgentTabState = live ? "live" : card ? "dormant" : "startsOnSight"
+  // A closing tab shows a card: opening its socket would start it again.
+  const agentTab: AgentTabState =
+    live ? "live" : card || closingTab !== undefined ? "dormant" : "startsOnSight"
 
   const opening = resolveStackOpening({
     addressTerminal: target.kind === "terminal" ? target.terminalId : null,
@@ -152,12 +177,15 @@ export function agentStackModel(ctx: {
     ...(activeTerminal !== null ? [{ id: activeTerminal, onScreen: parts.dock }] : []),
   ]
   const chosenPtyId = typingInDock ? activeTerminal : tabId
+  const drawnTabs = [...session.tabs, ...closingTabsOf(session)]
   return {
     sessionId,
     tabId,
     tab,
+    closingTab,
     slotTabId,
     dock,
+    dockClosing,
     activeTerminal,
     unlistedTerminal: unlisted,
     layout,
@@ -172,11 +200,20 @@ export function agentStackModel(ctx: {
     // which a phone never does.
     agentCard: parts.agentLiveSocket
       ? null
-      : !phone && agentStopped && tabId === slotTabId
-        ? "short"
-        : "full",
-    stripsShown: shouldShowStackStrips(session.tabs, dock.length, ctx.alwaysShowTabStrip),
-    agentStripShown: shouldShowStackStrips(session.tabs, 0, ctx.alwaysShowTabStrip),
+      : closingTab !== undefined
+        ? "closing"
+        : !phone && agentStopped && tabId === slotTabId
+          ? "short"
+          : "full",
+    // A closing tab or terminal is drawn in its strip, so a closing terminal
+    // shows the strips even where the dock has no other.
+    stripsShown:
+      shouldShowStackStrips(
+        drawnTabs,
+        dock.length + dockClosing.length,
+        ctx.alwaysShowTabStrip,
+      ) || dockClosing.length > 0,
+    agentStripShown: shouldShowStackStrips(drawnTabs, 0, ctx.alwaysShowTabStrip),
     agentStopped,
   }
 }

@@ -8,6 +8,7 @@ import type { TerminalView } from "@/lib/types"
 const selectTerminalMock = vi.fn()
 const reorderTerminalRowMock = vi.fn()
 const openDeleteTerminalMock = vi.fn()
+const openForceStopClosingMock = vi.fn()
 const addTerminalRowTabMock = vi.fn()
 // The real strip, with its props captured: jsdom has no rects, so a drag's
 // drop cannot be computed here (SortableStrip.test.tsx covers that part).
@@ -33,6 +34,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     selectTerminal: (...args: unknown[]) => selectTerminalMock(...args),
     reorderTerminalRow: (...args: unknown[]) => reorderTerminalRowMock(...args),
     openDeleteTerminal: (...args: unknown[]) => openDeleteTerminalMock(...args),
+    openForceStopClosing: (...args: unknown[]) => openForceStopClosingMock(...args),
     addTerminalRowTab: (...args: unknown[]) => addTerminalRowTabMock(...args),
   }
 })
@@ -192,5 +194,60 @@ describe("TerminalRowStrip on a row this device does not drive", () => {
     render(strip([tab("a", 0, 2), tab("b", 1, 2)]))
     fireEvent.click(screen.getAllByRole("tab")[1])
     expect(selectTerminalMock).toHaveBeenCalledWith("b", owner)
+  })
+})
+
+describe("TerminalRowStrip with a tab closing", () => {
+  const closing = {
+    id: "c1",
+    owner: { kind: "project", project_id: "p1" },
+    label: "Terminal 7",
+    sort_order: 0,
+    created_at: "",
+    row: { id: "trow-1", open_tabs_before: 1 },
+  } as const
+
+  it("draws it in the place it was closed from, and a middle click asks to force-stop it", () => {
+    openForceStopClosingMock.mockClear()
+    render(
+      <TerminalRowStrip
+        rowId="trow-1"
+        owner={owner}
+        tabs={[tab("a", 0, 2), tab("b", 1, 2)]}
+        closing={[closing]}
+        activeTerminal="a"
+      />,
+    )
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Terminal 1",
+      "◌Terminal 7 · Closing",
+      "Terminal 2",
+    ])
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openForceStopClosingMock).toHaveBeenCalledWith({ kind: "terminal", terminalId: "c1" })
+    expect(openDeleteTerminalMock).not.toHaveBeenCalled()
+  })
+
+  it("disables its Force stop… and says why while another device drives the row", async () => {
+    openForceStopClosingMock.mockClear()
+    registerPaneCover("a", "card", { row: rowKeyOfTerminalRow("trow-1"), driver: "other" })
+    render(
+      <TerminalRowStrip
+        rowId="trow-1"
+        owner={owner}
+        tabs={[tab("a", 0, 1)]}
+        closing={[closing]}
+        activeTerminal="a"
+      />,
+    )
+    fireEvent.click(within(screen.getAllByRole("tab")[1]).getByLabelText("Terminal actions"))
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getByText(/active on another device/i)).toBeTruthy()
+    expect(menu.getByText("Force stop…").closest("[role='menuitem']")?.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(menu.getByText("Force stop…"))
+    expect(openForceStopClosingMock).not.toHaveBeenCalled()
   })
 })

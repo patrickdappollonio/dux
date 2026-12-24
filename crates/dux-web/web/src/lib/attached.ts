@@ -115,7 +115,7 @@ export function attachedEntries(
       : undefined
     const label =
       target.kind === "tab"
-        ? session && tabProseLabel(session.tabs, target.id)
+        ? session && tabProseLabel(session.tabs, target.id, session.closing_tabs)
         : spine?.terminals.find((t) => t.id === target.id)?.label
     return {
       device: deviceLabel(blocker.device),

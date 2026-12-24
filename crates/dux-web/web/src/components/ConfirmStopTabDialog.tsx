@@ -18,7 +18,7 @@ export function ConfirmStopTabDialog() {
     ? session?.tabs.find((t) => t.id === stopTabTarget.tabId)
     : undefined
   const tabLabel =
-    session && tab ? (tabProseLabel(session.tabs, tab.id) ?? tab.provider) : ""
+    session && tab ? (tabProseLabel(session.tabs, tab.id, session.closing_tabs) ?? tab.provider) : ""
   const agentLabel = session ? sessionLabel(session) : ""
   const willDetach = closeDetachesAgent(session, tab)
 

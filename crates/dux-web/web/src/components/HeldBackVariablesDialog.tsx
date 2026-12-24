@@ -36,7 +36,7 @@ export function HeldBackVariablesDialog() {
             <p key={tab.id}>
               {renderProse(
                 heldBackFromTabProse(
-                  tabProseLabel(tabs, tab.id) ?? tab.provider,
+                  tabProseLabel(tabs, tab.id, session.closing_tabs) ?? tab.provider,
                   tab.held_back_variables ?? [],
                 ),
               )}

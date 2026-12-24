@@ -19,6 +19,7 @@ import {
   useDux,
 } from "@/lib/store"
 import { ownerSessionId } from "@/lib/terminalOwner"
+import { closingTerminalsOf, rowClosingTerminals } from "@/lib/closing"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { TerminalOwnerRef } from "@/lib/store"
 
@@ -42,11 +43,17 @@ export function TerminalActionsMenu({
   const editorRoot = editorRootForTarget({ kind: "terminal", terminalId, owner })
   // A terminal just created is on screen before the workspace lists it, and
   // its close confirm has nothing to confirm until then, so Close… waits.
-  const terminals = useDux().spine?.terminals
+  const spine = useDux().spine
+  const terminals = spine?.terminals
   const listed = spineListsTerminal(terminals, terminalId)
-  // Close… closes every tab of a terminal row, through one confirmation.
+  // Close… closes every tab of a terminal row, through one confirmation, its
+  // tabs already closing counted with it.
   const row = terminals?.find((t) => t.id === terminalId)?.row
-  const closeRow = row !== undefined && row.tab_count > 1 ? row.id : null
+  const drawnTabs =
+    row === undefined
+      ? 1
+      : row.tab_count + rowClosingTerminals(closingTerminalsOf(spine), row.id).length
+  const closeRow = row !== undefined && drawnTabs > 1 ? row.id : null
   const sessionId = ownerSessionId(owner)
   const changeReason = usePartChangeReason()(
     sessionId !== null ? { sessionId } : { terminalId },

@@ -195,6 +195,47 @@ export function closeTerminalProse(label: string, tabs: number): Prose {
   return tabs > 1 ? prose`Close all ${tabs} tabs of ${chip(label)}?` : prose`Close ${chip(label)}?`
 }
 
+// A closing terminal or tab's card, its force-stop confirmations and the whole
+// row's close; the terminal UI's sentences in crates/dux-tui/src/app/closing.rs and render.rs.
+
+/** What a closing terminal or tab's card says it waits for. */
+export function closingCardProse(
+  thing: { kind: "terminal"; label: string } | { kind: "tab"; label: string },
+): Prose {
+  return thing.kind === "terminal"
+    ? prose`Terminal ${chip(thing.label)} is closing: dux is waiting for its shell to exit.`
+    : prose`The ${chip(thing.label)} tab is closing: dux is waiting for its program to exit.`
+}
+
+/** The question of a force-stop of closing terminal `label`, and of the other
+ * tabs of its row when it has `tabs` of them. */
+export function forceStopTerminalProse(label: string, tabs: number): Prose {
+  const others = tabs - 1
+  if (others <= 0) return prose`Force-stop terminal ${chip(label)}?`
+  if (others === 1) return prose`Force-stop terminal ${chip(label)} and its other tab?`
+  return prose`Force-stop terminal ${chip(label)} and its other ${others} tabs?`
+}
+
+export function forceStopTerminalWarningProse(): Prose {
+  return prose`It is already closing. dux stops it now instead of waiting for it to exit, and anything still running in it is gone.`
+}
+
+/** The question of a force-stop of closing tab `label` of agent `agent`. */
+export function forceStopTabProse(label: string, agent: string): Prose {
+  return prose`Force-stop the ${chip(label)} tab on ${chip(agent)}?`
+}
+
+export function forceStopTabWarningProse(): Prose {
+  return prose`It is already closing. dux stops its program now instead of waiting for it to exit.`
+}
+
+/** A whole row's close, of the `closing` tabs it force-stops. */
+export function rowClosingTabsProse(closing: number): Prose {
+  return closing === 1
+    ? prose`One of them is already closing; closing the row force-stops it.`
+    : prose`${closing} of them are already closing; closing the row force-stops them.`
+}
+
 export function terminalRunningProse(command: string, tab: string | null): Prose {
   return tab === null
     ? prose`${chip(command)} is running in this terminal and will be killed.`

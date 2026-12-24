@@ -325,6 +325,56 @@ describe("TerminalArea not-found route", () => {
   })
 })
 
+describe("TerminalArea on a terminal or tab that is closing", () => {
+  it("shows a closing terminal's card, which force-stops it, where a link or a close from elsewhere left the view", async () => {
+    mockState = makeState({
+      spine: {
+        ...dormantSpine()!,
+        terminals: [],
+        closing_terminals: [
+          {
+            id: "t9",
+            owner: { kind: "standalone", cwd_label: "~" },
+            label: "Terminal 4",
+            sort_order: 0,
+            created_at: "",
+            row: { id: "trow-1", open_tabs_before: 0 },
+          },
+        ],
+      } as DuxState["spine"],
+      routeNotFound: { kind: "terminal", terminalId: "t9", owner: { kind: "standalone" } },
+    })
+    render(<TerminalArea />)
+    expect(screen.queryByText("Terminal not found")).toBeNull()
+    expect(
+      screen.getAllByText((_, el) =>
+        el?.textContent === "Terminal Terminal 4 is closing: dux is waiting for its shell to exit.",
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getByRole("button", { name: "Force stop…" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Back to agents" })).toBeTruthy()
+  })
+
+  it("shows a closing tab left on screen as its card and mounts no part for it", () => {
+    const spine = dormantSpine()!
+    spine.sessions[0].closing_tabs = [
+      { id: "c3", provider: "codex", label: "codex 2", created_at_ms: 0, open_tabs_before: 2 },
+    ]
+    mockState = makeState({
+      spine,
+      selectedTarget: { kind: "agent", sessionId: "s1", tabId: "c3" },
+      selectedSessionId: "s1",
+    })
+    render(<TerminalArea />)
+    expect(
+      screen.getAllByText((_, el) =>
+        el?.textContent === "The Codex 2 tab is closing: dux is waiting for its program to exit.",
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(document.querySelector('[data-pty="c3"]')).toBeNull()
+  })
+})
+
 describe("TerminalArea terminal not-found route", () => {
   it("says the agent's terminal is gone and opens a new one for that agent", () => {
     mockState = makeState({

@@ -1,3 +1,4 @@
+import { ClosingTabCard } from "@/components/ClosingCard"
 import {
   Suspense,
   useCallback,
@@ -83,7 +84,9 @@ export function AgentStack({
   terminalEpoch: number
 }) {
   const { sessionId, layout, dock, parts: on } = model
-  const hasDock = dock.length > 0
+  const liveDock = dock.length > 0
+  // A dock of closing terminals alone still draws its strip, folded under the agent.
+  const hasDock = liveDock || model.dockClosing.length > 0
   // Non-drivers see the take-over card without dock chrome or divider; parts
   // stay mounted so taking over restores the stack in place.
   const { watched: watching } = useAgentRowWatch(sessionId)
@@ -126,10 +129,12 @@ export function AgentStack({
       <DockStrip
         sessionId={sessionId}
         terminals={dock}
+        closing={model.dockClosing}
         activeTerminal={model.activeTerminal}
         unlisted={model.unlistedTerminal}
-        layout={layout}
-        onLayoutAction={onLayoutAction}
+        // With no terminal running there is no layout to change.
+        layout={liveDock ? layout : undefined}
+        onLayoutAction={liveDock ? onLayoutAction : undefined}
       />
     ) : null
 
@@ -168,7 +173,10 @@ export function AgentStack({
   }
   // Unlike live PTY parts above, cards unmount when folded away (no socket to preserve).
   const showCard = model.tab !== undefined && on.agent && model.agentCard !== null
-  const agentCard = !showCard || model.tab === undefined ? null : model.agentCard === "short" ? (
+  const agentCard =
+    model.closingTab !== undefined && on.agent ? (
+      <ClosingTabCard sessionId={sessionId} tab={model.closingTab} />
+    ) : !showCard || model.tab === undefined ? null : model.agentCard === "short" ? (
     <StoppedAgentShortCard sessionId={sessionId} tab={model.tab} />
   ) : (
     <DormantTabSurface
