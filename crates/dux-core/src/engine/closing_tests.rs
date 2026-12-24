@@ -1396,7 +1396,7 @@ fn a_closing_tab_keeps_its_number_and_so_do_the_tabs_after_it() {
     assert!(
         finals[0]
             .message
-            .starts_with("Closed a Claude tab that was closing."),
+            .starts_with("Closed one Claude tab that was closing."),
         "the open tab now holds its number: {}",
         finals[0].message
     );
@@ -1527,7 +1527,7 @@ fn a_closes_final_names_no_tab_by_a_number_an_open_tab_holds_as_it_ends() {
     assert!(
         finals[0]
             .message
-            .starts_with("Closed a Claude tab that was closing."),
+            .starts_with("Closed one Claude tab that was closing."),
         "{}",
         finals[0].message
     );
@@ -1751,7 +1751,7 @@ fn a_stopped_tabs_close_names_no_tab_by_a_number_an_open_tab_holds() {
         outcome
             .closed
             .message()
-            .starts_with("Closed a stopped Claude tab."),
+            .starts_with("Closed one stopped Claude tab."),
         "{}",
         outcome.closed.message()
     );
@@ -1893,4 +1893,59 @@ fn shared_fixture_strip(fixture: &mut Fixture, strip: &[serde_json::Value]) -> V
         assert!(engine.closing_state(id).is_some(), "{id} is closing");
     }
     ids
+}
+
+#[test]
+fn a_tab_named_by_its_provider_needs_no_article_whatever_the_name_starts_with() {
+    use crate::engine::closing::{ClosedTabWas, FirstPlace, closed_tab_sentence};
+    for provider in ["Opencode", "Claude", "Xcode agent"] {
+        let closing = closed_tab_sentence(
+            None,
+            Some(provider),
+            ClosedTabWas::Closing,
+            FirstPlace::NotFirst,
+        );
+        assert_eq!(
+            closing.message(),
+            format!("Closed one {provider} tab that was closing.")
+        );
+        let stopped = closed_tab_sentence(
+            None,
+            Some(provider),
+            ClosedTabWas::Stopped,
+            FirstPlace::NotFirst,
+        );
+        assert_eq!(
+            stopped.message(),
+            format!("Closed one stopped {provider} tab.")
+        );
+    }
+}
+
+#[test]
+fn a_closing_terminal_is_named_by_its_label_in_the_list_of_who_is_attached() {
+    let mut fixture = fixture(STUBBORN);
+    let engine = &mut fixture.engine;
+    let (id, label) = ready(engine.create_project_terminal("p1", 24, 80), engine);
+    close_terminal(engine, &id);
+    assert!(engine.closing_state(&id).is_some());
+    let blocker = |id: &str| crate::attachments::Blocker {
+        surface: crate::attachments::Surface::Browser,
+        device: None,
+        address: None,
+        verified: true,
+        driving: true,
+        target: crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Terminal,
+            id: id.to_string(),
+            agent: None,
+        },
+    };
+
+    let entries = engine.attached_entries(&[blocker(&id), blocker("term-gone")]);
+
+    assert_eq!(entries[0].target_label, label);
+    assert!(!entries[0].target_is_id);
+    assert_eq!(entries[1].target_label, "term-gone");
+    assert!(entries[1].target_is_id);
 }

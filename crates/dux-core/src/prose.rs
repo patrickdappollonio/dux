@@ -422,6 +422,7 @@ mod tests {
                 "terminal" => TargetKind::Terminal,
                 other => panic!("unknown target kind {other}"),
             },
+            target_is_id: args["target_is_id"].as_bool().unwrap_or(false),
             target_label: s("target_label"),
             agent_label: args["agent_label"].as_str().map(str::to_string),
         })

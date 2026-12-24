@@ -4484,7 +4484,7 @@ mod tests {
             .most_recent_tui()
             .map_or_default(|(_, text)| text);
         assert!(
-            status.starts_with("Closed a Codex tab that was closing.")
+            status.starts_with("Closed one Codex tab that was closing.")
                 && !status.contains("took its place"),
             "the line names the tab that went: {status}"
         );

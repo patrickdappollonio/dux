@@ -11,7 +11,7 @@
 //! around every request it dispatches, and `None` is the terminal UI, whose
 //! own attachments are then the exempt ones.
 
-use super::{Command, Engine};
+use super::{ClosingShell, Command, Engine};
 use crate::attachments::{Attachments, Blocker, Life, Policy, Scope, TargetKind};
 use crate::model::TerminalOwner;
 use crate::wire::WireCommand;
@@ -410,8 +410,13 @@ impl Engine {
                     TargetKind::Terminal => self
                         .companion_terminals
                         .get(&target.id)
-                        .map(|terminal| terminal.label.clone()),
+                        .map(|terminal| terminal.label.clone())
+                        .or_else(|| match self.closing_state(&target.id) {
+                            Some(ClosingShell::Terminal(terminal)) => Some(terminal.label.clone()),
+                            Some(ClosingShell::Tab(_)) | None => None,
+                        }),
                 };
+                let target_is_id = label.is_none();
                 crate::attached_prose::AttachedEntry {
                     device: blocker
                         .device
@@ -422,6 +427,7 @@ impl Engine {
                     verified: blocker.verified,
                     driving: blocker.driving,
                     target_kind: target.kind,
+                    target_is_id,
                     target_label: label.unwrap_or_else(|| target.id.clone()),
                     agent_label: agent.map(super::super::model::AgentSession::display_label),
                 }

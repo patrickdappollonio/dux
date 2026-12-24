@@ -709,7 +709,8 @@ pub(crate) fn changed_files_poll_delay(interval: Duration, last_sweep: Duration)
 }
 
 /// The warning for input a pty's full write queue dropped; `what` is
-/// "the agent " or "the terminal ", followed by its name.
+/// "the agent " for an agent's tab and empty for a terminal, whose name already
+/// says it is one, followed by its name.
 fn dropped_input_status(pty_id: &str, what: &str, name: &str) -> StatusUpdate {
     // Not sticky: the program that stopped reading is still on screen, so the
     // person can see where to look.

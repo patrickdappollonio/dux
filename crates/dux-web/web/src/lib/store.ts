@@ -10173,6 +10173,8 @@ export interface LeftRunning {
   terminals: number
   /** True when the agent itself is not running and only its terminals were left. */
   terminalsOnly?: boolean
+  /** True when `name` is a terminal's id, because nothing names it any more. */
+  nameIsId?: boolean
   device: string | null
   block: RowBlock
   /** Server refusal, with its names as chips when the server sent them, overriding
@@ -10237,6 +10239,16 @@ export function stopAllPlan(s: DuxState): {
   return { agents, terminals: stopped, left }
 }
 
+/** The name a terminal that is not in the live list is left running under: its label
+ * while it is closing, else its id, which says nothing of what it is. */
+export function goneTerminalName(
+  spine: Parameters<typeof closingTerminalOf>[0],
+  id: string,
+): { name: string; nameIsId?: true } {
+  const label = closingTerminalOf(spine, id)?.label
+  return label === undefined ? { name: id, nameIsId: true } : { name: label }
+}
+
 function terminalRowName(terminals: readonly TerminalView[], terminal: TerminalView): string {
   if (terminal.row === undefined) return terminal.label
   return terminalRowTabs(terminals, terminal.row.id)[0]?.label ?? terminal.label
@@ -10295,8 +10307,9 @@ function leftPartProse(part: LeftRunning): ProseSegment[] {
   if (part.terminalsOnly === true) {
     return [`${formatRegularCount(part.terminals, "terminal")} of agent `, chip(part.name)]
   }
-  // A terminal's name says it is a terminal; an agent's does not.
-  const lead = part.kind === "terminal" ? [] : [`${part.kind} `]
+  // A terminal's name says it is a terminal, its id does not; an agent's name
+  // does not.
+  const lead = part.kind === "terminal" && part.nameIsId !== true ? [] : [`${part.kind} `]
   if (part.terminals === 0) return [...lead, chip(part.name)]
   return [
     ...lead,
@@ -10420,7 +10433,9 @@ export async function stopAllRunning(
     left.push({
       kind: "terminal",
       id,
-      name: t === undefined ? id : terminalRowName(terminals, t),
+      ...(t === undefined
+        ? goneTerminalName(state.spine, id)
+        : { name: terminalRowName(terminals, t) }),
       terminals: 0,
       device: null,
       block: "other",

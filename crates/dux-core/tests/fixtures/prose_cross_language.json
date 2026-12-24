@@ -813,6 +813,32 @@
       ]
     },
     {
+      "what": "a browser typing in a terminal nothing names any more, which is told by its id",
+      "sentence": "attached_entry",
+      "args": {
+        "device": "Chrome on macOS",
+        "surface": "browser",
+        "address": null,
+        "verified": true,
+        "driving": true,
+        "target_kind": "terminal",
+        "target_label": "term-7",
+        "target_is_id": true,
+        "agent_label": null
+      },
+      "segments": [
+        {
+          "name": "Chrome on macOS",
+          "quoted": false
+        },
+        ", typing in terminal ",
+        {
+          "name": "term-7",
+          "quoted": false
+        }
+      ]
+    },
+    {
       "what": "the terminal UI with no device label of its own, named by its fixed label",
       "sentence": "attached_entry",
       "args": {

@@ -27,7 +27,7 @@ pub struct FolderProgram {
     /// The session dux started it in, which ties it to the agent tab or
     /// terminal it runs under.
     pub session: crate::process_sessions::ProcessSession,
-    /// What dux started it under ("agent `x`", "project terminal `y`").
+    /// What dux started it under (`agent "x"`, `"Terminal 1" of project "y"`).
     pub under: Option<Prose>,
 }
 
