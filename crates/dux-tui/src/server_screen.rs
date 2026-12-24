@@ -445,7 +445,7 @@ impl ServerStatusScreen {
             urls_version: 0,
             started: Instant::now(),
             last_drawn_secs: 0,
-            view: LogView::new(activity.capacity(), Glyphs::for_config(icons)),
+            view: log_view(&activity, icons),
             activity,
             browsers: 0,
             scroll: LogScroll::default(),
@@ -1222,6 +1222,11 @@ fn log_line(line: &LogLine, theme: &Theme, glyphs: &Glyphs) -> Line<'static> {
         })
         .collect();
     Line::from(spans)
+}
+
+/// The log viewer the screen draws, with the glyphs of `icons`.
+fn log_view(activity: &ActivityRing, icons: crate::theme::IconSet) -> LogView {
+    LogView::new(activity.capacity(), Glyphs::for_config(icons))
 }
 
 /// The marker `glyphs` holds for a line of `tone`.
@@ -2203,21 +2208,19 @@ mod tests {
     fn the_screen_s_log_panel_draws_its_markers_by_the_option() {
         let theme = Theme::default_dark();
         let bindings = RuntimeBindings::from_keys_config(&KeysConfig::default());
-        for (icons, markers) in [
-            (
-                crate::theme::IconSet::Nerd,
-                ["\u{F061}", "\u{F00C}", "\u{F071}", "\u{F467}"],
-            ),
-            (
-                crate::theme::IconSet::Plain,
-                ["\u{279c}", "\u{2713}", "\u{26a0}", "\u{2717}"],
-            ),
+        for (nerd_font_icons, markers) in [
+            (true, ["\u{F061}", "\u{F00C}", "\u{F071}", "\u{F467}"]),
+            (false, ["\u{279c}", "\u{2713}", "\u{26a0}", "\u{2717}"]),
         ] {
             let ring = ActivityRing::new(10);
             for tone in [LogTone::Info, LogTone::Ok, LogTone::Warn, LogTone::Error] {
                 ring.push(LogLine::event("12:00:00", tone, "message"));
             }
-            let mut view = LogView::new(ring.capacity(), Glyphs::for_config(icons));
+            let ui = dux_core::config::UiConfig {
+                nerd_font_icons,
+                ..dux_core::config::UiConfig::default()
+            };
+            let mut view = log_view(&ring, crate::theme::IconSet::from_ui(&ui));
             view.sync(&ring, &theme);
             let mut scroll = LogScroll::default();
             let mut terminal =
@@ -2248,7 +2251,28 @@ mod tests {
             for marker in markers {
                 assert!(
                     rows.iter().any(|row| row.contains(marker)),
-                    "{icons:?}: {marker:?} missing from {rows:?}"
+                    "option {nerd_font_icons}: {marker:?} missing from {rows:?}"
+                );
+            }
+            let other = if nerd_font_icons {
+                [
+                    Glyphs::PLAIN.log_info,
+                    Glyphs::PLAIN.log_ok,
+                    Glyphs::PLAIN.log_warn,
+                    Glyphs::PLAIN.log_error,
+                ]
+            } else {
+                [
+                    Glyphs::NERD.log_info,
+                    Glyphs::NERD.log_ok,
+                    Glyphs::NERD.log_warn,
+                    Glyphs::NERD.log_error,
+                ]
+            };
+            for marker in other {
+                assert!(
+                    !rows.iter().any(|row| row.contains(marker)),
+                    "option {nerd_font_icons}: the other set's {marker:?} is drawn in {rows:?}"
                 );
             }
         }

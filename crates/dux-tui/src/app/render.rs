@@ -2655,11 +2655,7 @@ impl App {
     /// The icon set the live `[ui] nerd_font_icons` value selects, read on every call
     /// so a palette toggle or config reload takes effect on the next frame.
     pub(crate) fn glyphs(&self) -> &'static crate::theme::Glyphs {
-        crate::theme::Glyphs::for_config(if self.engine.config.ui.nerd_font_icons {
-            crate::theme::IconSet::Nerd
-        } else {
-            crate::theme::IconSet::Plain
-        })
+        crate::theme::Glyphs::for_config(crate::theme::IconSet::from_ui(&self.engine.config.ui))
     }
 
     fn agent_row_cues(&self, session: &AgentSession) -> AgentRowCues {
@@ -22614,6 +22610,57 @@ mod tests {
         );
     }
 
+    /// The pin on the first tab is the chosen set's, drawn inside that tab
+    /// whichever set is on.
+    #[test]
+    fn the_first_tab_wears_the_pin_of_the_set_in_use() {
+        for (nerd, pin, other) in [
+            (
+                false,
+                crate::theme::Glyphs::PLAIN.pin,
+                crate::theme::Glyphs::NERD.pin,
+            ),
+            (
+                true,
+                crate::theme::Glyphs::NERD.pin,
+                crate::theme::Glyphs::PLAIN.pin,
+            ),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.engine.config.ui.nerd_font_icons = nerd;
+            let session_id = app.engine.sessions[0].id.clone();
+            seed_render_tab(&mut app, &session_id, "tab-claude", "claude", 1);
+            app.set_focused_tab(&session_id, &session_id);
+            let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+            let (label, _) = folder_strip_focus_cells(&mut app, 80, FocusState::Focused);
+            let at = |glyph: &str| -> Vec<usize> {
+                label
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (symbol, _, _))| symbol == glyph)
+                    .map(|(x, _)| x)
+                    .collect()
+            };
+            assert!(
+                at(other).is_empty(),
+                "nerd={nerd}: the other set's pin is drawn"
+            );
+            let pins = at(pin);
+            assert_eq!(pins.len(), 1, "nerd={nerd}: one pin expected: {label:?}");
+            let first = app
+                .agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == &slot_id)
+                .map(|(_, rect)| *rect)
+                .expect("the first tab is drawn");
+            assert!(
+                usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
+                "nerd={nerd}: the pin sits inside the first tab (rect {first:?}): {pins:?}"
+            );
+        }
+    }
+
     /// A squeezed first tab still shows its pin: the pin slot is part of the
     /// chrome the squeeze keeps.
     #[test]
@@ -27887,6 +27934,54 @@ mod tests {
             rendered.contains("rust-analyzer"),
             "the real subprocess must render in the breakdown: {rendered}"
         );
+    }
+
+    /// A resource row with a breakdown starts with its set's disclosure mark,
+    /// a space and its label, collapsed or expanded, whichever set is on.
+    #[test]
+    fn resource_monitor_rows_start_with_the_sets_disclosure_mark() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for (nerd, glyphs) in [
+            (false, &crate::theme::Glyphs::PLAIN),
+            (true, &crate::theme::Glyphs::NERD),
+        ] {
+            for (open, mark, other) in [
+                (false, glyphs.monitor_collapsed, glyphs.monitor_expanded),
+                (true, glyphs.monitor_expanded, glyphs.monitor_collapsed),
+            ] {
+                let mut app = test_app(default_bindings());
+                app.engine.config.ui.nerd_font_icons = nerd;
+                let mut expanded = HashSet::new();
+                if open {
+                    expanded.insert(200u32);
+                }
+                let rows = [tree_row()];
+                let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+                terminal
+                    .draw(|frame| {
+                        app.render_resource_monitor(frame, &rows, 0, 0, &expanded, CpuWindow::Full);
+                    })
+                    .expect("render frame");
+                let buf = terminal.backend().buffer();
+                let lines: Vec<String> = (0..buf.area.height)
+                    .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                    .collect();
+                let row = lines
+                    .iter()
+                    .find(|line| line.contains("Agent (claude): tree-branch"))
+                    .expect("the row is drawn");
+                assert!(
+                    row.contains(&format!("{mark} Agent (claude): tree-branch")),
+                    "nerd={nerd} open={open}: {row:?}"
+                );
+                assert!(
+                    !lines.iter().any(|line| line.contains(other)),
+                    "nerd={nerd} open={open}: the other state's mark is drawn"
+                );
+            }
+        }
     }
 
     /// The root is in its own breakdown so the rows sum to the parent total.

@@ -7,6 +7,7 @@ use ratatui::prelude::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::config::DuxPaths;
+use dux_core::serve_log::LogTone;
 use dux_core::theme::DEFAULT_THEME_NAME;
 pub(crate) use dux_core::theme::{ThemeListing, discover_available};
 
@@ -200,6 +201,18 @@ pub enum IconSet {
     /// The default set, which needs no special font.
     Plain,
 }
+impl IconSet {
+    /// The set `[ui] nerd_font_icons` selects: the one place the option's value
+    /// becomes a set, for the terminal UI and the server screen alike.
+    pub const fn from_ui(ui: &dux_core::config::UiConfig) -> IconSet {
+        if ui.nerd_font_icons {
+            IconSet::Nerd
+        } else {
+            IconSet::Plain
+        }
+    }
+}
+
 impl Glyphs {
     /// The default set: plain Unicode a stock terminal font carries.
     pub(crate) const PLAIN: Glyphs = Glyphs {
@@ -242,12 +255,11 @@ impl Glyphs {
         checkbox_checked: "x",
         checkbox_unchecked: " ",
         checkbox_close: "]",
-        // U+279C HEAVY ROUND-TIPPED RIGHTWARDS ARROW, U+2713 CHECK MARK,
-        // U+26A0 WARNING SIGN, U+2717 BALLOT X: what `dux server` prints.
-        log_info: "\u{279C}",
-        log_ok: "\u{2713}",
-        log_warn: "\u{26A0}",
-        log_error: "\u{2717}",
+        // What `dux server` prints, from the one place that decides it.
+        log_info: LogTone::Info.glyph(),
+        log_ok: LogTone::Ok.glyph(),
+        log_warn: LogTone::Warn.glyph(),
+        log_error: LogTone::Error.glyph(),
     };
 
     /// The opt-in Nerd Font set, each codepoint named after its entry in the
@@ -258,8 +270,7 @@ impl Glyphs {
         project: "\u{F401}",
         // nf-fa-star
         standalone: "\u{F005}",
-        // The plain arrow: no Nerd icon outside Material Design, which fonts
-        // patched before Nerd Fonts 3 lack, draws this shape.
+        // The plain arrow: the owner chose to keep it for this mark.
         owned_by: "\u{21B3}",
         // nf-oct-git_pull_request
         pull_request: "\u{F407}",
@@ -1281,7 +1292,7 @@ mod tests {
         }
         let plain = Glyphs::PLAIN.all();
         for (index, (name, glyph)) in Glyphs::NERD.all().into_iter().enumerate() {
-            // No Nerd icon outside Material Design, which Nerd Fonts 2 lacks, draws this arrow.
+            // The owner chose the plain arrow for this mark.
             if name != "owned_by" {
                 assert_ne!(glyph, plain[index].1, "nerd {name} matches the plain glyph");
             }

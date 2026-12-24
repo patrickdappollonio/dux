@@ -28,10 +28,13 @@ mod tui_color;
 
 pub(crate) use config_saver::TuiConfigSurface;
 
-pub use server_screen::{ServerScreenTick, ServerStatusScreen, restore_terminal};
+/// Which icon set `[ui] nerd_font_icons` selects, so the binary hands the server
+/// status screen the set the terminal UI draws.
+pub use theme::IconSet;
+
 /// Server status screen the binary shows while serving after a TUI↔server
 /// flip; re-exported so `crates/dux/src/main.rs` can drive it as a tick.
-pub use theme::IconSet;
+pub use server_screen::{ServerScreenTick, ServerStatusScreen, restore_terminal};
 
 /// Register the fully-commented config renderer with `dux-core`, so every
 /// surface that creates `config.toml` writes the documented template.

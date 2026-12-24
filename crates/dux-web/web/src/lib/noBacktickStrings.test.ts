@@ -157,6 +157,11 @@ const ALLOWED: { file: string; line: string; reason: string }[] = [
     line: '? "This run of dux was started with `--no-tailscale`, so the Tailscale address stays unbound however this is set. Your choice is saved and used the next time dux starts without that flag."',
     reason: "A setting's lock note, drawn through renderInlineCode in the Settings dialog.",
   },
+  {
+    file: "lib/settingsDescriptors.ts",
+    line: "\"In the terminal app, draw icons (the project mark, the standalone star, the pull-request mark, warnings, the header chips) from a Nerd Font instead of plain Unicode. It also draws the first tab's pin, a bell on an agent that needs you and a cross on one that failed, an icon for each kind of status line message, Nerd checkboxes and radio choices, and the markers on the server screen's log lines (what `dux server` prints to a terminal or a log file stays plain). Off by default. It needs a Nerd Font set as your terminal's font, or the icons show as empty boxes. The web UI draws its own icons and is unaffected.\",",
+    reason: "A setting's description, drawn through renderInlineCode in the Settings dialog.",
+  },
 ]
 
 describe("a browser-written string holds a backtick only as dux's own fixed copy or code", () => {
