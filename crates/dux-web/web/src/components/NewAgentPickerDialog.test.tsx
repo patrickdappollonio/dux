@@ -527,12 +527,70 @@ describe("NewAgentPickerDialog", () => {
       expect(openCreateAgent).not.toHaveBeenCalled()
     })
 
-    it("keeps a project another device adds at the bottom when the button was never pressed", () => {
+    it("keeps a project another device adds at the bottom, with Enter doing nothing, when the button was never pressed", () => {
       mockState = stateWith(["acme", "beta"])
       const { rerender } = render(<NewAgentPickerDialog />)
       mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
       rerender(<NewAgentPickerDialog />)
       expectRows(["acme", "beta", "gamma"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+    })
+
+    // The count the dialog takes is the one at the first press, so the project
+    // the first add made still counts when the button is pressed again.
+    it("keeps the first press's count when the button is pressed again", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      pressAddDoor()
+      expectRows(["gamma", "acme", "beta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
+    })
+
+    it("gives a second add from the same dialog the view and the keyboard after the highlight moved", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "ArrowDown" })
+      pressAddDoor()
+      const scrolled: Element[] = []
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this)
+      }
+      try {
+        mockState = stateWith(["acme", "beta", "gamma", "delta"], {
+          projectAddsSent: 2,
+          projectAddMade: { add: 2, id: "id-delta" },
+        })
+        rerender(<NewAgentPickerDialog />)
+        expectRows(["delta", "acme", "beta", "gamma"])
+        expect(scrolled.at(-1)?.textContent).toContain("delta")
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView
+      }
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-delta")
+    })
+
+    it("clears a filter typed before the button, so the project the add made shows first with the keyboard on it", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      const field = screen.getByLabelText("Search projects") as HTMLInputElement
+      fireEvent.change(field, { target: { value: "ac" } })
+      expectRows(["acme"])
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expect(field.value).toBe("")
+      expectRows(["gamma", "acme", "beta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
     })
 
     // The add dialog gives the keyboard back to what had it when it opened.
@@ -554,6 +612,24 @@ describe("NewAgentPickerDialog", () => {
       } finally {
         other.remove()
       }
+    })
+
+    // A finger's keyboard would rise with the field's focus.
+    it("leaves the keyboard down under a coarse pointer as the add dialog opens", () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(pointer: coarse)",
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+      mockState = stateWith(["acme", "beta"])
+      render(<NewAgentPickerDialog />)
+      // The dialog knows its field once the field has had focus.
+      const field = screen.getByLabelText("Search projects")
+      field.focus()
+      const door = screen.getByRole("button", { name: "Add a new project…" })
+      door.focus()
+      fireEvent.click(door)
+      expect(document.activeElement).toBe(door)
     })
 
     it("scrolls the new first row into view", () => {

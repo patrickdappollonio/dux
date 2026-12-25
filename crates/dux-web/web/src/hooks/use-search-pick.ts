@@ -17,7 +17,8 @@ export function useSearchPick<T>({
   keyOf: (item: T) => string
   onPick: (item: T) => void
   /** The row the keyboard starts on while the query is empty, where no row is
-   * otherwise active; an arrow key or a typed query takes over from it. */
+   * otherwise active; an arrow key or a typed query takes over from it, and a
+   * new pin takes over from an arrow key. */
   pinnedKey?: string | null
 }) {
   const baseId = React.useId()
@@ -28,9 +29,10 @@ export function useSearchPick<T>({
     query: string
     key: string | null
     scroll: number
-  }>({ query, key: null, scroll: 0 })
-  if (nav.query !== query) {
-    setNav({ query, key: null, scroll: nav.scroll + 1 })
+    pinned: string | null
+  }>({ query, key: null, scroll: 0, pinned: pinnedKey })
+  if (nav.query !== query || nav.pinned !== pinnedKey) {
+    setNav({ query, key: null, scroll: nav.scroll + 1, pinned: pinnedKey })
   }
   const wanted = nav.key ?? (query.trim() === "" ? pinnedKey : null)
   const found =
@@ -61,7 +63,7 @@ export function useSearchPick<T>({
 
   function move(by: 1 | -1) {
     const next = items[Math.max(0, Math.min(index + by, items.length - 1))]!
-    setNav({ query, key: keyOf(next), scroll: nav.scroll + 1 })
+    setNav({ query, key: keyOf(next), scroll: nav.scroll + 1, pinned: pinnedKey })
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {

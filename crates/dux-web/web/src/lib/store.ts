@@ -565,8 +565,8 @@ export interface DuxState {
   addProjectOpen: boolean
   /** Adds the add-project dialog has sent, counted as each is sent. */
   projectAddsSent: number
-  /** The project the latest of those adds to name what it made added, with
-   * that add's count; null until one does. */
+  /** The project made by the latest of those adds that named one, and the
+   * count of that add; null until an add names one. */
   projectAddMade: { add: number; id: string } | null
   cloneProject: CloneProjectForm | null
   // Shares the `browse*` fields with the add-project picker.
@@ -7533,7 +7533,7 @@ async function followProjectAdd(add: number, opId: string): Promise<void> {
       const view = await projectsApi.operation(opId, CLONE_RECORD_WAIT_SECONDS)
       failures = 0
       const made = Array.isArray(view.created) ? view.created[0] : undefined
-      if (made !== undefined) {
+      if (made !== undefined && view.state !== "failed") {
         noteProjectAddMade(add, made)
         return
       }

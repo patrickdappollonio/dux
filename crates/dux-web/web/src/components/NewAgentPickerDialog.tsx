@@ -139,6 +139,13 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   })
 
   const search = useProjectSearch(rows, onProjectRow, addedId)
+  // A filter typed before the add would hide the project it made, so it is
+  // cleared as that project first shows.
+  const [clearedFor, setClearedFor] = useState<string | null>(null)
+  if (addedId !== null && addedId !== clearedFor) {
+    setClearedFor(addedId)
+    search.setQuery("")
+  }
   const unavailableReason = workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const addProject: ModalDoor = {
     label: "Add a new project…",

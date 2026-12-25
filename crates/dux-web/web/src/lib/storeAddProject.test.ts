@@ -384,7 +384,8 @@ describe("add-project slice", () => {
       mod.openNewAgentPicker()
       mod.initProject("/home/u/plain", "Plain")
       await vi.waitFor(() => expect(heldRecordReads).toHaveLength(1))
-      endAddRecord({ state: "failed", created: [] })
+      // A record that names a project, for its state to be what keeps it out.
+      endAddRecord({ state: "failed", created: ["p-ghost"] })
       await tick()
       await tick()
       expect(mod.getSnapshot().projectAddMade).toBeNull()
