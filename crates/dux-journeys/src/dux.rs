@@ -16,6 +16,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 use crate::client::{Client, Response, parse_raw_response};
 use crate::container::{identity, labelled, loopback_publish};
 use crate::image::{JourneyNetwork, Reaper, dux_binary, journey_image};
+use crate::processes::{PS_COLUMNS, Running, lock_holder, parse_listing, programs_started_by};
 use crate::util::{LogBuffer, eventually, shell_quote, suffix};
 use crate::{DUX_PORT, TAILNET_IP, TAILNET_PEER_IP};
 
@@ -568,10 +569,32 @@ impl Dux {
         .await;
     }
 
-    /// The process id of the running `dux`, if one is running.
+    /// The process id of the running `dux`, if one is running: the one its lock
+    /// file names, when that process is alive and is a `dux`. A short-lived `dux`
+    /// command run by `exec` is never the one under test.
     pub async fn dux_pid(&self) -> Option<u32> {
-        let run = self.exec("pgrep -x dux | head -1").await;
-        run.stdout.trim().parse().ok()
+        let lock = self.exec("cat \"$DUX_HOME/dux.lock\" 2>/dev/null").await;
+        let pid = lock_holder(&lock.stdout)?;
+        let name = self
+            .exec(&format!("cat /proc/{pid}/comm 2>/dev/null"))
+            .await;
+        (name.stdout.trim() == "dux").then_some(pid)
+    }
+
+    /// Every process in the terminal session of each program the running dux
+    /// started, with its parent and session.
+    ///
+    /// # Panics
+    ///
+    /// When dux is not running.
+    pub async fn started_programs(&self) -> Vec<Running> {
+        let dux = self.dux_pid().await.expect("dux is running");
+        programs_started_by(&self.processes().await, dux)
+    }
+
+    /// Every process in the container.
+    pub async fn processes(&self) -> Vec<Running> {
+        parse_listing(&self.exec_ok(&format!("ps -eo {PS_COLUMNS}")).await)
     }
 
     /// Stop the dux process inside the container with SIGTERM and wait for the

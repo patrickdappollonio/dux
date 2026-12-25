@@ -12,6 +12,7 @@ pub mod client;
 pub mod container;
 pub mod dux;
 pub mod image;
+pub mod processes;
 pub mod run;
 pub mod sidecars;
 pub mod util;
