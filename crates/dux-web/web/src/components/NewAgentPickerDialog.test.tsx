@@ -569,11 +569,30 @@ describe("NewAgentPickerDialog", () => {
           projectAddMade: { add: 2, id: "id-delta" },
         })
         rerender(<NewAgentPickerDialog />)
-        expectRows(["delta", "acme", "beta", "gamma"])
+        expectRows(["delta", "gamma", "acme", "beta"])
         expect(scrolled.at(-1)?.textContent).toContain("delta")
       } finally {
         delete (Element.prototype as Partial<Element>).scrollIntoView
       }
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-delta")
+    })
+
+    // Every project this dialog's adds made stays above the rows it opened
+    // with, the newest first, so an earlier one is not lost to a later add.
+    it("keeps every project the dialog's adds made at the top, newest first", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma", "delta"], {
+        projectAddsSent: 2,
+        projectAddMade: { add: 2, id: "id-delta" },
+      })
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["delta", "gamma", "acme", "beta"])
       pressEnter()
       expect(openCreateAgent).toHaveBeenCalledWith("id-delta")
     })

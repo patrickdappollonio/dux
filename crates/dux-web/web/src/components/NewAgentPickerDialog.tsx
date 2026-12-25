@@ -86,21 +86,26 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   // pressed: a project a later add says it made is the person's, shown first
   // once it is in the list.
   const [addsBefore, setAddsBefore] = useState<number | null>(null)
+  // Every project the person's adds made, newest first; each stays above the
+  // rows the dialog opened with.
+  const [madeIds, setMadeIds] = useState<string[]>([])
   const made = projectAddMade
-  const addedId =
+  if (
     addsBefore !== null &&
     made !== null &&
     made.add > addsBefore &&
-    candidates.some((project) => project.id === made.id)
-      ? made.id
-      : null
+    !madeIds.includes(made.id)
+  ) {
+    setMadeIds([made.id, ...madeIds])
+  }
+  const addedId = madeIds.find((id) => candidates.some((project) => project.id === id)) ?? null
   const projects = useMemo(
     () =>
       applyFrozenOrder(
-        addedId === null ? frozenIds : [addedId, ...frozenIds.filter((id) => id !== addedId)],
+        [...madeIds, ...frozenIds.filter((id) => !madeIds.includes(id))],
         candidates,
       ),
-    [frozenIds, candidates, addedId],
+    [frozenIds, candidates, madeIds],
   )
   const searchField = useRef<HTMLInputElement | null>(null)
 
