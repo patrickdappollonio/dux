@@ -7,7 +7,7 @@ import {
   linkReleaseOpens,
 } from "@/lib/termkeys"
 import { isInGateLayer, onGateUp } from "@/lib/gateLayer"
-import { linkifierElement, primeLinkHover } from "@/lib/termlink"
+import { isLinkProbe, linkifierElement, primeLinkHover } from "@/lib/termlink"
 import { isDuxReplay } from "@/lib/termreplay"
 
 import { DRAG_THRESHOLD_PX } from "./constants"
@@ -35,8 +35,9 @@ export type LinkPress = {
   attach: (container: Element) => void
   // Monotonic count of opened links, read by the touch tap probe.
   activations: () => number
-  // Whether the primary press in progress is one this machine swallowed on a link.
-  pressClaimed: () => boolean
+  // Whether this machine swallows the press `event` on a link, the same answer
+  // before its own listener has run as after.
+  claims: (event: MouseEvent) => boolean
   // Drops the swallowed press, so its release opens nothing (the press became a drag).
   forgetPress: () => void
   dispose: () => void
@@ -70,6 +71,44 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
   // Under mouse tracking, xterm binds drag/release reporters inside mousedown,
   // so swallowing mousedown in capture phase suppresses the whole report pair.
   let inFlight: { uri: string; x: number; y: number; open: boolean } | null = null
+  type Claim = { uri: string; open: boolean }
+  // Decided once per press, as priming the hover replays events at the screen
+  // and the drag selection asks too.
+  const claimed = new WeakMap<MouseEvent, Claim | null>()
+  const claimFor = (e: MouseEvent): Claim | null => {
+    const known = claimed.get(e)
+    if (known !== undefined) return known
+    const claim = decideClaim(e)
+    claimed.set(e, claim)
+    return claim
+  }
+  const decideClaim = (e: MouseEvent): Claim | null => {
+    if (isDuxReplay(e) || e.button !== 0) return null
+    if (term().modes.mouseTrackingMode === "none") return null
+    // Resolve hover synchronously at press time: the buffer may have scrolled
+    // under a still pointer, or this click may precede any mousemove.
+    primeLinkHover(linkifierElement(term().element), e.clientX, e.clientY)
+    const uri = hoveredLinkUri
+    const decision = linkPressAction(
+      {
+        button: e.button,
+        detail: e.detail,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+      },
+      {
+        hoveredUri: uri,
+        mouseTracking: true,
+        hyperlinks: deps.hyperlinks(),
+        isMac,
+        dragSelects: deps.dragSelects(),
+      },
+    )
+    if (!decision.suppress || uri === null) return null
+    return { uri, open: decision.open }
+  }
   let outsideReleaseWatch: ((e: MouseEvent) => void) | null = null
   let stopGateReset: (() => void) | null = null
   const disarmOutsideRelease = () => {
@@ -100,33 +139,12 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
     // Reset any prior in-flight press in case its mouseup was never delivered.
     inFlight = null
     disarmOutsideRelease()
-    if (term().modes.mouseTrackingMode === "none") return
-    // Resolve hover synchronously at press time: the buffer may have scrolled
-    // under a still pointer, or this click may precede any mousemove.
-    primeLinkHover(linkifierElement(term().element), e.clientX, e.clientY)
-    const uri = hoveredLinkUri
-    const decision = linkPressAction(
-      {
-        button: e.button,
-        detail: e.detail,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        shiftKey: e.shiftKey,
-        altKey: e.altKey,
-      },
-      {
-        hoveredUri: uri,
-        mouseTracking: true,
-        hyperlinks: deps.hyperlinks(),
-        isMac,
-        dragSelects: deps.dragSelects(),
-      },
-    )
-    if (!decision.suppress || uri === null) return
+    const claim = claimFor(e)
+    if (claim === null) return
     e.stopPropagation()
     // Mirror xterm's skipped mousedown preventDefault() so dragging does not select DOM text.
     e.preventDefault()
-    inFlight = { uri, x: e.clientX, y: e.clientY, open: decision.open }
+    inFlight = { uri: claim.uri, x: e.clientX, y: e.clientY, open: claim.open }
     armOutsideRelease()
     // Swallowing mousedown skips xterm's focus(), so focus the terminal here.
     term().focus()
@@ -175,6 +193,9 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
   return {
     linkHandler: {
       activate: (event, uri) => {
+        // Under tracking this machine opens every link click and xterm misses those presses, so
+        // its own activation pairs a release with an older press; only the touch probe opens here.
+        if (term().modes.mouseTrackingMode !== "none" && !isLinkProbe(event)) return
         openLink(event, uri)
       },
       hover: (_event, uri) => {
@@ -200,7 +221,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
       el.addEventListener("mouseup", onLinkReleaseCapture as EventListener, true)
     },
     activations: () => linkActivations,
-    pressClaimed: () => inFlight !== null,
+    claims: (e) => claimFor(e) !== null,
     forgetPress: () => {
       inFlight = null
       disarmOutsideRelease()

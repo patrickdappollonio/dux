@@ -88,6 +88,24 @@ vi.mock("@xterm/xterm", async (importOriginal) => {
   }
   return { ...actual, Terminal: RecordingTerminal }
 })
+// Set by one test to attach the link handling's listeners after the drag
+// selection's, the reverse of the pane's own order.
+let linksAttachLast = false
+vi.mock("./terminal/linkPress", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./terminal/linkPress")>()
+  return {
+    ...actual,
+    createLinkPress: (deps: Parameters<typeof actual.createLinkPress>[0]) => {
+      const links = actual.createLinkPress(deps)
+      const attach = links.attach
+      links.attach = (el) => {
+        if (linksAttachLast) queueMicrotask(() => attach(el))
+        else attach(el)
+      }
+      return links
+    },
+  }
+})
 // dux would let every hint show; the page's own once-per-load latch is what these tests watch.
 vi.mock("@/lib/hintsApi", () => ({ hintsApi: { claim: async () => true } }))
 const notifyInfoMock = vi.fn()
@@ -803,6 +821,41 @@ describe("a plain drag under a mouse-tracking app", () => {
     const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
     await send(screen, ev("mousedown", 302, 100, { button: 2, buttons: 2 }))
     expect(sentBytes(sock)).toBe("\x1b[<2;38;6M")
+    await send(screen, ev("mouseup", 302, 100, { button: 2 }))
+  })
+
+  // The left button's release reaches xterm as dux's replay; xterm takes a
+  // release with no button left down as the end of every press it reported.
+  it("keeps another button held through a click, so its release still reaches the program", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(
+      screen,
+      ev("mousedown", 302, 100, { button: 1, buttons: 4 }),
+      ev("mousedown", 302, 100, { buttons: 5 }),
+      ev("mouseup", 302, 100, { buttons: 4 }),
+      ev("mouseup", 302, 100, { button: 1, buttons: 0 }),
+    )
+    expect(sentBytes(sock)).toBe(
+      "\x1b[<1;38;6M\x1b[<0;38;6M\x1b[<0;38;6m\x1b[<1;38;6m",
+    )
+  })
+
+  // The default encoding again: xterm clears nothing for a report there, so
+  // dux does, for whatever reaches the program and not only a main-button click.
+  it("drops dux's selection when another button's report goes to the program", async () => {
+    const { screen, sock, term } = await mountLinkPane({
+      mouseTracking: true,
+      after: `${ROW_TWO}\x1b[?1006l`,
+    })
+    await dragHello(screen)
+    expect(term.getSelection()).toBe("hello")
+    await send(
+      screen,
+      ev("mousedown", 302, 100, { button: 2, buttons: 2 }),
+      ev("mouseup", 302, 100, { button: 2 }),
+    )
+    expect(sentBytes(sock)).toContain("\x1b[M")
+    expect(term.getSelection()).toBe("")
   })
 
   // A press dux held sent the program nothing, so losing it sends nothing; a
@@ -839,6 +892,94 @@ describe("a plain drag under a mouse-tracking app", () => {
     expect(sentBytes(sock)).toBe("")
   })
 
+  // xterm's own link handling remembers the link under the last press it saw;
+  // dux keeps the presses of these drags from it, so that memory is stale.
+  it.each([
+    ["a right click", { button: 2, buttons: 2 }],
+    ["a middle click", { button: 1, buttons: 4 }],
+  ])("opens nothing for a drag inside a link after %s on it", async (_name, button) => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0 }),
+      ev("mousedown", 1, 5, button),
+      ev("mouseup", 1, 5, { ...button, buttons: 0 }),
+    )
+    expect(sentBytes(sock)).not.toBe("")
+    sock.sendInput.mockClear()
+    await send(screen, ev("mousedown", 1, 5), ev("mousemove", 25, 5), ev("mouseup", 25, 5))
+    expect(term.getSelection()).not.toBe("")
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(sentBytes(sock)).toBe("")
+  })
+
+  it("opens nothing for a drag inside a link clicked before the program took the mouse", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: false })
+    await clickAt(screen, ...ON_LINK)
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      sock.bytesCb?.(new TextEncoder().encode(MOUSE_TRACKING_ON))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await send(screen, ev("mousedown", 1, 5), ev("mousemove", 25, 5), ev("mouseup", 25, 5))
+    expect(term.getSelection()).not.toBe("")
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(sentBytes(sock)).toBe("")
+  })
+
+  // The modifier gives a drag to the program wherever it starts; a click on a
+  // link stays the link's, so the press waits until the pointer moves.
+  it("sends a drag that starts on a link under the force-selection modifier to the program", async () => {
+    const { screen, sock, term } = await mountLinkPane({
+      mouseTracking: true,
+      after: "\x1b[?1002h",
+    })
+    const shift = { shiftKey: true }
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0, ...shift }),
+      ev("mousedown", 1, 5, shift),
+      ev("mousemove", 25, 5, shift),
+      ev("mouseup", 25, 5, shift),
+    )
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;1M\x1b[<32;4;1M\x1b[<0;4;1m")
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(term.getSelection()).toBe("")
+  })
+
+  // On a tablet that reports itself as an iPad, xterm forces its selection with
+  // Shift as on any other machine that is not a Mac, though dux's own modifier
+  // there is Option.
+  it("selects a plain drag on a device that reports itself as an iPad", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("iPad")
+    try {
+      const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+      await dragHello(screen)
+      expect(term.getSelection()).toBe("hello")
+      expect(sentBytes(sock)).toBe("")
+    } finally {
+      platform.mockRestore()
+    }
+  })
+
+  // The pane attaches the link handling first; here its listeners go on after
+  // the drag selection's, and a click and a drag on a link come out the same.
+  it("handles a link the same when the link handling is attached last", async () => {
+    linksAttachLast = true
+    try {
+      const { screen, sock, term } = await mountLinkPane({ mouseTracking: true })
+      await clickAt(screen, ...ON_LINK)
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(sentBytes(sock)).toBe("")
+      await send(screen, ev("mousedown", 1, 5), ev("mousemove", 33, 5), ev("mouseup", 33, 5))
+      expect(term.getSelection()).toBe("link")
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(sentBytes(sock)).toBe("")
+    } finally {
+      linksAttachLast = false
+    }
+  })
+
   it("opens a link clicked under the force-selection modifier and sends nothing", async () => {
     const { screen, sock } = await mountLinkPane({ mouseTracking: true })
     await clickAt(screen, ...ON_LINK, { shiftKey: true })
@@ -861,6 +1002,7 @@ describe("a plain drag under a mouse-tracking app", () => {
     await rerender()
     await send(screen, ev("mousedown", 302, 100))
     expect(sentBytes(sock)).toBe("\x1b[<0;38;6M")
+    await send(screen, ev("mouseup", 302, 100))
   })
 
   it("leaves a drag to xterm's own selection when the program does not track the mouse", async () => {

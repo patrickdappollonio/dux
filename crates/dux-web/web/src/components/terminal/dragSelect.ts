@@ -2,6 +2,7 @@
 // reaches xterm whole on release, and a drag becomes xterm's own forced selection.
 import type { Terminal } from "@xterm/xterm"
 
+import { xtermForcesSelectionWithOption } from "@/lib/platform"
 import { mousePressRoute } from "@/lib/termkeys"
 import { isDuxReplay, markDuxReplay } from "@/lib/termreplay"
 
@@ -11,9 +12,9 @@ import type { LinkPress } from "./linkPress"
 
 type DragSelectDeps = {
   term: Terminal
-  // The pane; its link machine's capture listener on it was added first and runs first.
   container: HTMLElement
-  links: Pick<LinkPress, "pressClaimed" | "forgetPress">
+  links: Pick<LinkPress, "claims" | "forgetPress">
+  // Which modifier sends a drag to the program: Option on a Mac, Shift elsewhere.
   isMac: boolean
   enabled: () => boolean
   pointerType: () => string
@@ -23,9 +24,9 @@ type Point = { x: number; y: number }
 
 type Gesture =
   | { kind: "idle" }
-  // A plain press nothing has been sent for yet; `onLink` when the link
-  // machine swallowed it, which then decides a click itself.
-  | { kind: "held"; press: MouseEvent; at: Point; onLink: boolean }
+  // A press nothing has been sent for yet; on a link the link machine decides a
+  // click itself, and `drag` is what a move past the threshold makes of it.
+  | { kind: "held"; press: MouseEvent; at: Point; onLink: boolean; drag: "select" | "program" }
   // A press under the modifier, sent to the program; its moves and release
   // follow with the modifier taken off.
   | { kind: "program"; at: Point }
@@ -56,9 +57,14 @@ function replay(type: string, source: MouseEvent, over: MouseEventInit = {}): Mo
 export function attachDragSelect(deps: DragSelectDeps): Disposable {
   const { term, container, links, isMac } = deps
   let gesture: Gesture = { kind: "idle" }
-  // The modifier xterm reads as forcing its selection (Option on a Mac, Shift
-  // elsewhere), cleared from what the program is sent.
-  const withoutModifier: MouseEventInit = isMac ? { altKey: false } : { shiftKey: false }
+  // xterm's own Mac test, which can differ from `isMac` on an iPad or iPhone.
+  const xtermOption = xtermForcesSelectionWithOption()
+  // What the program is sent carries neither the modifier that sent it nor the
+  // one xterm would take for forcing its selection.
+  const withoutModifier: MouseEventInit = {
+    ...(isMac ? { altKey: false } : { shiftKey: false }),
+    ...(xtermOption ? { altKey: false } : { shiftKey: false }),
+  }
 
   // Dispatched at xterm's root element: its mouse reporting and its selection
   // listen there, its link detection one level down does not.
@@ -93,42 +99,51 @@ export function attachDragSelect(deps: DragSelectDeps): Disposable {
     })
     if (route === "leave") return
     const at = { x: e.clientX, y: e.clientY }
-    if (links.pressClaimed()) {
-      // A press under the modifier on a link stays the link machine's alone.
-      if (route === "hold") arm({ kind: "held", press: e, at, onLink: true })
+    const drag = route === "hold" ? "select" : "program"
+    if (links.claims(e)) {
+      // A click on a link stays the link machine's, so even a press under the
+      // modifier waits for the pointer to move before the program gets it.
+      arm({ kind: "held", press: e, at, onLink: true, drag })
       return
     }
     e.stopPropagation()
     e.preventDefault()
     if (route === "program") {
-      term.clearSelection()
       toXterm(replay("mousedown", e, withoutModifier))
       arm({ kind: "program", at })
       return
     }
     // xterm focuses itself on a press it sees; this one it does not see yet.
     term.focus()
-    arm({ kind: "held", press: e, at, onLink: false })
+    arm({ kind: "held", press: e, at, onLink: false, drag })
+  }
+
+  const toProgram = (e: MouseEvent, at: Point) => {
+    gesture = { kind: "program", at }
+    e.stopImmediatePropagation()
+    e.target?.dispatchEvent(replay("mousemove", e, withoutModifier))
   }
 
   const onMove = (e: MouseEvent) => {
     if (isDuxReplay(e)) return
     if (gesture.kind === "program") {
-      gesture.at = { x: e.clientX, y: e.clientY }
-      e.stopImmediatePropagation()
-      e.target?.dispatchEvent(replay("mousemove", e, withoutModifier))
+      toProgram(e, { x: e.clientX, y: e.clientY })
       return
     }
     if (gesture.kind !== "held") return
-    const { press, at, onLink } = gesture
+    const { press, at, onLink, drag } = gesture
     if (Math.hypot(e.clientX - at.x, e.clientY - at.y) < DRAG_THRESHOLD_PX) return
-    finish()
     if (onLink) links.forgetPress()
-    // Forced, with Alt off elsewhere so it is no column selection, as a single click so it runs by
+    if (drag === "program") {
+      toXterm(replay("mousedown", press, { ...withoutModifier, buttons: 1 }))
+      toProgram(e, { x: e.clientX, y: e.clientY })
+      return
+    }
+    finish()
+    // Forced by xterm's modifier alone (no column selection), as a single click so it runs by
     // character; this move then reaches xterm's selection, which listens from now on.
-    toXterm(
-      replay("mousedown", press, { shiftKey: !isMac, altKey: isMac, detail: 1, buttons: 1 }),
-    )
+    const forced = xtermOption ? { altKey: true, shiftKey: false } : { shiftKey: true, altKey: false }
+    toXterm(replay("mousedown", press, { ...forced, detail: 1, buttons: 1 }))
   }
 
   const onRelease = (e: MouseEvent) => {
@@ -141,11 +156,11 @@ export function attachDragSelect(deps: DragSelectDeps): Disposable {
       return
     }
     if (current.kind !== "held" || current.onLink) return
-    // The program gets the click at the cell that was pressed.
+    // The program gets the click at the cell that was pressed. The release says
+    // which buttons stay down, as xterm stops reporting once none do.
     e.stopImmediatePropagation()
-    term.clearSelection()
-    toXterm(replay("mousedown", current.press, { buttons: 1 }))
-    toXterm(replay("mouseup", current.press, { detail: e.detail, buttons: 0 }))
+    toXterm(replay("mousedown", current.press, { ...withoutModifier, buttons: e.buttons | 1 }))
+    toXterm(replay("mouseup", current.press, { ...withoutModifier, detail: e.detail, buttons: e.buttons }))
   }
 
   // A held press sent the program nothing; a drag sent to it gets its release.
@@ -167,10 +182,17 @@ export function attachDragSelect(deps: DragSelectDeps): Disposable {
     )
   }
 
+  // xterm clears its selection for a report in every encoding but the default
+  // one, whose reports it does not count as typing.
+  const reports = term.onBinary(() => {
+    if (deps.enabled()) term.clearSelection()
+  })
+
   container.addEventListener("mousedown", onPress, true)
   return {
     dispose: () => {
       container.removeEventListener("mousedown", onPress, true)
+      reports.dispose()
       finish()
     },
   }

@@ -434,8 +434,8 @@ Many agents and full-screen programs use the mouse themselves, to scroll or to c
 - **A click still reaches the program,** on the spot where you pressed, when you let go of the button. Double and triple clicks reach it too. A program that reacts the moment a button goes down reacts when you let go instead.
 - **The scroll wheel and the other mouse buttons** reach the program as before.
 - **Hold Shift** (**Option** on macOS) **while you drag** to give the whole drag to the program, for example to resize its panes or to use its own way of selecting text.
-- **Whatever reaches the program clears your selection** in that terminal, so what you copy is always what you see highlighted.
-- A click on a link opens the link, as described in [Clickable hyperlinks](/docs/terminal-capabilities#clickable-hyperlinks), and a drag that starts on a link selects.
+- **Whatever reaches the program clears your selection** in that terminal, so what you copy is always what you see highlighted: a click, the scroll wheel, another button, and moving the mouse when the program follows every movement.
+- A click on a link opens the link, as described in [Clickable hyperlinks](/docs/terminal-capabilities#clickable-hyperlinks), and a drag that starts on a link selects. With **Shift** (**Option** on macOS) held, that drag goes to the program once the pointer moves, and a click on the link still opens it.
 
 The `ui.drag_selects_text` preference (on by default) turns this off; change it in **Preferences** under **Typing and touch**. With it off, a plain drag goes to the program from the moment you press, and **Shift** (**Option** on macOS) with a drag selects text instead. dux then pops a hint the first few times a drag reaches the program with nothing selected; see [Hints](#hints).
 

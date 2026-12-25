@@ -8,6 +8,14 @@ export function linkifierElement(root: HTMLElement | null | undefined): HTMLElem
   return root?.querySelector<HTMLElement>(".xterm-screen") ?? null
 }
 
+const probes = new WeakSet<Event>()
+
+/** Whether `event` is the release of `activateLinkAtPoint`'s tap, the one link
+ * activation xterm makes that dux asked for while a program tracks the mouse. */
+export function isLinkProbe(event: Event): boolean {
+  return probes.has(event)
+}
+
 /** Replays a primary tap at `.xterm-screen` and returns whether `activations()`
  * incremented during press/release (`button: 0`, `detail: 1` for `linkActivateAction`). */
 export function activateLinkAtPoint(
@@ -23,7 +31,9 @@ export function activateLinkAtPoint(
   // Sample around press/release only so neither `mouseleave` reset can count.
   const before = activations()
   screen.dispatchEvent(mouse("mousedown", 1))
-  screen.dispatchEvent(mouse("mouseup", 0))
+  const release = mouse("mouseup", 0)
+  probes.add(release)
+  screen.dispatchEvent(release)
   const activated = activations() > before
   // Clears the hover underline, cursor, and Linkifier cache after the tap.
   screen.dispatchEvent(mouse("mouseleave", 0))

@@ -109,14 +109,14 @@ const MAX_UPLOAD_PASTED_TEXT_CHARS = 100_000
 const MIN_UPLOAD_PASTED_TEXT_CHARS = 200
 const DEFAULT_UPLOAD_PASTED_TEXT_CHARS = 4_000
 
-/** The long-paste help names the paste-as-text chord (`forcesTextPaste`), which
- * is fixed rather than a binding, with the modifier of the machine the page runs on. */
 /** The drag-selects row's help, naming this platform's force-selection modifier. */
 export function dragSelectsTextDescription(isMac: boolean): string {
   const modifier = isMac ? "Option" : "Shift"
   return `When a program in the web terminal uses the mouse, a plain drag selects text, and a click still reaches the program when you let go of the button. Hold ${modifier} while you drag to send the drag to the program. Off, a drag goes to the program and ${modifier} with a drag selects text.`
 }
 
+/** The long-paste help names the paste-as-text chord (`forcesTextPaste`), which
+ * is fixed rather than a binding, with the modifier of the machine the page runs on. */
 export function uploadPastedTextDescription(isMac: boolean): string {
   return `Paste more than this many characters into an agent and dux saves the text as a .txt file in the upload folder and pastes that file's path instead, into the message box on a phone or straight at the prompt otherwise. An agent's context window is finite, but it can read a document when it needs to, so a path costs it almost nothing while a wall of text costs the window either way. To paste text as text just this once, hold ${primaryModifierLabel(isMac)} and Shift while you press V. Never applies to a terminal, where a long paste is usually a command. Anything between 1 and ${MIN_UPLOAD_PASTED_TEXT_CHARS} is raised to ${MIN_UPLOAD_PASTED_TEXT_CHARS}; use 0 to switch it off.`
 }

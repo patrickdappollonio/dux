@@ -239,6 +239,7 @@ export const bootstrap: Bootstrap = {
   gh_available: true,
   github_integration: true,
   copy_on_select: true,
+  drag_selects_text: true,
   pr_banner_position: "top",
   agent_scrollback_lines: 10000,
   show_changes_pane: true,

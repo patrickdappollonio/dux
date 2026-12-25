@@ -208,8 +208,11 @@ dux, and the agent never sees that click.
 
 Selecting a link's text works the ordinary way: drag across it, the same gesture that
 selects anywhere else while an app has the mouse. That is a selection, not a click, so dux
-opens nothing. With the `ui.drag_selects_text` preference off, hold `Option` on macOS or
-`Shift` elsewhere while you drag, as anywhere else in the pane.
+opens nothing. Hold `Option` on macOS or `Shift` elsewhere and a drag that starts on a link
+goes to the app instead, as anywhere else in the pane. The app gets the press once the
+pointer moves, because until then it may still be a click, and a click on a link opens it
+even with that key held. With the `ui.drag_selects_text` preference off, hold `Option` on
+macOS or `Shift` elsewhere while you drag to select, as anywhere else in the pane.
 
 ## Pasting into the terminal UI
 

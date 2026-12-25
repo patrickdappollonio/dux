@@ -292,9 +292,11 @@ describe("the toast that teaches the hatch", () => {
   })
 })
 
+// How a link opens while no program tracks the mouse.
 describe("the Linkifier's own path", () => {
   it("opens through the SAME function, counting the same activations", () => {
-    const { container, machine } = setup()
+    const { container, machine, term } = setup()
+    term.modes.mouseTrackingMode = "none"
     machine.linkHandler.activate(
       new MouseEvent("mouseup", { button: 0, detail: 1 }),
       "https://example.test/b",
@@ -305,7 +307,8 @@ describe("the Linkifier's own path", () => {
   })
 
   it("refuses a double-click's second activation", () => {
-    const { machine } = setup()
+    const { machine, term } = setup()
+    term.modes.mouseTrackingMode = "none"
     machine.linkHandler.activate(
       new MouseEvent("mouseup", { button: 0, detail: 2 }),
       "https://example.test/b",
