@@ -82,12 +82,20 @@ pub fn programs_started_by(all: &[Running], dux_pid: u32) -> Vec<Running> {
         .collect()
 }
 
-/// The processes of `before` that `now` still lists with the same pid and command line.
+/// The processes of `now` that are in a terminal session `before` held, whether
+/// or not they were listed then. The kernel keeps a session number in use while
+/// any member runs, so a member is one of the old programs' processes; a session
+/// whose leader `now` lists under another command line is a new session that
+/// reuses the number, and is left out.
 #[must_use]
 pub fn survivors(before: &[Running], now: &[Running]) -> Vec<Running> {
-    before
-        .iter()
-        .filter(|old| now.iter().any(|p| p.pid == old.pid && p.args == old.args))
+    let reused = |sid: u32| {
+        let old_leader = before.iter().find(|p| p.pid == sid && p.sid == sid);
+        let leader_now = now.iter().find(|p| p.pid == sid && p.sid == sid);
+        matches!((old_leader, leader_now), (Some(old), Some(new)) if old.args != new.args)
+    };
+    now.iter()
+        .filter(|p| before.iter().any(|old| old.sid == p.sid) && !reused(p.sid))
         .cloned()
         .collect()
 }
@@ -145,10 +153,26 @@ mod tests {
     }
 
     #[test]
-    fn a_survivor_is_a_process_still_listed_with_its_command_line() {
+    fn a_survivor_is_any_process_now_in_a_session_the_old_programs_held() {
         let before = parse_listing(TABLE);
-        let now = parse_listing("22 1 20 sleep 61\n21 1 20 something else\n99 1 99 new\n");
+        let now = parse_listing(
+            "\
+22 1 20 sleep 61
+77 22 20 a child started after the list
+21 1 99 sleep 60
+88 1 88 /bin/sh /usr/local/bin/fake-agent
+",
+        );
         let left: Vec<u32> = survivors(&before, &now).iter().map(|p| p.pid).collect();
-        assert_eq!(left, vec![22]);
+        // 22 and 77 are in session 20; 21 reuses an old pid and command line
+        // in another session, and 88 only shares a command line.
+        assert_eq!(left, vec![22, 77]);
+    }
+
+    #[test]
+    fn a_new_session_that_reuses_a_leaders_number_is_not_a_survivor() {
+        let before = parse_listing(TABLE);
+        let now = parse_listing("20 1 20 something else\n31 20 20 its child\n");
+        assert_eq!(survivors(&before, &now), Vec::new());
     }
 }
