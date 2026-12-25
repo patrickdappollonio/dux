@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The touch select-text mode, driven through the real pane, its menu and its
+// The select-text mode, driven through the real pane, its menu and its
 // action cluster. Only what cannot run here is stubbed: xterm (a canvas), the
 // socket (no network) and layout (jsdom measures nothing), so the hold, the
 // overlay, the copy text and every way out are the real code.
@@ -14,6 +14,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
+import { useState } from "react"
 
 import type { DuxState } from "@/lib/store"
 import { resetPtyOwnerEpochs } from "@/lib/ptyOwnership"
@@ -375,7 +376,7 @@ function layout(this: HTMLElement): DOMRect {
 }
 
 installStubs()
-const { TerminalPane } = await import("./TerminalPane")
+const { TerminalPane, TerminalStack } = await import("./TerminalPane")
 const { PaneMenu, PANE_MENU_AGENT_LABEL } = await import("./PaneMenu")
 const { FlapToggle, MobileActionFlap } = await import("./MobileActionFlap")
 const { TheaterPill } = await import("./TheaterPill")
@@ -616,11 +617,11 @@ describe("the way in", () => {
     expect(menuItem("Select text")).not.toBeNull()
   })
 
-  it("is absent on a device with no touch", async () => {
+  it("is a Select text entry in the pane's menu on a computer with no touch too", async () => {
     touch = false
     renderPane()
     await openMenu()
-    expect(menuItem("Select text")).toBeNull()
+    expect(menuItem("Select text")).not.toBeNull()
   })
 
   it("is absent while the terminal is under a cover", async () => {
@@ -961,6 +962,213 @@ describe("copying", () => {
     expect(screen.queryByTestId("pane-theater-toggle")).toBeNull()
     expect(screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[1]).toBe(clusterMenu)
   })
+
+  it("selects the whole of a wrapped line on a triple-click, and copies it as one line with no line break after it", async () => {
+    renderPane()
+    await enterSelectMode()
+    const press = createEvent.mouseDown(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!, {
+      detail: 3,
+    })
+    fireEvent(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!, press)
+    // The browser's own triple-click would select only the row pressed.
+    expect(press.defaultPrevented).toBe(true)
+    fireEvent.click(screen.getByTestId("pane-select-copy"))
+    expect(copied).toEqual(["abcdefghijklm"])
+  })
+
+  describe("a triple-click", () => {
+    const original = SCREEN_LINES.map((line) => ({ ...line }))
+    afterEach(() => SCREEN_LINES.splice(0, SCREEN_LINES.length, ...original))
+
+    async function tripleClick(row: number) {
+      renderPane()
+      await enterSelectMode()
+      const el = overlay()!.querySelector(`[data-row="${row}"]`)!
+      const press = createEvent.mouseDown(el.firstElementChild ?? el, { detail: 3 })
+      fireEvent(el.firstElementChild ?? el, press)
+      return press
+    }
+
+    it("on the first row of a wrapped line takes the rows it wraps onto", async () => {
+      await tripleClick(0)
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual(["abcdefghijklm"])
+    })
+
+    it("on the first row takes no row above it, whatever the line above it is", async () => {
+      SCREEN_LINES[0].isWrapped = true
+      await tripleClick(0)
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual(["abcdefghijklm"])
+    })
+
+    it("on the last row takes only the rows that are on screen, though the line goes on below", async () => {
+      SCREEN_LINES.push({ text: "zz", isWrapped: true })
+      const press = await tripleClick(2)
+      expect(press.defaultPrevented).toBe(true)
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual(["x 中y"])
+    })
+
+    it("on an empty row selects nothing and breaks nothing", async () => {
+      SCREEN_LINES[2] = { text: "", isWrapped: false }
+      const press = await tripleClick(2)
+      expect(press.defaultPrevented).toBe(true)
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual([])
+      expect(overlay()).not.toBeNull()
+    })
+  })
+
+  it("keeps the line break a selection that ends where a later row starts covers", async () => {
+    renderPane()
+    await enterSelectMode()
+    const range = document.createRange()
+    range.setStart(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!.firstChild!, 0)
+    range.setEnd(overlay()!.querySelector('[data-row="2"] [data-col="0"]')!.firstChild!, 0)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    fireEvent.click(screen.getByTestId("pane-select-copy"))
+    expect(copied).toEqual(["klm\n"])
+  })
+
+  it("copies a selection of one line break as that line break", async () => {
+    renderPane()
+    await enterSelectMode()
+    const range = document.createRange()
+    range.setStart(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!.firstChild!, 3)
+    range.setEnd(overlay()!.querySelector('[data-row="2"]')!, 0)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    fireEvent.click(screen.getByTestId("pane-select-copy"))
+    expect(copied).toEqual(["\n"])
+    expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(false)
+  })
+
+  it("confirms the browser's own Copy on a computer", async () => {
+    touch = false
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [0, 0, 5])
+    fireEvent(overlay()!, createEvent.copy(overlay()!, { clipboardData: { setData: vi.fn() } }))
+    expect(toasts.filter((t) => t.startsWith("Copied the selected text"))).toHaveLength(1)
+    expect(overlay()).not.toBeNull()
+  })
+
+  it("leaves the confirmation of the device's own Copy to a device with touch", async () => {
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [0, 0, 5])
+    fireEvent(overlay()!, createEvent.copy(overlay()!, { clipboardData: { setData: vi.fn() } }))
+    expect(toasts.some((t) => t.startsWith("Copied"))).toBe(false)
+  })
+
+  it.each([
+    ["Ctrl+Shift+c", { ctrlKey: true, shiftKey: true, code: "KeyC", keyCode: 67 }],
+    ["Ctrl+Insert", { ctrlKey: true, code: "Insert", keyCode: 45 }],
+  ])("copies the selection on %s, says so, and stays in the mode", async (_name, chord) => {
+    touch = false
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [1, 0, 2])
+    const event = createEvent.keyDown(document.body, { key: "C", ...chord })
+    fireEvent(document.body, event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(copied).toEqual(["cdefghijkl"])
+    await act(async () => {})
+    expect(toasts.filter((t) => t.startsWith("Copied the selected text"))).toHaveLength(1)
+    expect(overlay()).not.toBeNull()
+  })
+
+  describe("a selection with no text, from the end of a wrapped row to the start of its continuation", () => {
+    async function enterWithEmptySelection() {
+      renderPane()
+      await enterSelectMode()
+      selectInOverlay([0, 0, 10], [1, 0, 0])
+    }
+
+    it("is nothing selected for the Copy control, which writes nothing and stays", async () => {
+      await enterWithEmptySelection()
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      await act(async () => {})
+      expect(copied).toEqual([])
+      expect(overlay()).not.toBeNull()
+      expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(true)
+      expect(toasts.some((t) => t.startsWith("Copied"))).toBe(false)
+    })
+
+    it("is nothing selected for the browser's own Copy, which is left to the browser and not confirmed", async () => {
+      touch = false
+      await enterWithEmptySelection()
+      const setData = vi.fn()
+      const event = createEvent.copy(overlay()!, { clipboardData: { setData } })
+      fireEvent(overlay()!, event)
+      expect(setData).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(false)
+      expect(toasts.some((t) => t.startsWith("Copied"))).toBe(false)
+    })
+
+    it("is nothing selected for a copy chord, which writes nothing and stays", async () => {
+      touch = false
+      await enterWithEmptySelection()
+      fireEvent.keyDown(document.body, {
+        key: "C",
+        ctrlKey: true,
+        shiftKey: true,
+        code: "KeyC",
+        keyCode: 67,
+      })
+      await act(async () => {})
+      expect(copied).toEqual([])
+      expect(overlay()).not.toBeNull()
+      expect(toasts.some((t) => t.startsWith("Copied"))).toBe(false)
+    })
+
+    it("leaves a drag out of the selection as the browser filled it", async () => {
+      await enterWithEmptySelection()
+      const data = new Map([["text/plain", "x"]])
+      const dataTransfer = {
+        setData: (type: string, value: string) => void data.set(type, value),
+        clearData: () => data.clear(),
+      }
+      fireEvent(overlay()!, createEvent.dragStart(overlay()!, { dataTransfer }))
+      expect(Object.fromEntries(data)).toEqual({ "text/plain": "x" })
+    })
+  })
+
+  it("keeps a copy chord from the browser and says why when nothing is selected", async () => {
+    touch = false
+    renderPane()
+    await enterSelectMode()
+    const event = createEvent.keyDown(document.body, {
+      key: "C",
+      ctrlKey: true,
+      shiftKey: true,
+      code: "KeyC",
+      keyCode: 67,
+    })
+    fireEvent(document.body, event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(copied).toEqual([])
+    expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(true)
+  })
+
+  it("gives text dragged out of the selection a wrapped line as one line, in every flavour it carries", async () => {
+    renderPane()
+    await enterSelectMode()
+    selectInOverlay([0, 0, 2], [1, 0, 2])
+    // The browser has filled the drag with the overlay's rows before the page sees it.
+    const data = new Map([
+      ["text/plain", "cdefghij\nkl"],
+      ["text/html", '<div data-row="0">cdefghij</div><div data-row="1">kl</div>'],
+    ])
+    const dataTransfer = {
+      setData: (type: string, value: string) => void data.set(type, value),
+      clearData: (type?: string) => (type === undefined ? data.clear() : void data.delete(type)),
+    }
+    fireEvent(overlay()!, createEvent.dragStart(overlay()!, { dataTransfer }))
+    expect(Object.fromEntries(data)).toEqual({ "text/plain": "cdefghijkl" })
+  })
 })
 
 describe("leaving", () => {
@@ -995,6 +1203,15 @@ describe("leaving", () => {
     await entered()
     fireEvent.pointerDown(messageBox(), { pointerType: "touch" })
     expectLeft("later")
+  })
+
+  it("on the keyboard moving into the message box with Tab, as a press there does, and leaves focus there", async () => {
+    await entered()
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", keyCode: 9 })
+    act(() => messageBox().focus())
+    expectLeft("later")
+    expect(document.activeElement).toBe(messageBox())
+    fireEvent.keyUp(messageBox(), { key: "Tab", code: "Tab", keyCode: 9 })
   })
 
   it("on a press over the message box that the fading menu's backdrop takes, which focuses it", async () => {
@@ -1169,6 +1386,62 @@ describe("leaving", () => {
   })
 })
 
+describe("focus once the mode ends", () => {
+  /// Enters the mode, then watches the terminal's focus from the moment it is on.
+  async function entered() {
+    renderPane()
+    await enterSelectMode()
+    output("later")
+    const focus = vi.fn()
+    term().focus = focus
+    return focus
+  }
+
+  describe("on a computer with no touch", () => {
+    beforeEach(() => {
+      touch = false
+    })
+
+    it("goes back to the terminal on Escape", async () => {
+      const focus = await entered()
+      fireEvent.keyDown(document.body, { key: "Escape" })
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("goes back to the terminal on Done selecting text in the header's menu", async () => {
+      const focus = await entered()
+      await openMenu()
+      fireEvent.click(menuItem("Done selecting text")!)
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("goes back to the terminal on Copy", async () => {
+      const focus = await entered()
+      selectInOverlay([0, 0, 2], [0, 0, 5])
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual(["cde"])
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("stays where the macro picker puts it when a macro ends the mode", async () => {
+      const focus = await entered()
+      act(() => void paneMacroTargetFor("s1")!.send!(new TextEncoder().encode("macro")))
+      expectLeft("later")
+      expect(focus).not.toHaveBeenCalled()
+    })
+  })
+
+  it("stays where it is on Escape on a device with touch, where it would raise the keyboard", async () => {
+    const focus = await entered()
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    expectLeft("later")
+    expect(focus).not.toHaveBeenCalled()
+  })
+})
+
 describe("staying in the mode", () => {
   async function entered() {
     renderPane()
@@ -1241,6 +1514,22 @@ describe("staying in the mode", () => {
     }
   })
 
+  it("when the keyboard moves with Tab into a text field outside the pane, as a press there does", async () => {
+    await entered()
+    const field = document.createElement("input")
+    document.body.appendChild(field)
+    try {
+      fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", keyCode: 9 })
+      act(() => field.focus())
+      fireEvent.keyUp(field, { key: "Tab", code: "Tab", keyCode: 9 })
+      expect(overlay()).not.toBeNull()
+      fireEvent.keyDown(field, { key: "Escape" })
+      expect(overlay()).not.toBeNull()
+    } finally {
+      field.remove()
+    }
+  })
+
   it("when focus lands in the message box with no press", async () => {
     await entered()
     act(() => messageBox().focus())
@@ -1293,6 +1582,105 @@ describe("staying in the mode", () => {
     act(() => setFlapHidden(true))
     expect(readFlapHidden()).toBe(true)
     expect(overlay()).not.toBeNull()
+  })
+})
+
+// An agent and its terminal split on screen: the mode lives on the part typing
+// goes to, which the header's Copy and Done and its menu act on.
+describe("an agent and its terminal on screen together", () => {
+  const dock = { kind: "terminal" as const, terminalId: "t1", owner: { kind: "session" as const, sessionId: "s1" } }
+
+  function SplitPage() {
+    const [typing, setTyping] = useState("t1")
+    const session = mockState.spine!.sessions[0]
+    return (
+      <>
+        <TerminalStack
+          parts={[
+            { slot: "agent", kind: "agent", id: "s1", sessionId: "s1" },
+            { slot: "dock", kind: "terminal", id: "t1", owner: dock.owner },
+          ]}
+          typingTarget={typing}
+          onChooseTypingTarget={setTyping}
+        />
+        <PaneMenu
+          subject={{ kind: "agent", session }}
+          pane={typing === "s1" ? target : dock}
+          appearance="header"
+          settingsDrill={false}
+        />
+        <PaneMenu subject={{ kind: "agent", session }} settingsDrill={false} />
+      </>
+    )
+  }
+
+  function renderSplit() {
+    render(<SplitPage />)
+    for (const socket of FakePtySocket.instances) {
+      act(() => socket.bytesCb?.(new TextEncoder().encode("screen")))
+    }
+  }
+  const part = (id: string) => document.querySelector(`[data-stack-part="${id}"]`)!
+  const overlayIn = (id: string) => part(id).querySelector("[data-testid='select-text-overlay']")
+
+  beforeEach(() => {
+    touch = false
+  })
+
+  it("ends the mode when a press makes the other part the typing target", async () => {
+    renderSplit()
+    fireEvent.pointerDown(part("s1"))
+    await openMenu("header")
+    fireEvent.click(menuItem("Select text")!)
+    expect(overlayIn("s1")).not.toBeNull()
+    expect(overlayIn("t1")).toBeNull()
+    fireEvent.pointerDown(part("t1"))
+    expect(overlay()).toBeNull()
+  })
+
+  it("ends the mode when the keyboard moves into the other part with no press", async () => {
+    renderSplit()
+    fireEvent.pointerDown(part("s1"))
+    await openMenu("header")
+    fireEvent.click(menuItem("Select text")!)
+    await settle()
+    expect(overlayIn("s1")).not.toBeNull()
+    act(() => part("t1").querySelector("textarea")!.focus())
+    expect(overlay()).toBeNull()
+  })
+
+  it("makes the part the row's menu turns the mode on in the typing target, whose header menu leaves it", async () => {
+    renderSplit()
+    await openMenu("cluster")
+    fireEvent.click(menuItem("Select text")!)
+    await settle()
+    expect(overlayIn("s1")).not.toBeNull()
+    expect(overlayIn("t1")).toBeNull()
+    await openMenu("header")
+    expect(menuItem("Done selecting text")).not.toBeNull()
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+    await settle()
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    expect(overlay()).toBeNull()
+  })
+
+  it("keeps the keyboard out of the message box when the row's menu makes the agent's part the typing target", async () => {
+    mockState.bootstrap!.compose_bar = "always"
+    renderSplit()
+    await openMenu("cluster")
+    fireEvent.click(menuItem("Select text")!)
+    await settle()
+    expect(overlayIn("s1")).not.toBeNull()
+    expect(messageBox()).toBeTruthy()
+    expect(document.activeElement).not.toBe(messageBox())
+    selectInOverlay([0, 0, 2], [1, 0, 2])
+    const at = document.activeElement ?? document.body
+    const chord = createEvent.keyDown(at, { key: "C", ctrlKey: true, shiftKey: true, code: "KeyC", keyCode: 67 })
+    fireEvent(at, chord)
+    expect(chord.defaultPrevented).toBe(true)
+    expect(copied).toEqual(["cdefghijkl"])
+    fireEvent.keyDown(at, { key: "Escape" })
+    expect(overlay()).toBeNull()
   })
 })
 

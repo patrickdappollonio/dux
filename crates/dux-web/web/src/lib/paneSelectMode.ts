@@ -1,6 +1,6 @@
 import { createKeyedRegistry } from "./keyedRegistry"
 
-// Per-pty registry of the touch select-text mode, published by a mounted pane
+// Per-pty registry of the select-text mode, published by a mounted pane
 // while it can offer the mode, for the pane's menu and action cluster.
 
 /** One pane's select-text mode: whether it is on, and the ways in and out. */

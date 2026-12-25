@@ -37,6 +37,7 @@ const { registerPaneInputGroup, resetPaneInputGroups } = await import(
   "@/lib/paneInputGroup"
 )
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
+const { registerPaneSelectMode, resetPaneSelectModes } = await import("@/lib/paneSelectMode")
 
 // The chip a kind renders as, or null when that field is absent. Queried by the
 // `data-chip` marker the header stamps on each chip, because a glyph has no
@@ -100,6 +101,7 @@ afterEach(() => {
   cleanup()
   resetPaneInputGroups()
   resetPaneCovers()
+  resetPaneSelectModes()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -759,6 +761,54 @@ describe("InsetHeader pane menu", () => {
     render(<InsetHeader />)
     expect(screen.queryByRole("button", { name: /session actions/i })).toBeNull()
     expect(screen.queryByRole("button", { name: /terminal actions/i })).toBeNull()
+  })
+})
+
+// On a computer the header holds what the phone's flap holds while the
+// select-text mode is on, since a mouse selection shows no Copy of its own.
+describe("InsetHeader while the select-text mode is on", () => {
+  function selectMode(active: boolean) {
+    const mode = { active, enter: vi.fn(), pressCopy: vi.fn(), copy: vi.fn(), done: vi.fn() }
+    registerPaneSelectMode("s1", mode)
+    return mode
+  }
+
+  it("shows Copy and Done, which copy and leave", () => {
+    mockState = stateFor("main", "main")
+    const mode = selectMode(true)
+    render(<InsetHeader />)
+    const copy = screen.getByRole("button", { name: "Copy selected text" })
+    fireEvent.pointerDown(copy)
+    fireEvent.click(copy, { detail: 1 })
+    expect(mode.pressCopy).toHaveBeenCalledTimes(1)
+    expect(mode.copy).toHaveBeenCalledWith(true)
+    fireEvent.click(screen.getByRole("button", { name: "Done selecting text" }))
+    expect(mode.done).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows neither while the mode is off", () => {
+    mockState = stateFor("main", "main")
+    selectMode(false)
+    render(<InsetHeader />)
+    expect(screen.queryByRole("button", { name: "Copy selected text" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Done selecting text" })).toBeNull()
+  })
+
+  it("shows both on a device with touch too, which a mouse may be driving", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query === "(pointer: coarse)",
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })),
+    )
+    mockState = stateFor("main", "main")
+    selectMode(true)
+    render(<InsetHeader />)
+    expect(screen.queryByRole("button", { name: "Copy selected text" })).not.toBeNull()
+    expect(screen.queryByRole("button", { name: "Done selecting text" })).not.toBeNull()
   })
 })
 

@@ -1,7 +1,7 @@
 // The select-text mode on a phone: its entry in the pane's menu, the notice that
 // output is paused, output held until Done and then written in order, a press in
-// the message box leaving the mode, and the entry absent where it cannot work: on
-// a computer with no touch, and on a pane a device only watches.
+// the message box leaving the mode, the entry on a computer with no touch too, and
+// absent on a pane a device only watches.
 const S = require("../selectText.js")
 
 const UP = "/tmp/select-mode-up"
@@ -123,7 +123,7 @@ async function scenario(ctx, H) {
   const doneAfter = await phone.page.evaluate(() => document.querySelector('[data-testid="pane-select-done"]') !== null)
   H.expect(!doneAfter, "Copy and Done should leave the pane's cluster once a press the fading menu took ends the mode")
 
-  // A computer has no touch: with it driving, the menu opens and has no entry.
+  // A computer has no touch: with it driving, its menu offers the entry too.
   const computer = await H.device(ctx, "computer")
   const { hash } = await require("../terminalRows.js").standaloneRow(H)
   await H.goto(computer, hash, { ready: S.TERMINAL_READY, what: "the terminal to load on the computer" })
@@ -131,7 +131,7 @@ async function scenario(ctx, H) {
   const touch = await computer.page.evaluate(() => navigator.maxTouchPoints)
   H.expect(touch === 0, `the computer should report no touch points; it reports ${touch}`)
   const onComputer = await computerMenu(H, computer)
-  H.expect(onComputer.length > 0 && !onComputer.includes("Select text"), `a computer's pane menu should open without Select text; it offers ${JSON.stringify(onComputer)}`)
+  H.expect(onComputer.includes("Select text"), `a computer's pane menu should offer Select text; it offers ${JSON.stringify(onComputer)}`)
   ctx.log(`a computer's pane menu offers ${onComputer.join(", ")}`)
 
   // The phone now only watches: the take-over card is up, and its menu has no entry.
@@ -218,6 +218,6 @@ const cellWidth = (page) =>
 
 module.exports = {
   protects:
-    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, even one the menu that turned the mode on takes while it fades out, which also puts the cursor in the message box, and the entry is absent from the menu of a computer with no touch and of a pane the phone only watches.",
+    "On a phone, Select text in the pane's menu turns the select-text mode on with a notice that output is paused, output the program prints meanwhile stays off the screen until Done and then appears in order, a press in the message box leaves the mode, even one the menu that turned the mode on takes while it fades out, which also puts the cursor in the message box, the entry is in the menu of a computer with no touch too, and absent from the menu of a pane the phone only watches.",
   run: scenario,
 }

@@ -420,14 +420,14 @@ Every automatic reconnect joins as a watcher unless nobody is driving. Taking a 
 The web terminal copies and pastes the way a desktop terminal does, without a menu:
 
 - **Select to copy.** Highlight text and it lands on your clipboard immediately, with a "Copied to clipboard" toast. The `ui.copy_on_select` preference (on by default) turns this on or off; change it in **Preferences** (the cog menu).
-- **Right-click to paste** (mouse or pen). On plain HTTP, where the browser blocks clipboard reads, dux nudges you toward `Ctrl+v` instead. On a touch screen the same press-and-hold gesture belongs to selection, which is the next section.
+- **Right-click to paste** (mouse or pen), outside [the select-text mode](#select-text), where your browser's own menu opens instead. On plain HTTP, where the browser blocks clipboard reads, dux nudges you toward `Ctrl+v` instead. On a touch screen the same press-and-hold gesture belongs to selection, which is the next section.
 - A fixed set of chords works too, and it is not user-configurable: `Ctrl+Shift+c`, `Ctrl+Insert`, or `Cmd+c` to copy, and `Ctrl+v`, `Ctrl+Shift+v`, or `Cmd+v` to paste, with `Ctrl+c` staying SIGINT.
 - **Paste an image with the keyboard and dux uploads it**, saving it on the server and pasting its **path** into the prompt. Text paste is untouched, and `Ctrl+Shift+v` (`Cmd+Shift+v`) forces the text when the clipboard carries both. Keyboard chords only: right-click paste can never carry an image. See [Dropping and pasting files onto an agent](/docs/dropping-files).
 
-There is deliberately no right-click context menu, because it would fight the paste gesture.
+Outside the select-text mode there is deliberately no right-click context menu, because it would fight the paste gesture.
 
 > [!TIP]
-> When the app inside the terminal grabs the mouse, a plain drag goes to that app instead of selecting text. Hold **Shift** (Linux and Windows) or **Option** (macOS) while dragging to force a local selection. dux pops a hint when this bites you, for the first few times; see [Hints](#hints).
+> When the app inside the terminal grabs the mouse, a plain drag goes to that app instead of selecting text. Hold **Shift** (Linux and Windows) or **Option** (macOS) while dragging to force a local selection. dux pops a hint when this bites you, for the first few times; see [Hints](#hints). Or choose [Select text](#select-text) in the pane's menu, where a plain drag selects.
 
 ### Programs that write your clipboard
 
@@ -453,25 +453,30 @@ A long press **always** selects locally, even when a full-screen agent has taken
 
 The long press has no drag handles, so its selection cannot be adjusted once you lift (press again to redo it). When you want handles, use **Select text**.
 
-#### Select text
+### Select text
 
-On a device with touch, the terminal pane's menu also has **Select text**. It lays the text on screen over the terminal as selectable text, so your device's own selection works: press and hold on a word, drag the handles, and use the device's own **Copy**, or the **Copy** button.
+The terminal pane's menu also has **Select text**, on a phone, a tablet and a computer alike. It lays the text on screen over the terminal as selectable text, so your browser's own selection works even when the program in the terminal has taken the mouse. On a touch screen, press and hold on a word and drag the handles. With a mouse, drag across the text, double-click a word or triple-click a line. Then use your device's own **Copy**, or the **Copy** button.
 
 ![A phone showing a terminal with the select-text mode on: two lines are highlighted, and the pane's control strip shows Copy and Done.](/screens/phone-select-text.png)
 
 - **On a phone,** **Copy** and **Done** take the place of the pane's other buttons, beside its menu and the switch between the agent and its terminals. If you had folded those buttons away, they show while you select and fold away again after.
-- **On a tablet or a computer with a touch screen,** the two buttons show only in theater, on the floating pill. Otherwise use your device's own **Copy**, and leave from the pane's menu.
+- **On a computer or a tablet,** with a mouse or a touch screen, **Copy** and **Done** show in the pane's header, beside its menu, and on the floating pill in theater.
+- The copy chords of [the clipboard section](#clipboard-the-classic-terminal-model), your browser's own copy shortcut and **Copy** in the right-click menu copy the same text, and the mode stays on after them. dux confirms a copy made with a copy chord or the **Copy** button on every device, and your browser's own copy when your main pointer is a mouse or a trackpad; on a touch screen your device shows its own.
+- **With an agent and its terminal side by side,** the mode is on the side you type into. Choosing **Select text** from the agent's row in the list makes the agent that side.
 
 While you select:
 
 - **Output is paused** while you select, so nothing moves under the handles. dux tells you when the pause starts, and the terminal catches up as soon as you are done.
+- **The program in the pane gets nothing** from your mouse or keyboard while you select: a click only places or clears the selection, and selecting never copies by itself, whatever `ui.copy_on_select` says.
 - It covers what is **on screen** right now. Scroll to the part you want first, then choose **Select text**.
 - **Done** leaves it, and so does the menu's own entry, which turns into a way out while you select. **Copy** copies and leaves.
 - With a keyboard, the key that closes menus and dialogs leaves it too. Pressed while you type in the message box, that key only leaves and is not sent to the program in the pane. Whatever else you press arrives as usual.
-- It also ends when you tap into the message box, press a key in the terminal key row, send a message, run a macro that types into the terminal, drop a file or attach one from the pane's menu so its path goes into the terminal, fold the flap away (on a phone, also from another browser tab), switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over. Whatever you sent, ran, dropped or attached still reaches the program in the pane.
+- On a device with no touch screen, leaving with that key, **Done** or **Copy** puts the keyboard back on the pane's typing surface: the message box when it is up, otherwise the terminal.
+- It also ends when you tap or tab into the message box, click or tab into the other side of an agent and its terminal, press a key in the terminal key row, send a message, run a macro that types into the terminal, drop a file or attach one from the pane's menu so its path goes into the terminal, fold the flap away (on a phone, also from another browser tab), switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over. Whatever you sent, ran, dropped or attached still reaches the program in the pane.
 - If the connection drops, or another device takes over, before the text is laid out, it does not start; dux says so, and you can choose **Select text** again once the terminal is back.
 - If a lot of output piles up while you select, the terminal catches up and the selection ends; dux says so, and you can choose **Select text** again.
-- What you copy is what the terminal holds: a line that wraps across rows comes out as one line.
+- What you copy, or drag out of the selection, is what the terminal holds: a line that wraps across rows comes out as one line, whether you drop it into plain text or rich text. A triple-click selects the whole line, every row of it that is on screen included, and it comes out without a line break after it; a drag that ends at the start of a row keeps the line break it crossed.
+- On Linux, the middle-button paste is not shaped by the mode: it pastes the text as your browser laid it out over the terminal, one screen row per line, so a line that wraps comes out broken into rows. Copy, a copy chord or a drag gives you the line whole. A phone's system selection menu has the same limit for its Share, which takes the text as your browser laid it out.
 - On some phones the highlight is drawn in the system's own colour rather than the terminal's.
 
 ### Drag a file in, or paste one

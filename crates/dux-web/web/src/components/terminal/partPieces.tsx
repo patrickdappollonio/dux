@@ -26,7 +26,7 @@ type TerminalPaneSurfaceProps = {
   cardInStack: boolean
   // True when covered by a take-over card (here or in the stack), making the host inert.
   underCard: boolean
-  // True while the touch select-text mode is on, which makes the host inert too.
+  // True while the select-text mode is on, which makes the host inert too.
   selecting: boolean
   // The mode's overlay, a sibling of the host because the terminal's container
   // refuses touch selection and the callout.
