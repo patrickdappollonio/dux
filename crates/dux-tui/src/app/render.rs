@@ -53,6 +53,7 @@ use crate::theme::FocusState;
 use crate::theme::Theme;
 use crate::tui_color::{to_ratatui_color, to_ratatui_modifier};
 use dux_core::agent_tabs::branch_drifted;
+use dux_core::changes_empty_prose::{ChangesEmpty, changes_empty_hint, changes_empty_title};
 use dux_core::conversation::ConversationOnClose;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::model::CompanionTerminal;
@@ -5683,6 +5684,11 @@ impl App {
             return;
         }
 
+        if let Some(why) = self.changes_empty_reason() {
+            self.render_changes_empty(frame, area, why);
+            return;
+        }
+
         // Show the shared non-repository message before even the collapsed rail;
         // an empty file region cannot explain a standalone folder on its own.
         if let Some(reason) = self.quiet_changes_reason() {
@@ -5832,6 +5838,36 @@ impl App {
                 .quiet_reason()
                 .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string())
         ))
+    }
+
+    /// Why the Changes pane has no agent to show: a terminal row is selected, or
+    /// nothing is.
+    fn changes_empty_reason(&self) -> Option<ChangesEmpty> {
+        if self.selected_session().is_some() {
+            return None;
+        }
+        Some(if self.selected_row_first_tab().is_some() {
+            ChangesEmpty::Terminal
+        } else {
+            ChangesEmpty::Nothing
+        })
+    }
+
+    /// The Changes pane with no agent behind it: its frame and a card saying why
+    /// and what to select, in the words the browser uses.
+    fn render_changes_empty(&mut self, frame: &mut Frame<'_>, area: Rect, why: ChangesEmpty) {
+        let focused = FocusState::of(self.focus, FocusPane::Files);
+        let block = self.themed_block("Changes", focused);
+        let inner = block.inner(area);
+        block.render(area, frame.buffer_mut());
+        let blocks = [
+            PaneCardBlock::new(0, CardContent::Sentence(changes_empty_title(why))),
+            PaneCardBlock::new(1, CardContent::Note(changes_empty_hint())),
+        ];
+        self.render_pane_card(frame, inner, "", Self::QUIET_CHANGES_CARD_MEASURE, &blocks);
+        // No list and no rows, so nothing here is clickable.
+        self.mouse_layout.unstaged_list = None;
+        self.mouse_layout.staged_list = None;
     }
 
     /// A comfortable measure for the quiet-changes card, capped by the pane; the
@@ -20313,6 +20349,69 @@ mod tests {
             app.mouse_layout.left_row_to_item,
             (0..expected_rows).collect::<Vec<_>>(),
             "the collapsed rail has one screen row and one click-map entry per visible item"
+        );
+    }
+
+    /// The empty Changes pane `app` would draw, on a pane wide enough that the
+    /// card's sentences stay on one row each, as text.
+    fn empty_changes_text(app: &mut App) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let why = app.changes_empty_reason().expect("an empty Changes pane");
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                app.render_changes_empty(frame, area, why);
+            })
+            .expect("render frame");
+        buffer_rows(terminal.backend().buffer()).join("\n")
+    }
+
+    /// A selected terminal row has no agent behind the Changes pane, but it is
+    /// something: the pane says a terminal has no changes, never that nothing is
+    /// selected.
+    #[test]
+    fn the_changes_pane_says_a_selected_terminal_has_no_changes() {
+        let mut app = app_with_two_terminal_rows();
+        app.reselect_left_terminal("term-1");
+
+        let rendered = empty_changes_text(&mut app);
+
+        assert!(
+            rendered.contains("A terminal has no changes to show"),
+            "a terminal's Changes pane says so; got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Select an agent to see its changes."),
+            "and says what to select; got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("No agent or terminal selected"),
+            "something is selected; got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn the_changes_pane_says_so_when_nothing_is_selected() {
+        let mut app = test_app(default_bindings());
+        // The cursor past the last row, as on a list with no rows.
+        app.selected_left = app.left_items().len();
+
+        let rendered = empty_changes_text(&mut app);
+
+        assert!(
+            rendered.contains("No agent or terminal selected"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Select an agent to see its changes."),
+            "got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("A terminal has no changes to show"),
+            "got:\n{rendered}"
         );
     }
 
