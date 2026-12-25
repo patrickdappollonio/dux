@@ -1540,9 +1540,18 @@ impl App {
         self.commit_input.handle_key(key);
     }
 
+    /// The answer to a Changes key when no agent is selected, in the words the
+    /// empty pane's card uses.
+    fn refuse_without_agent(&mut self) {
+        let why = self
+            .changes_empty_reason()
+            .unwrap_or(dux_core::changes_empty_prose::ChangesEmpty::Nothing);
+        self.set_error(dux_core::changes_empty_prose::changes_empty_refusal(why));
+    }
+
     fn toggle_stage_selected_file(&mut self) -> Result<()> {
         if self.selected_session().is_none() {
-            self.set_error("Select a session first.");
+            self.refuse_without_agent();
             return Ok(());
         }
         let Some(worktree) = self.changes_worktree_for_selection() else {
@@ -1678,7 +1687,7 @@ impl App {
 
     pub(crate) fn execute_commit(&mut self) -> Result<()> {
         if self.selected_session().is_none() {
-            self.set_error("Select a session first.");
+            self.refuse_without_agent();
             return Ok(());
         }
         let Some(worktree) = self.changes_worktree_for_selection() else {
@@ -1765,7 +1774,7 @@ impl App {
 
     fn push_to_remote(&mut self) -> Result<()> {
         let Some(session) = self.selected_session() else {
-            self.set_error("Select a session first.");
+            self.refuse_without_agent();
             return Ok(());
         };
         // Push publishes a branch, which a standalone agent lacks; the same gate the
@@ -1791,7 +1800,7 @@ impl App {
 
     fn pull_from_remote(&mut self) -> Result<()> {
         let Some(session) = self.selected_session() else {
-            self.set_error("Select a session first.");
+            self.refuse_without_agent();
             return Ok(());
         };
         // The same workspace gate the wire's git routes use: pulling publishes into a
@@ -5396,5 +5405,42 @@ mod tests {
             assert!(Instant::now() < deadline, "the turn stayed taken");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The pane's own keys answer a terminal row or no selection in the card's
+    /// words, never "session", and say what to select.
+    #[test]
+    fn the_pane_keys_answer_a_terminal_or_no_selection_in_the_cards_words() {
+        let mut terminal_app = test_app(default_bindings());
+        add_terminal(
+            &mut terminal_app,
+            "term-1",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+        terminal_app.reselect_left_terminal("term-1");
+        let mut nothing_app = test_app(default_bindings());
+        nothing_app.selected_left = nothing_app.left_items().len();
+
+        let check = |mut app: App, expected: &str| {
+            for key in ["stage", "commit", "push", "pull"] {
+                app.set_info("");
+                match key {
+                    "stage" => app.toggle_stage_selected_file().expect("refusal"),
+                    "commit" => app.execute_commit().expect("refusal"),
+                    "push" => app.push_to_remote().expect("refusal"),
+                    _ => app.pull_from_remote().expect("refusal"),
+                }
+                assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+                assert_eq!(app.status.text(), expected, "{key}");
+            }
+        };
+        check(
+            terminal_app,
+            "A terminal has no changes to show. Select an agent to see its changes.",
+        );
+        check(
+            nothing_app,
+            "No agent or terminal selected. Select an agent to see its changes.",
+        );
     }
 }

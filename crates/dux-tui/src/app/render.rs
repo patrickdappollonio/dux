@@ -5842,7 +5842,7 @@ impl App {
 
     /// Why the Changes pane has no agent to show: a terminal row is selected, or
     /// nothing is.
-    fn changes_empty_reason(&self) -> Option<ChangesEmpty> {
+    pub(super) fn changes_empty_reason(&self) -> Option<ChangesEmpty> {
         if self.selected_session().is_some() {
             return None;
         }
@@ -20352,18 +20352,17 @@ mod tests {
         );
     }
 
-    /// The empty Changes pane `app` would draw, on a pane wide enough that the
-    /// card's sentences stay on one row each, as text.
+    /// The Changes pane `app` draws through the pane's own render entry, on a
+    /// pane wide enough that the card's sentences stay on one row each, as text.
     fn empty_changes_text(app: &mut App) -> String {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        let why = app.changes_empty_reason().expect("an empty Changes pane");
         let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                app.render_changes_empty(frame, area, why);
+                app.render_files(frame, area);
             })
             .expect("render frame");
         buffer_rows(terminal.backend().buffer()).join("\n")
@@ -20413,6 +20412,52 @@ mod tests {
             !rendered.contains("A terminal has no changes to show"),
             "got:\n{rendered}"
         );
+    }
+
+    /// What the Changes pane draws on a rail three columns wide, as rows of text.
+    fn collapsed_changes_rows(app: &mut App) -> Vec<String> {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        app.panes.right_collapsed = true;
+        let mut terminal = Terminal::new(TestBackend::new(3, 16)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                app.render_files(frame, area);
+            })
+            .expect("render frame");
+        buffer_rows(terminal.backend().buffer())
+    }
+
+    /// On the three-column rail a terminal row or no selection draws what the
+    /// quiet folder draws: the pane's frame with its title cut to a letter and
+    /// no card inside, never the file rail of an agent.
+    #[test]
+    fn the_collapsed_changes_pane_without_an_agent_draws_what_a_quiet_folder_draws() {
+        let mut quiet = test_app(default_bindings());
+        quiet.selected_left = 1;
+        let id = quiet.engine.sessions[0].id.clone();
+        quiet
+            .engine
+            .folder_repo_statuses
+            .insert(id, dux_core::git::FolderRepoStatus::Missing);
+        let quiet_rows = collapsed_changes_rows(&mut quiet);
+        assert_eq!(quiet_rows[0], "\u{256d}C\u{256e}", "{quiet_rows:#?}");
+        assert!(
+            quiet_rows[1..quiet_rows.len() - 1]
+                .iter()
+                .all(|row| row == "\u{2502} \u{2502}"),
+            "{quiet_rows:#?}"
+        );
+
+        let mut terminal = app_with_two_terminal_rows();
+        terminal.reselect_left_terminal("term-1");
+        assert_eq!(collapsed_changes_rows(&mut terminal), quiet_rows);
+
+        let mut nothing = test_app(default_bindings());
+        nothing.selected_left = nothing.left_items().len();
+        assert_eq!(collapsed_changes_rows(&mut nothing), quiet_rows);
     }
 
     #[test]

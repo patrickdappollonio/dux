@@ -24,3 +24,29 @@ pub fn changes_empty_title(why: ChangesEmpty) -> Prose {
 pub fn changes_empty_hint() -> Prose {
     Prose::new().text("Select an agent to see its changes.")
 }
+
+/// The refusal a key of the Changes pane answers with when `why` leaves the pane
+/// no agent: the heading and the hint as two sentences.
+pub fn changes_empty_refusal(why: ChangesEmpty) -> Prose {
+    changes_empty_title(why)
+        .into_sentence()
+        .text(" ")
+        .then(changes_empty_hint())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_refusal_is_the_heading_and_the_hint_as_sentences() {
+        assert_eq!(
+            changes_empty_refusal(ChangesEmpty::Terminal).plain(),
+            "A terminal has no changes to show. Select an agent to see its changes."
+        );
+        assert_eq!(
+            changes_empty_refusal(ChangesEmpty::Nothing).plain(),
+            "No agent or terminal selected. Select an agent to see its changes."
+        );
+    }
+}
