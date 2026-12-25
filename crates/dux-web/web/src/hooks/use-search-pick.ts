@@ -10,11 +10,15 @@ export function useSearchPick<T>({
   items,
   keyOf,
   onPick,
+  pinnedKey = null,
 }: {
   query: string
   items: readonly T[]
   keyOf: (item: T) => string
   onPick: (item: T) => void
+  /** The row the keyboard starts on while the query is empty, where no row is
+   * otherwise active; an arrow key or a typed query takes over from it. */
+  pinnedKey?: string | null
 }) {
   const baseId = React.useId()
   const [fieldFocused, setFieldFocused] = React.useState(false)
@@ -28,9 +32,10 @@ export function useSearchPick<T>({
   if (nav.query !== query) {
     setNav({ query, key: null, scroll: nav.scroll + 1 })
   }
-  const live = query.trim() !== "" && items.length > 0
+  const wanted = nav.key ?? (query.trim() === "" ? pinnedKey : null)
   const found =
-    nav.key === null ? -1 : items.findIndex((item) => keyOf(item) === nav.key)
+    wanted === null ? -1 : items.findIndex((item) => keyOf(item) === wanted)
+  const live = items.length > 0 && (query.trim() !== "" || found >= 0)
   // Clear a vanished key so its later return cannot steal the highlight back.
   if (nav.key !== null && found < 0 && nav.query === query) {
     setNav({ ...nav, key: null })
@@ -52,7 +57,7 @@ export function useSearchPick<T>({
     const key = activeKeyRef.current
     if (key === null) return
     document.getElementById(rowId(key))?.scrollIntoView?.({ block: "nearest" })
-  }, [nav.scroll, rowId])
+  }, [nav.scroll, rowId, pinnedKey])
 
   function move(by: 1 | -1) {
     const next = items[Math.max(0, Math.min(index + by, items.length - 1))]!

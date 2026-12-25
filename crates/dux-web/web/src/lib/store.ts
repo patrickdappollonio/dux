@@ -562,6 +562,9 @@ export interface DuxState {
     location: "local" | "remote"
   } | null
   addProjectOpen: boolean
+  /** Adds the add-project dialog has sent; a picker that opened the dialog
+   * compares it to tell a submit from a cancel. */
+  projectAddsSent: number
   cloneProject: CloneProjectForm | null
   // Shares the `browse*` fields with the add-project picker.
   standaloneAgentPickerOpen: boolean
@@ -954,6 +957,7 @@ let state: DuxState = {
   forceReconnectTarget: null,
   existingBranchTarget: null,
   addProjectOpen: false,
+  projectAddsSent: 0,
   cloneProject: null,
   standaloneAgentPickerOpen: false,
   standaloneProjectShortcuts: null,
@@ -7456,6 +7460,7 @@ export function inspectProjectPath(path: string): void {
 }
 
 export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
+  setState({ projectAddsSent: state.projectAddsSent + 1 })
   return createdChange(
     () => projectsApi.create({ path, name }),
     projectMaking(path, name),
@@ -7488,6 +7493,7 @@ function toastAddProjectError(e: unknown): void {
 /** Sends an add whose dialog closed at once; how an add dux took ends is dux's
  * status to tell. */
 function addProjectWith(body: CreateProjectBody): void {
+  setState({ projectAddsSent: state.projectAddsSent + 1 })
   projectsApi.create(body).then((taken) => {
     if (taken.kind === "unrecorded") tellUnrecordedSaid(taken.said)
   }, toastAddProjectError)

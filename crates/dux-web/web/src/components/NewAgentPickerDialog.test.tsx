@@ -411,6 +411,112 @@ describe("NewAgentPickerDialog", () => {
     })
   })
 
+  // The add dialog closes before the new project reaches the list, so the
+  // picker pairs the project that arrives with the add it started.
+  describe("a project added through the Add a new project button", () => {
+    const rowNames = () =>
+      screen
+        .getAllByRole("button")
+        .map((button) => button.textContent ?? "")
+        .filter((text) => /acme|beta|gamma|delta/.test(text))
+
+    function stateWith(names: string[], extra: Partial<DuxState> = {}): DuxState {
+      return {
+        newAgentPickerOpen: true,
+        newAgentPickerIntent: "new",
+        addProjectOpen: false,
+        projectAddsSent: 0,
+        spine: {
+          projects: names.map((name) => ({
+            id: `id-${name}`,
+            name,
+            default_provider: "claude",
+          })),
+          sessions: [],
+        },
+        ...extra,
+      } as unknown as DuxState
+    }
+
+    function pressAddDoor() {
+      fireEvent.click(screen.getByRole("button", { name: "Add a new project…" }))
+    }
+
+    it("shows the new project first and opens it on Enter", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      expect(openAddProject).toHaveBeenCalledTimes(1)
+
+      mockState = stateWith(["acme", "beta"], { addProjectOpen: true })
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma"], {
+        addProjectOpen: false,
+        projectAddsSent: 1,
+      })
+      rerender(<NewAgentPickerDialog />)
+
+      const rows = rowNames()
+      expect(rows[0]).toContain("gamma")
+      expect(rows[1]).toContain("acme")
+      expect(rows[2]).toContain("beta")
+
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
+    })
+
+    it("pairs a project that arrives while the add dialog is still open", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], {
+        addProjectOpen: true,
+        projectAddsSent: 1,
+      })
+      rerender(<NewAgentPickerDialog />)
+      expect(rowNames()[0]).toContain("gamma")
+    })
+
+    it("does not move the other rows", () => {
+      mockState = stateWith(["acme", "beta", "delta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true })
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "delta", "gamma"], { projectAddsSent: 1 })
+      rerender(<NewAgentPickerDialog />)
+      const rows = rowNames()
+      expect(rows).toHaveLength(4)
+      ;["gamma", "acme", "beta", "delta"].forEach((name, at) =>
+        expect(rows[at]).toContain(name),
+      )
+    })
+
+    it("keeps a project another device adds at the bottom, with Enter doing nothing", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma"])
+      rerender(<NewAgentPickerDialog />)
+      expect(rowNames()[2]).toContain("gamma")
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
+      expect(openCreateAgent).not.toHaveBeenCalled()
+    })
+
+    it("does not take a project another device adds after the add dialog was cancelled", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta"], { addProjectOpen: true })
+      rerender(<NewAgentPickerDialog />)
+      // Closed with nothing sent.
+      mockState = stateWith(["acme", "beta"])
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma"])
+      rerender(<NewAgentPickerDialog />)
+      expect(rowNames()[2]).toContain("gamma")
+    })
+  })
+
   it("gives the results list a fixed height so the modal does not resize as you type", () => {
     // Content-shift fix: the scroll region is a fixed h-72 (not max-h-72), so the
     // modal occupies the same space at 0, 1, or many results.

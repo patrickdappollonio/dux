@@ -2,6 +2,7 @@ import { FolderPlus } from "lucide-react"
 import { useMemo, useState } from "react"
 
 import { Modal, useModalLifetime, type ModalDoor } from "@/components/modal"
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { ScrollList } from "@/components/ui/scroll-list"
 import { ProjectRows } from "@/components/ProjectList"
 import { useProjectSearch, type ProjectListRow } from "@/components/projectSearch"
@@ -60,7 +61,10 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     newAgentPickerIntent,
     newAgentPickerOnlyIds,
     projectWorktreeCounts,
+    addProjectOpen,
+    projectAddsSent,
   } = dux
+  const coarse = useIsCoarsePointer()
   const workspaceUnreachable = isWorkspaceUnreachable(dux)
   // Default to "new" so a missing value (older state, a test that only sets
   // newAgentPickerOpen) still renders the standard create flow.
@@ -75,9 +79,31 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   }, [spine, newAgentPickerOnlyIds])
   // Snapshot recency order on open so live updates do not re-sort rows under
   // the pointer.
-  const [frozenIds] = useState(() =>
+  const [frozenIds, setFrozenIds] = useState(() =>
     orderProjectsByRecency(candidates, sessions).map((project) => project.id),
   )
+  // The project the Add a new project button made. The add dialog closes
+  // before the project reaches the list, so the button arms this with the
+  // projects known then; the first one past them is the one it added, unless
+  // the dialog closed with nothing sent.
+  const [adding, setAdding] = useState<{
+    known: ReadonlySet<string>
+    sent: number
+    opened: boolean
+  } | null>(null)
+  const [addedId, setAddedId] = useState<string | null>(null)
+  if (adding !== null) {
+    const fresh = candidates.find((project) => !adding.known.has(project.id))
+    if (fresh) {
+      setAdding(null)
+      setAddedId(fresh.id)
+      setFrozenIds([fresh.id, ...frozenIds])
+    } else if (addProjectOpen && !adding.opened) {
+      setAdding({ ...adding, opened: true })
+    } else if (!addProjectOpen && adding.opened && projectAddsSent === adding.sent) {
+      setAdding(null)
+    }
+  }
   const projects = useMemo(
     () => applyFrozenOrder(frozenIds, candidates),
     [frozenIds, candidates],
@@ -117,13 +143,26 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     return { id: project.id, name: project.name, label }
   })
 
-  const search = useProjectSearch(rows, onProjectRow)
+  const search = useProjectSearch(rows, onProjectRow, addedId)
   const unavailableReason = workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const addProject: ModalDoor = {
     label: "Add a new project…",
     description: creationDescription("add-project-picker"),
     icon: FolderPlus,
-    onSelect: openAddProject,
+    onSelect: () => {
+      setAdding({
+        known: new Set(candidates.map((project) => project.id)),
+        sent: projectAddsSent,
+        opened: false,
+      })
+      // Focus goes back to where it was when the add dialog closes, so it is
+      // the search field Enter picks from, not this button; a finger's keyboard
+      // stays down.
+      if (!coarse) {
+        document.querySelector<HTMLInputElement>("[data-modal-search]")?.focus()
+      }
+      openAddProject()
+    },
     disabledReason: unavailableReason,
   }
   const addStandalone: ModalDoor = {
