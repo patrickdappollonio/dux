@@ -206,13 +206,21 @@ dux, and the agent never sees that click.
 > Every other click still reaches the app. To give the app a particular click, hold `Cmd`
 > on macOS or `Ctrl` elsewhere; dux then opens nothing.
 
-Selecting a link's text works the ordinary way: drag across it, the same gesture that
-selects anywhere else while an app has the mouse. That is a selection, not a click, so dux
-opens nothing. Hold `Option` on macOS or `Shift` elsewhere and a drag that starts on a link
-goes to the app instead, as anywhere else in the pane. The app gets the press once the
-pointer moves, because until then it may still be a click, and a click on a link opens it
-even with that key held. With the `ui.drag_selects_text` preference off, hold `Option` on
-macOS or `Shift` elsewhere while you drag to select, as anywhere else in the pane.
+What a drag across a link does in the web terminal depends on the app and on the
+`ui.drag_selects_text` preference:
+
+- **No app tracking the mouse:** the drag selects the text and dux opens nothing, even when
+  you let go on the link you started on.
+- **An app tracking the mouse, with the preference on** (the default): the drag selects the
+  text, the app gets nothing, and dux opens nothing. Hold `Option` on macOS or `Shift`
+  elsewhere and a drag that starts on a link goes to the app instead, as anywhere else in
+  the pane. The app gets the press once the pointer moves, because until then it may still
+  be a click, and a click on a link opens it even with that key held.
+- **An app tracking the mouse, with the preference off:** a drag that starts on a link
+  selects nothing and the app gets nothing. It counts as a click on the link when you let go
+  still on that link, which opens it, and opens nothing when you let go anywhere else. Hold
+  `Option` on macOS or `Shift` elsewhere while you drag to select, as anywhere else in the
+  pane.
 
 ## Pasting into the terminal UI
 

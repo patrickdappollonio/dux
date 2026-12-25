@@ -71,6 +71,9 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
   // Under mouse tracking, xterm binds drag/release reporters inside mousedown,
   // so swallowing mousedown in capture phase suppresses the whole report pair.
   let inFlight: { uri: string; x: number; y: number; open: boolean } | null = null
+  // Where the last main-button press was, so a release xterm activates a link
+  // on after a drag opens nothing.
+  let lastPress: { x: number; y: number } | null = null
   type Claim = { uri: string; open: boolean }
   // Decided once per press, as priming the hover replays events at the screen
   // and the drag selection asks too.
@@ -136,6 +139,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
     if (isDuxReplay(e)) return
     // Return before clearing inFlight so a chorded non-primary press keeps the left press paired.
     if (e.button !== 0) return
+    lastPress = { x: e.clientX, y: e.clientY }
     // Reset any prior in-flight press in case its mouseup was never delivered.
     inFlight = null
     disarmOutsideRelease()
@@ -195,7 +199,17 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
       activate: (event, uri) => {
         // Under tracking this machine opens every link click and xterm misses those presses, so
         // its own activation pairs a release with an older press; only the touch probe opens here.
-        if (term().modes.mouseTrackingMode !== "none" && !isLinkProbe(event)) return
+        if (isLinkProbe(event)) {
+          openLink(event, uri)
+          return
+        }
+        if (term().modes.mouseTrackingMode !== "none") return
+        // xterm opens a link whose press and release are both on it; a drag
+        // between them is a selection.
+        const dragged =
+          lastPress !== null &&
+          Math.hypot(event.clientX - lastPress.x, event.clientY - lastPress.y) >= DRAG_THRESHOLD_PX
+        if (dragged) return
         openLink(event, uri)
       },
       hover: (_event, uri) => {

@@ -236,14 +236,15 @@ class TermStub {
       paddingLeft: g.paddingLeft,
       paddingTop: g.paddingTop,
       onData: (d) => this.dataHandler?.(d),
-      onBinary: (d) => this.binaryHandler?.(d),
+      onBinary: (d) => this.binaryHandlers.forEach((cb) => cb(d)),
       onFocus: () => {
         this.focusCalls++
       },
     })
   }
   dataHandler: ((s: string) => void) | null = null
-  binaryHandler: ((s: string) => void) | null = null
+  // The pane sends these reports and the drag selection listens to them too.
+  binaryHandlers = new Set<(s: string) => void>()
   onData(cb: (s: string) => void) {
     this.dataHandler = cb
     return {
@@ -253,10 +254,10 @@ class TermStub {
     }
   }
   onBinary(cb: (s: string) => void) {
-    this.binaryHandler = cb
+    this.binaryHandlers.add(cb)
     return {
       dispose: () => {
-        this.binaryHandler = null
+        this.binaryHandlers.delete(cb)
       },
     }
   }

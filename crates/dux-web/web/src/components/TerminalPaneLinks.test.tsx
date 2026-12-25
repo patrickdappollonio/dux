@@ -7,6 +7,7 @@ import type { ConnState } from "@/lib/types"
 import type { Terminal as XTerm } from "@xterm/xterm"
 
 import { activateLinkAtPoint } from "@/lib/termlink"
+import { markDuxReplay } from "@/lib/termreplay"
 import { installTerminalStubs } from "@/test/bootStubs"
 
 // Unlike TerminalPane.test.tsx, this file mounts the pane against the REAL
@@ -374,6 +375,28 @@ const SGR_RELEASE = new RegExp("\\x1b\\[<0;\\d+;\\d+m")
 const SGR_ANY = new RegExp("\\x1b\\[<\\d+;\\d+;\\d+M")
 /* eslint-enable no-control-regex */
 
+// The SGR reports in `bytes` that break a press's pairing: a move with a button
+// held, or a release, for a button the program was not sent a press for, and a
+// press the program was never sent the release of.
+function unpairedReports(bytes: string): string[] {
+  const down = new Set<number>()
+  const wrong: string[] = []
+  // eslint-disable-next-line no-control-regex
+  for (const [report, code, end] of bytes.matchAll(/\x1b\[<(\d+);\d+;\d+([Mm])/g)) {
+    const bits = Number(code)
+    if (bits & 64) continue
+    const button = bits & 3
+    if (end === "m") {
+      if (!down.delete(button)) wrong.push(report)
+    } else if (bits & 32) {
+      if (button !== 3 && !down.has(button)) wrong.push(report)
+    } else {
+      down.add(button)
+    }
+  }
+  return [...wrong, ...[...down].map((button) => `button ${button} pressed and never released`)]
+}
+
 const ON_LINK: [number, number] = [5, 5]
 const OFF_LINK: [number, number] = [300, 100]
 
@@ -670,6 +693,9 @@ describe("a link click under a mouse-tracking app", () => {
   // the left release would then be forwarded on its own, and a release with no
   // press is a report for a gesture the app never saw begin.
   it("keeps a swallowed press paired when a right press chords into it", async () => {
+    // With the setting on a press of another button during a held one is kept
+    // from the program; see the plain-drag tests below.
+    mockState = makeState(true, false)
     const { screen, sock } = await mountLinkPane({ mouseTracking: true })
     const at = (type: string, over: Record<string, unknown> = {}) =>
       new MouseEvent(type, {
@@ -1003,6 +1029,148 @@ describe("a plain drag under a mouse-tracking app", () => {
     await send(screen, ev("mousedown", 302, 100))
     expect(sentBytes(sock)).toBe("\x1b[<0;38;6M")
     await send(screen, ev("mouseup", 302, 100))
+  })
+
+  // Whichever button goes down first decides: one the program was sent keeps
+  // every later press with the program, and one dux holds keeps every other
+  // button from it until all are up. The program asks for moves with a button
+  // held (1002), and 302 to 305 crosses from column 38 into 39.
+  const MOVES = `${ROW_TWO}\x1b[?1002h`
+  it.each([
+    ["a click", 305],
+    ["a drag", 360],
+  ])("leaves %s made while another button is down to the program", async (_name, endX) => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: MOVES })
+    await send(
+      screen,
+      ev("mousedown", 302, 100, { button: 1, buttons: 4 }),
+      ev("mousedown", 302, 100, { buttons: 5 }),
+      ev("mousemove", endX, 100, { buttons: 5 }),
+      ev("mouseup", endX, 100, { buttons: 4 }),
+      ev("mouseup", endX, 100, { button: 1, buttons: 0 }),
+    )
+    expect(sentBytes(sock)).toMatch(SGR_PRESS)
+    expect(unpairedReports(sentBytes(sock))).toEqual([])
+    expect(term.getSelection()).toBe("")
+  })
+
+  const right = { button: 2 }
+  it.each([
+    [
+      "a click",
+      () => [
+        ev("mousedown", 302, 100),
+        ev("mousedown", 302, 100, { ...right, buttons: 3 }),
+        ev("mouseup", 302, 100, { ...right, buttons: 1 }),
+        ev("mousemove", 305, 100),
+        ev("mouseup", 305, 100),
+      ],
+      "\x1b[<0;38;6M\x1b[<0;38;6m",
+    ],
+    [
+      "a click whose other button stays down after it",
+      () => [
+        ev("mousedown", 302, 100),
+        ev("mousedown", 302, 100, { ...right, buttons: 3 }),
+        ev("mouseup", 302, 100, { buttons: 2 }),
+        ev("mousemove", 360, 100, { buttons: 2 }),
+        ev("mousedown", 360, 100, { buttons: 3 }),
+        ev("mouseup", 360, 100, { buttons: 2 }),
+        ev("mouseup", 360, 100, { ...right, buttons: 0 }),
+      ],
+      "\x1b[<0;38;6M\x1b[<0;38;6m",
+    ],
+    [
+      "a drag that moves after the other press",
+      () => [
+        ev("mousedown", 1, Y),
+        ev("mousedown", 1, Y, { ...right, buttons: 3 }),
+        ev("mousemove", 20, Y, { buttons: 3 }),
+        ev("mouseup", 20, Y, { ...right, buttons: 1 }),
+        ev("mousemove", 41, Y),
+        ev("mouseup", 41, Y),
+      ],
+      "",
+    ],
+    [
+      "a drag that is already selecting",
+      () => [
+        ev("mousedown", 1, Y),
+        ev("mousemove", 20, Y),
+        ev("mousedown", 20, Y, { ...right, buttons: 3 }),
+        ev("mouseup", 20, Y, { ...right, buttons: 1 }),
+        ev("mousemove", 41, Y),
+        ev("mouseup", 41, Y),
+      ],
+      "",
+    ],
+  ])("keeps another button pressed during %s from the program", async (_name, events, sent) => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: MOVES })
+    await send(screen, ...events())
+    expect(sentBytes(sock)).toBe(sent)
+    expect(unpairedReports(sentBytes(sock))).toEqual([])
+    // xterm ends its selection at any button's release, here the other one's.
+    if (sent === "") expect(term.getSelection()).toBe("he")
+    // Nothing is left armed: the next click is an ordinary one.
+    sock.sendInput.mockClear()
+    await send(screen, ev("mousedown", 302, 100), ev("mouseup", 302, 100))
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m")
+  })
+
+  // The default encoding, where xterm clears nothing for a report: a touch
+  // selection stays through a tap's replayed click, as with the setting off.
+  it("keeps a touch selection when a report goes to the program", async () => {
+    const { screen, sock, term } = await mountLinkPane({
+      mouseTracking: true,
+      after: `${ROW_TWO}\x1b[?1006l`,
+    })
+    const touch = new MouseEvent("pointerdown", { bubbles: true, clientX: 302, clientY: 100 })
+    Object.defineProperty(touch, "pointerType", { value: "touch" })
+    await send(screen, touch)
+    term.select(0, 1, 5)
+    expect(term.getSelection()).toBe("hello")
+    await send(
+      screen,
+      markDuxReplay(ev("mousedown", 302, 100)),
+      markDuxReplay(ev("mouseup", 302, 100)),
+    )
+    expect(sentBytes(sock)).toContain("\x1b[M")
+    expect(term.getSelection()).toBe("hello")
+  })
+
+  // xterm's own link handling opens a link whose press and release are both on
+  // it, however far apart; a click still opens it.
+  it("selects a drag inside a link and opens nothing when the program does not track the mouse", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: false })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0 }),
+      ev("mousedown", 1, 5),
+      ev("mousemove", 25, 5),
+      ev("mouseup", 25, 5),
+    )
+    expect(term.getSelection()).toBe("lin")
+    expect(openSpy).not.toHaveBeenCalled()
+    await clickAt(screen, ...ON_LINK)
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(sentBytes(sock)).toBe("")
+  })
+
+  // With the setting off a sweep that ends on the link it started on counts as
+  // a click on it, and the program gets nothing.
+  it("opens a link swept inside under a program tracking the mouse when the setting is off", async () => {
+    mockState = makeState(true, false)
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0 }),
+      ev("mousedown", 1, 5),
+      ev("mousemove", 25, 5),
+      ev("mouseup", 25, 5),
+    )
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(term.getSelection()).toBe("")
+    expect(sentBytes(sock)).toBe("")
   })
 
   it("leaves a drag to xterm's own selection when the program does not track the mouse", async () => {

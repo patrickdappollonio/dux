@@ -2,12 +2,15 @@
 // drag selects exactly the dragged text and sends the program nothing; a click
 // reaches it on release at the pressed cell, though let go in the next cell, and
 // clears the selection; double and triple clicks, the wheel and the middle
-// button reach it; a drag inside a link after a right click on it opens nothing,
-// and a click on it still opens it; Shift with a drag sends the program the
-// whole drag from the press, without the Shift bit; in the default encoding,
-// where xterm clears nothing itself, the wheel reaching the program clears the
-// selection. With ui.drag_selects_text off, a plain press reaches the program
-// at once and Shift with a drag selects.
+// button reach it; a drag with the middle button held reaches the program whole,
+// every move and release after its press; a drag inside a link after a right
+// click on it opens nothing, and a click on it still opens it; Shift with a drag
+// sends the program the whole drag from the press, without the Shift bit; with
+// no program tracking the mouse a drag inside the link selects and opens
+// nothing, and a click on it opens it; in the default encoding, where xterm
+// clears nothing itself, the selection stays until the wheel reaches the
+// program, which clears it. With ui.drag_selects_text off, a plain press
+// reaches the program at once and Shift with a drag selects.
 const S = require("../selectText.js")
 const { standaloneRow } = require("../terminalRows.js")
 
@@ -59,6 +62,27 @@ async function geometry(H, page) {
 // down, and the SGR report of the left button there (1-based cells).
 const at = (g, row, col, frac = 0.5) => ({ x: g.left + (col + frac) * g.cellW, y: g.top + (row + 0.5) * g.cellH })
 const sgr = (code, row, col, end) => `^[[<${code};${col + 1};${row + 1}${end}`
+
+// The SGR reports in `text` that break a press's pairing: a move with a button
+// held, or a release, for a button the program was not sent a press for, and a
+// press it was never sent the release of.
+function unpaired(text) {
+  const down = new Set()
+  const wrong = []
+  for (const [report, code, end] of text.matchAll(/\^\[\[<(\d+);\d+;\d+([Mm])/g)) {
+    const bits = Number(code)
+    if (bits & 64) continue
+    const button = bits & 3
+    if (end === "m") {
+      if (!down.delete(button)) wrong.push(report)
+    } else if (bits & 32) {
+      if (button !== 3 && !down.has(button)) wrong.push(report)
+    } else {
+      down.add(button)
+    }
+  }
+  return [...wrong, ...[...down].map((button) => `button ${button} pressed and never released`)]
+}
 
 async function dragAcross(dev, a, b) {
   await dev.page.mouse.move(a.x, a.y)
@@ -204,6 +228,27 @@ async function scenario(ctx, H) {
   await H.until(() => (received(H).includes(sgr(1, blank.row, blank.col, "M")) ? true : null), `a middle press to reach the program at once; it has been sent ${JSON.stringify(received(H))}`)
   await dev.page.mouse.up({ button: "middle" })
 
+  // A drag with the middle button held goes to the program whole: the main
+  // button's press comes before any of its moves, every press has its release,
+  // and nothing is selected.
+  await H.sleep(300)
+  forget(H)
+  await standIn(dev)
+  await dev.page.mouse.move(hello[0].x, hello[0].y)
+  await dev.page.mouse.down({ button: "middle" })
+  await dragAcross(dev, ...hello)
+  await dev.page.mouse.up({ button: "middle" })
+  const middleRelease = sgr(1, 0, 4, "m")
+  // On Linux the middle button also pastes the browser's own selection after it.
+  await H.until(() => (received(H).includes(middleRelease) ? true : null), `the middle button's release to reach the program as ${middleRelease}; it has been sent ${JSON.stringify(received(H))}`)
+  const chorded = received(H)
+  const leftPress = chorded.indexOf(sgr(0, 0, 0, "M"))
+  H.expect(leftPress >= 0 && !chorded.slice(0, leftPress).includes("^[[<32;"), `a drag with the middle button held should send the main button's press before any of its moves; it has been sent ${JSON.stringify(chorded)}`)
+  H.expect(unpaired(chorded).length === 0, `a drag with the middle button held should pair every move and release with a press; these are not: ${JSON.stringify(unpaired(chorded))} in ${JSON.stringify(chorded)}`)
+  await H.sleep(300) // waits for a copy that must NOT happen
+  H.expect((await clipboard(dev)) === STAND_IN, "a drag with the middle button held should select and copy nothing")
+  ctx.log(`a drag with the middle button held reached the program as ${chorded}`)
+
   // A right click on the link reaches the program (and pastes); a plain drag
   // inside the link after it then selects, opens nothing and sends nothing, and
   // a click on the link still opens it.
@@ -251,14 +296,36 @@ async function scenario(ctx, H) {
   H.expect((await clipboard(dev)) === STAND_IN, "a drag with Shift held should select and copy nothing")
   ctx.log(`a drag with Shift held reached the program as ${shifted}`)
 
+  // With no program tracking the mouse, xterm's own link handling would open a
+  // link pressed and released on it however far the pointer went; a drag inside
+  // it selects and opens nothing, and a click on it opens it.
+  await stopProgram(H)
+  await H.sleep(500)
+  await H.dismissOwnToasts(dev, "the toast saying dux opened the link")
+  const openedBefore = (await opened(dev)).length
+  await standIn(dev)
+  await dragAcross(dev, ...link)
+  const untracked = await copied(H, dev, "a plain drag inside the link with no program tracking the mouse to copy what it selected")
+  H.expect(untracked === "linktex", `with no program tracking the mouse, a plain drag inside the link should copy "linktex"; it copied ${JSON.stringify(untracked)}`)
+  await H.sleep(500) // waits for an open that must NOT happen
+  H.expect((await opened(dev)).length === openedBefore, `with no program tracking the mouse, a plain drag inside the link should open nothing; it opened ${JSON.stringify((await opened(dev)).slice(openedBefore))}`)
+  await H.dismissOwnToasts(dev, "the toast saying the text was copied")
+  await dev.page.mouse.click(link[0].x, link[0].y)
+  await H.until(async () => ((await opened(dev)).length === openedBefore + 1 ? true : null), "with no program tracking the mouse, a click on the link to open it")
+
   // In the default encoding xterm keeps its selection when it reports; dux
   // clears it as soon as anything reaches the program, here the wheel.
-  await stopProgram(H)
   g = await openProgram(ctx, H, dev, hash, "default")
   await standIn(dev)
   await dragAcross(dev, at(g, 0, 0, 0.25), at(g, 0, 4, 0.75))
   const plain = await copied(H, dev, "a plain drag over \"hello\" in the default encoding to copy what it selected")
   H.expect(plain === "hello", `a plain drag over "hello" in the default encoding should copy "hello"; it copied ${JSON.stringify(plain)}`)
+  await H.dismissOwnToasts(dev, "the toast saying the text was copied")
+  // The selection is still there just before the wheel: the copy shortcut copies it.
+  await standIn(dev)
+  await copyShortcut(dev)
+  const beforeWheel = await copied(H, dev, "the copy shortcut to copy the selection just before the wheel in the default encoding")
+  H.expect(beforeWheel === "hello", `just before the wheel in the default encoding the copy shortcut should copy "hello"; it copied ${JSON.stringify(beforeWheel)}`)
   await H.dismissOwnToasts(dev, "the toast saying the text was copied")
   forget(H)
   await dev.page.mouse.wheel({ deltaY: 100 })
@@ -295,6 +362,6 @@ async function scenario(ctx, H) {
 
 module.exports = {
   protects:
-    "On a computer, over a program that has taken the mouse, a real plain drag selects and copies exactly the dragged text and sends the program nothing, a click reaches the program only on release at the pressed cell, though let go in the next cell, and clears the selection, double and triple clicks, the wheel and the middle button reach it, a drag inside a link after a right click on it opens nothing while a click on it opens it, Shift with a drag sends the program the whole drag from the press without the Shift bit, and in the default encoding the wheel reaching the program clears the selection; with ui.drag_selects_text off a plain press reaches the program at once and Shift with a drag selects.",
+    "On a computer, over a program that has taken the mouse, a real plain drag selects and copies exactly the dragged text and sends the program nothing, a click reaches the program only on release at the pressed cell, though let go in the next cell, and clears the selection, double and triple clicks, the wheel and the middle button reach it, a drag with the middle button held reaches it whole with every move and release after its press, a drag inside a link after a right click on it opens nothing while a click on it opens it, Shift with a drag sends the program the whole drag from the press without the Shift bit, with no program tracking the mouse a drag inside a link selects and opens nothing while a click on it opens it, and in the default encoding the selection stays until the wheel reaches the program, which clears it; with ui.drag_selects_text off a plain press reaches the program at once and Shift with a drag selects.",
   run: scenario,
 }
