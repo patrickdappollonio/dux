@@ -4,6 +4,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react"
 
@@ -34,11 +35,13 @@ export function SelectTextOverlay({
   rootRef,
   onCopy,
   onDragStart,
+  onMouseDown,
 }: {
   snapshot: SelectSnapshot
   rootRef: RefObject<HTMLDivElement | null>
   onCopy: (event: ReactClipboardEvent<HTMLDivElement>) => void
   onDragStart: (event: ReactDragEvent<HTMLDivElement>) => void
+  onMouseDown: (event: ReactMouseEvent<HTMLDivElement>) => void
 }) {
   const { rows, pitch, box } = snapshot
   // Kept with the screen it was measured on, so a new screen is drawn bare and
@@ -108,6 +111,7 @@ export function SelectTextOverlay({
       }}
       onCopy={onCopy}
       onDragStart={onDragStart}
+      onMouseDown={onMouseDown}
     >
       {rows.map((row, r) => (
         <OverlayRowView key={r} index={r} row={row} fit={fits?.[r]} pitch={pitch} />

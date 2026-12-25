@@ -2,11 +2,11 @@
 // pane header's menu, a real mouse drag, double-click and triple-click selecting
 // the overlay's text with the highlight on the drawn cells at device scales 1,
 // 1.25 and 2, the browser's own copy, the terminal's copy chords and a drag out
-// of the selection giving the terminal's text, each copy confirmed, Copy and
-// Done in the header, nothing the mouse or the keyboard does reaching a program
-// that has taken the mouse until the mode ends, when the keyboard is the
-// terminal's again, and with an agent and its terminal split on screen, the
-// mode living on the part typing goes to.
+// of the selection into a plain or a rich-text field giving the terminal's text,
+// each copy confirmed, Copy and Done in the header, nothing the mouse or the
+// keyboard does reaching a program that has taken the mouse until the mode ends,
+// when the keyboard is the terminal's again, and with an agent and its terminal
+// split on screen, the mode living on the part typing goes to.
 const S = require("../selectText.js")
 const { standaloneRow } = require("../terminalRows.js")
 
@@ -143,20 +143,24 @@ async function chord(dev, modifiers, code) {
   return page.evaluate(() => window.__checkLastKey)
 }
 
-// What a text field receives when a real mouse drag that starts at `from` is
-// dropped on it: the field is laid over the page for the drop and removed after.
-// Headless Chromium runs a drag only while the page intercepts it, so the drag
-// is intercepted and then dropped with the data the browser gave it.
-async function draggedText(dev, from) {
+// What a drop target receives when a real mouse drag that starts at `from` is
+// dropped on it: a plain text field, or a rich-text field that takes the drag's
+// rich text when it carries any, laid over the page for the drop and removed
+// after. For the rich-text field, also whether every character it received
+// shows in the field's own colour. Headless Chromium runs a drag only while
+// the page intercepts it, so the drag is intercepted and then dropped with the
+// data the browser gave it, whose flavours are returned too.
+async function draggedText(dev, from, target) {
   const page = dev.page
-  const to = await page.evaluate(() => {
-    const field = document.createElement("textarea")
+  const to = await page.evaluate((rich) => {
+    const field = document.createElement(rich ? "div" : "textarea")
+    if (rich) field.contentEditable = "true"
     field.id = "check-drop-field"
-    Object.assign(field.style, { position: "fixed", left: "20px", top: "300px", width: "200px", height: "80px", zIndex: "2147483647" })
+    Object.assign(field.style, { position: "fixed", left: "20px", top: "300px", width: "200px", height: "80px", zIndex: "2147483647", color: "rgb(1, 2, 3)", background: "white" })
     document.body.appendChild(field)
     const r = field.getBoundingClientRect()
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
-  })
+  }, target === "rich")
   await page.setDragInterception(true)
   try {
     const data = await Promise.race([page.mouse.drag(from, to), new Promise((resolve) => setTimeout(() => resolve(null), 3000))])
@@ -168,7 +172,19 @@ async function draggedText(dev, from) {
     await page.mouse.dragOver(to, data)
     await page.mouse.drop(to, data)
     await page.mouse.up()
-    return page.evaluate(() => document.getElementById("check-drop-field").value)
+    const types = (data.items || []).map((item) => item.mimeType)
+    const got = await page.evaluate(() => {
+      const field = document.getElementById("check-drop-field")
+      if (field.tagName === "TEXTAREA") return { text: field.value, visible: true }
+      const own = getComputedStyle(field).color
+      const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT)
+      let visible = true
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent.trim() !== "" && getComputedStyle(node.parentElement).color !== own) visible = false
+      }
+      return { text: field.innerText, visible }
+    })
+    return { ...got, types }
   } finally {
     await page.setDragInterception(false)
     await page.evaluate(() => document.getElementById("check-drop-field")?.remove())
@@ -373,10 +389,35 @@ async function scenario(ctx, H) {
   H.expect(tripled === "plain text line", `a triple-click on "plain text line" should select the line, which the copy shortcut copies as that line with no line break after it; it copied ${JSON.stringify(tripled)}`)
   await confirmed(H, dev, "the copy shortcut after a triple-click")
 
-  // A wrapped line copies as one line, by the shortcut and by the copy command.
+  // A triple-click on a row a wrapped line continues onto selects the whole line.
   const longRow = await overlayRow(dev.page, "0123456789")
   const lastRow = longRow + Math.ceil(LONG.length / g.cols) - 1
   const lastCol = (LONG.length - 1) % g.cols
+  H.expect(lastRow > longRow, `the line of ${LONG.length} characters should wrap across rows of the ${g.cols}-column terminal`)
+  await clearSelection(H, dev)
+  const continued = at(g, longRow + 1, 3)
+  await dev.page.mouse.click(continued.x, continued.y, { clickCount: 3 })
+  await H.frames(dev.page)
+  const tripledLong = await copied(dev, () => copyShortcut(dev))
+  H.expect(tripledLong === LONG, `a triple-click on the second row of the line wrapped across ${lastRow - longRow + 1} rows should select the whole line, which the copy shortcut copies as the unwrapped line of ${LONG.length} characters with no line break after it; it copied ${tripledLong.length} characters: ${JSON.stringify(tripledLong.slice(0, 120))}`)
+  await confirmed(H, dev, "the copy shortcut after a triple-click on the wrapped line")
+  ctx.log(`a triple-click on a row the wrapped line continues onto copies ${tripledLong.length} characters, the whole line`)
+
+  // A drag that ends at the start of the next row keeps the line break it covers.
+  await clearSelection(H, dev)
+  const lineStart = at(g, plainRow, 0, 0.25)
+  const nextRowStart = at(g, longRow, 0, 0.1)
+  await dev.page.mouse.move(lineStart.x, lineStart.y)
+  await dev.page.mouse.down()
+  await dev.page.mouse.move(nextRowStart.x, nextRowStart.y, { steps: 12 })
+  await dev.page.mouse.up()
+  await H.frames(dev.page)
+  const toRowStart = await copied(dev, () => copyShortcut(dev))
+  H.expect(toRowStart === "plain text line\n", `a drag from the start of "plain text line" to the start of the next row should copy the line and the line break after it; it copied ${JSON.stringify(toRowStart)}`)
+  await confirmed(H, dev, "the copy shortcut after a drag to the start of a row")
+  ctx.log(`a drag to the start of the next row copies ${JSON.stringify(toRowStart)}`)
+
+  // A wrapped line copies as one line, by the shortcut and by the copy command.
   await clearSelection(H, dev)
   await drag(H, dev, g, [longRow, 0], [lastRow, lastCol])
   const byShortcut = await copied(dev, () => copyShortcut(dev))
@@ -405,12 +446,22 @@ async function scenario(ctx, H) {
   }
   ctx.log("Ctrl+Shift+c and Ctrl+Insert each copied the wrapped line as one line, kept from the browser, confirmed, with the mode still on")
 
-  // Text dragged out of the selection carries the same unwrapped line.
-  const dragged = await draggedText(dev, at(g, longRow, 5))
-  H.expect(dragged === LONG, `text dragged out of the selection into a text field should arrive as the unwrapped line of ${LONG.length} characters; ${dragged === null ? "no drag started" : `the field received ${dragged.length} characters: ${JSON.stringify(dragged.slice(0, 120))}`}`)
-  ctx.log(`a drag out of the selection into a text field delivered ${dragged.length} characters`)
-  await H.frames(dev.page)
-  H.expect(await overlayOn(dev.page), "the mode should stay on after a drag out of the selection")
+  // Text dragged out of the selection carries the same unwrapped line into a
+  // plain text field and into a rich-text one, visible in the field's colour.
+  for (const [target, what] of [
+    ["plain", "a text field"],
+    ["rich", "a rich-text field"],
+  ]) {
+    await clearSelection(H, dev)
+    await drag(H, dev, g, [longRow, 0], [lastRow, lastCol])
+    const dragged = await draggedText(dev, at(g, longRow, 5), target)
+    H.expect(dragged !== null, `a drag out of the selection into ${what} should start`)
+    H.expect(dragged.text === LONG, `text dragged out of the selection into ${what} should arrive as the unwrapped line of ${LONG.length} characters; the drag carried ${JSON.stringify(dragged.types)} and the field received ${dragged.text.length} characters: ${JSON.stringify(dragged.text.slice(0, 120))}`)
+    H.expect(dragged.visible, `text dragged out of the selection into ${what} should show in the field's own colour; the drag carried ${JSON.stringify(dragged.types)} and some of it arrived styled by the page`)
+    ctx.log(`a drag out of the selection into ${what} carried ${JSON.stringify(dragged.types)} and delivered ${dragged.text.length} characters`)
+    await H.frames(dev.page)
+    H.expect(await overlayOn(dev.page), `the mode should stay on after a drag out of the selection into ${what}`)
+  }
 
   // Nothing the mouse or the keyboard did reached the program; a few more keys
   // and a click do not either.
@@ -482,10 +533,12 @@ async function scenario(ctx, H) {
 
 const SPLIT_AGENT = "add-rate-limits"
 
-// An agent and its terminal split on screen: the mode lives on the part typing
-// goes to. A press into the other part ends it, and the agent row's menu in the
-// list turns it on in the agent's part, which becomes the part typing goes to,
-// so the header shows its Copy and Done and Escape leaves.
+// An agent and its terminal split on screen, with the message box on: the mode
+// lives on the part typing goes to. Moving the keyboard into the other part with
+// Tab ends it, as a press there does, and the agent row's menu in the list turns
+// it on in the agent's part, which becomes the part typing goes to, so the
+// header shows its Copy and Done, the keyboard is left where the copy chords and
+// Escape are the mode's, not in the message box, and Escape leaves.
 async function splitStack(ctx, H) {
   const agent = await H.agentId(SPLIT_AGENT)
   ctx.after(async () => {
@@ -497,6 +550,10 @@ async function splitStack(ctx, H) {
   })
   await H.lib.api("POST", `/api/v1/sessions/${agent}/terminals`)
   const dev = await H.device(ctx, "computer")
+  // The message box on, chosen for this browser; a blank page refuses storage.
+  await dev.page.evaluateOnNewDocument(() => {
+    if (location.protocol.startsWith("http")) localStorage.setItem("dux:typing-surface", "compose")
+  })
   await H.goto(dev, H.agentHash(agent))
   await H.drive(dev)
   const parts = await H.until(
@@ -509,24 +566,44 @@ async function splitStack(ctx, H) {
     { timeout: 15000 },
   )
   const [agentPart, dockPart] = parts
+  await H.until(() => dev.page.evaluate(() => [...document.querySelectorAll('textarea[aria-label="Message"]')].some((t) => t.getBoundingClientRect().height > 0) || null), "the message box to show")
   const centre = (id) =>
     dev.page.evaluate((part) => {
       const r = document.querySelector(`[data-stack-part="${part}"]`).getBoundingClientRect()
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
     }, id)
-  const overlayIn = (id) => dev.page.evaluate((part, overlay) => document.querySelector(`[data-stack-part="${part}"]`).parentElement.querySelector(overlay) !== null, id, S.OVERLAY)
+  const overlayIn = (id) => dev.page.evaluate((part, overlay) => document.querySelector(`[data-stack-part="${part}"]`).querySelector(overlay) !== null, id, S.OVERLAY)
   const headerShows = () =>
     dev.page.evaluate(() =>
       ["Copy selected text", "Done selecting text"].every((name) => [...document.querySelectorAll("header button")].some((b) => window.__checkNameOf(b) === name && b.getBoundingClientRect().width > 0)),
     )
   const anyOverlay = () => dev.page.evaluate((overlay) => document.querySelector(overlay) !== null, S.OVERLAY)
 
-  // In the agent's part from the header's menu, then a press into the terminal.
+  // In the agent's part from the header's menu, then Tab until the keyboard is
+  // in the terminal.
   const inAgent = await centre(agentPart)
   await dev.page.mouse.click(inAgent.x, inAgent.y)
   await enterSelectMode(H, dev, "Session actions")
   H.expect(await overlayIn(agentPart), "Select text in the header's menu, with the agent's part typed into, should turn the mode on in the agent's part")
+  H.expect(!(await overlayIn(dockPart)), "Select text in the header's menu, with the agent's part typed into, should leave the terminal's part out of the mode")
   H.expect(await headerShows(), "the header should show Copy and Done while the agent's part is in the mode")
+  await H.waitFor(dev.page, () => document.querySelector('[data-slot$="-backdrop"]') === null, "the header's menu to be gone")
+  let tabs = 0
+  let inTerminal = false
+  while (!inTerminal && tabs < 40) {
+    await dev.page.keyboard.press("Tab")
+    tabs += 1
+    inTerminal = await dev.page.evaluate((part) => document.activeElement?.closest(`[data-stack-part="${part}"]`) != null, dockPart)
+  }
+  H.expect(inTerminal, `Tab should reach the terminal's part within 40 presses; the keyboard is on ${await dev.page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120))}`)
+  await H.until(async () => !(await anyOverlay()), "the mode to end once Tab moves the keyboard into the terminal's part")
+  H.expect(!(await headerShows()), "the header should show neither Copy nor Done once Tab ended the mode")
+  ctx.log(`Tab moved the keyboard into the terminal after ${tabs} presses and ended the mode its agent's part was in`)
+
+  // Again in the agent's part, then a press into the terminal.
+  await dev.page.mouse.click(inAgent.x, inAgent.y)
+  await enterSelectMode(H, dev, "Session actions")
+  H.expect(await overlayIn(agentPart), "Select text in the header's menu, with the agent's part pressed again, should turn the mode on in the agent's part")
   const inDock = await centre(dockPart)
   await dev.page.mouse.click(inDock.x, inDock.y)
   await H.until(async () => !(await anyOverlay()), "the mode to end once a press makes the terminal the part typing goes to")
@@ -554,15 +631,26 @@ async function splitStack(ctx, H) {
   await S.waitForOverlay(H, dev)
   await H.waitFor(dev.page, () => document.querySelector('[data-slot$="-backdrop"]') === null, "the row's menu to be gone")
   H.expect(await overlayIn(agentPart), "Select text in the agent row's menu should turn the mode on in the agent's part")
+  H.expect(!(await overlayIn(dockPart)), "Select text in the agent row's menu should leave the terminal's part out of the mode")
   H.expect(await headerShows(), "the header should show Copy and Done for the agent's part that the row's menu turned the mode on in")
   await H.dismissOwnToasts(dev, "the notice that output is paused")
+  const keyboardOn = await dev.page.evaluate(() => {
+    const el = document.activeElement
+    const label = el?.getAttribute("aria-label")
+    return { typing: el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement, html: el ? `${el.tagName.toLowerCase()}${label ? ` "${label}"` : ""}` : null }
+  })
+  H.expect(!keyboardOn.typing, `with the message box on, the row's menu should leave the keyboard out of every text field, where the copy chords and Escape are the mode's; it is on ${keyboardOn.html}`)
+  const rowChord = await chord(dev, ["Control", "Shift"], "KeyC")
+  H.expect(rowChord && rowChord.prevented, `Ctrl+Shift+c in the mode the row's menu turned on should be kept from the browser; the page saw ${JSON.stringify(rowChord)}`)
+  await H.until(async () => (await H.liveToasts(dev.page)).some((t) => /^Nothing is selected/.test(t)) || null, "the mode to answer Ctrl+Shift+c with nothing selected")
+  await H.dismissOwnToasts(dev, "the toast saying nothing is selected")
   await dev.page.keyboard.press("Escape")
   await H.until(async () => !(await anyOverlay()), "the mode the row's menu turned on to end on one Escape")
-  ctx.log("the agent row's menu turned the mode on in the agent's part, the header showed its Copy and Done, and one Escape ended it")
+  ctx.log(`the agent row's menu turned the mode on in the agent's part, the header showed its Copy and Done, the keyboard was on ${keyboardOn.html}, where Ctrl+Shift+c was the mode's, and one Escape ended it`)
 }
 
 module.exports = {
   protects:
-    "On a computer with a mouse and no touch, the pane header's menu offers Select text; with the mode on, a real mouse drag highlights exactly the drawn cells at device scales 1, 1.25 and 2, a double-click copies a word and a triple-click a line with no line break after it, the copy shortcut, the browser's copy command, Ctrl+Shift+c, Ctrl+Insert and a drag out of the selection give a wrapped line as one line, each copy is confirmed and the chords are kept from the browser, the header shows Copy and Done, nothing the mouse or keyboard does reaches a program that has taken the mouse while a click outside the mode does, Escape, the header's Copy and Done and the menu's Done selecting text each end the mode with the keyboard back on the terminal, and with an agent and its terminal split on screen a press into the terminal ends the agent part's mode, while the agent row's menu turns the mode on in the agent's part with the header's Copy and Done shown and one Escape ending it.",
+    "On a computer with a mouse and no touch, the pane header's menu offers Select text; with the mode on, a real mouse drag highlights exactly the drawn cells at device scales 1, 1.25 and 2, a double-click copies a word and a triple-click a whole line, a wrapped one included, with no line break after it, a drag to the start of the next row keeps the line break it covers, the copy shortcut, the browser's copy command, Ctrl+Shift+c, Ctrl+Insert and a drag out of the selection into a plain or a rich-text field give a wrapped line as one line, each copy is confirmed and the chords are kept from the browser, the header shows Copy and Done, nothing the mouse or keyboard does reaches a program that has taken the mouse while a click outside the mode does, Escape, the header's Copy and Done and the menu's Done selecting text each end the mode with the keyboard back on the terminal, and with an agent and its terminal split on screen and the message box on, Tab into the terminal or a press there ends the agent part's mode, while the agent row's menu turns the mode on in the agent's part with the header's Copy and Done shown, the keyboard out of the message box where Ctrl+Shift+c is the mode's, and one Escape ending it.",
   run: scenario,
 }

@@ -963,17 +963,42 @@ describe("copying", () => {
     expect(screen.getAllByLabelText(PANE_MENU_AGENT_LABEL)[1]).toBe(clusterMenu)
   })
 
-  it("copies a triple-clicked line without the line break the browser selects after it", async () => {
+  it("selects the whole of a wrapped line on a triple-click, and copies it as one line with no line break after it", async () => {
     renderPane()
     await enterSelectMode()
-    // A triple-click selects the row up to the start of the next one.
+    const press = createEvent.mouseDown(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!, {
+      detail: 3,
+    })
+    fireEvent(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!, press)
+    // The browser's own triple-click would select only the row pressed.
+    expect(press.defaultPrevented).toBe(true)
+    fireEvent.click(screen.getByTestId("pane-select-copy"))
+    expect(copied).toEqual(["abcdefghijklm"])
+  })
+
+  it("keeps the line break a selection that ends where a later row starts covers", async () => {
+    renderPane()
+    await enterSelectMode()
     const range = document.createRange()
     range.setStart(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!.firstChild!, 0)
+    range.setEnd(overlay()!.querySelector('[data-row="2"] [data-col="0"]')!.firstChild!, 0)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    fireEvent.click(screen.getByTestId("pane-select-copy"))
+    expect(copied).toEqual(["klm\n"])
+  })
+
+  it("copies a selection of one line break as that line break", async () => {
+    renderPane()
+    await enterSelectMode()
+    const range = document.createRange()
+    range.setStart(overlay()!.querySelector('[data-row="1"] [data-col="0"]')!.firstChild!, 3)
     range.setEnd(overlay()!.querySelector('[data-row="2"]')!, 0)
     window.getSelection()!.removeAllRanges()
     window.getSelection()!.addRange(range)
     fireEvent.click(screen.getByTestId("pane-select-copy"))
-    expect(copied).toEqual(["klm"])
+    expect(copied).toEqual(["\n"])
+    expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(false)
   })
 
   it("confirms the browser's own Copy on a computer", async () => {
@@ -1028,13 +1053,21 @@ describe("copying", () => {
     expect(toasts.some((t) => t.startsWith("Nothing is selected"))).toBe(true)
   })
 
-  it("gives text dragged out of the selection a wrapped line as one line", async () => {
+  it("gives text dragged out of the selection a wrapped line as one line, in every flavour it carries", async () => {
     renderPane()
     await enterSelectMode()
     selectInOverlay([0, 0, 2], [1, 0, 2])
-    const setData = vi.fn()
-    fireEvent(overlay()!, createEvent.dragStart(overlay()!, { dataTransfer: { setData } }))
-    expect(setData).toHaveBeenCalledWith("text/plain", "cdefghijkl")
+    // The browser has filled the drag with the overlay's rows before the page sees it.
+    const data = new Map([
+      ["text/plain", "cdefghij\nkl"],
+      ["text/html", '<div data-row="0">cdefghij</div><div data-row="1">kl</div>'],
+    ])
+    const dataTransfer = {
+      setData: (type: string, value: string) => void data.set(type, value),
+      clearData: (type?: string) => (type === undefined ? data.clear() : void data.delete(type)),
+    }
+    fireEvent(overlay()!, createEvent.dragStart(overlay()!, { dataTransfer }))
+    expect(Object.fromEntries(data)).toEqual({ "text/plain": "cdefghijkl" })
   })
 })
 
@@ -1463,7 +1496,7 @@ describe("an agent and its terminal on screen together", () => {
     }
   }
   const part = (id: string) => document.querySelector(`[data-stack-part="${id}"]`)!
-  const overlayIn = (id: string) => part(id).parentElement!.querySelector("[data-testid='select-text-overlay']")
+  const overlayIn = (id: string) => part(id).querySelector("[data-testid='select-text-overlay']")
 
   beforeEach(() => {
     touch = false
@@ -1475,7 +1508,19 @@ describe("an agent and its terminal on screen together", () => {
     await openMenu("header")
     fireEvent.click(menuItem("Select text")!)
     expect(overlayIn("s1")).not.toBeNull()
+    expect(overlayIn("t1")).toBeNull()
     fireEvent.pointerDown(part("t1"))
+    expect(overlay()).toBeNull()
+  })
+
+  it("ends the mode when the keyboard moves into the other part with no press", async () => {
+    renderSplit()
+    fireEvent.pointerDown(part("s1"))
+    await openMenu("header")
+    fireEvent.click(menuItem("Select text")!)
+    await settle()
+    expect(overlayIn("s1")).not.toBeNull()
+    act(() => part("t1").querySelector("textarea")!.focus())
     expect(overlay()).toBeNull()
   })
 
@@ -1485,11 +1530,31 @@ describe("an agent and its terminal on screen together", () => {
     fireEvent.click(menuItem("Select text")!)
     await settle()
     expect(overlayIn("s1")).not.toBeNull()
+    expect(overlayIn("t1")).toBeNull()
     await openMenu("header")
     expect(menuItem("Done selecting text")).not.toBeNull()
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
     await settle()
     fireEvent.keyDown(document.body, { key: "Escape" })
+    expect(overlay()).toBeNull()
+  })
+
+  it("keeps the keyboard out of the message box when the row's menu makes the agent's part the typing target", async () => {
+    mockState.bootstrap!.compose_bar = "always"
+    renderSplit()
+    await openMenu("cluster")
+    fireEvent.click(menuItem("Select text")!)
+    await settle()
+    expect(overlayIn("s1")).not.toBeNull()
+    expect(messageBox()).toBeTruthy()
+    expect(document.activeElement).not.toBe(messageBox())
+    selectInOverlay([0, 0, 2], [1, 0, 2])
+    const at = document.activeElement ?? document.body
+    const chord = createEvent.keyDown(at, { key: "C", ctrlKey: true, shiftKey: true, code: "KeyC", keyCode: 67 })
+    fireEvent(at, chord)
+    expect(chord.defaultPrevented).toBe(true)
+    expect(copied).toEqual(["cdefghijkl"])
+    fireEvent.keyDown(at, { key: "Escape" })
     expect(overlay()).toBeNull()
   })
 })

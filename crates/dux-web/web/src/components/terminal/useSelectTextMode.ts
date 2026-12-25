@@ -7,6 +7,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react"
 import type { Terminal } from "@xterm/xterm"
@@ -172,16 +173,10 @@ export function overlaySelectionRange(
   const start =
     boundaryCell(root, range.startContainer, range.startOffset) ??
     boundaryCell(root, root, 0)
-  let end =
+  const end =
     boundaryCell(root, range.endContainer, range.endOffset) ??
     boundaryCell(root, root, root.children.length)
   if (!start || !end) return null
-  // A selection that ends where a later row starts, as a triple-click's does,
-  // holds that row's line break and none of its cells: it ends with the row before.
-  if (end.col === 0 && end.row > start.row && root.children[end.row - 1]) {
-    const before = rowOfElement(root.children[end.row - 1])
-    end = { row: end.row - 1, col: itemColumn(before, before.items.length, 0) }
-  }
   const cells = cellRange(start, end, viewportY)
   if (cells.startRow === cells.endRow && cells.startCol === cells.endCol) return null
   return cells
@@ -208,6 +203,9 @@ export interface SelectTextModePorts {
    * (Escape, Done, Copy); absent where focus stays where it is. */
   returnFocus?: () => void
 }
+
+/** One part of a stack of terminals shown together. */
+const STACK_PART = "[data-stack-part]"
 
 /** A popup's backdrop on its way out, which still takes presses while it fades. */
 const CLOSING_BACKDROP = '[data-slot$="-backdrop"][data-closed]'
@@ -414,9 +412,17 @@ export function useSelectTextMode({
       pressThrough(event, under)
       leave()
     }
+    // The keyboard moving into another part of the stack, by Tab for one, ends
+    // the mode as a press there does: keys typed there are that part's.
+    const part = host.closest(STACK_PART)
+    const onFocusIn = (event: FocusEvent) => {
+      const into = event.target instanceof Element ? event.target.closest(STACK_PART) : null
+      if (into !== null && into !== part) leave()
+    }
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
     document.addEventListener("pointerdown", onPointerDown, true)
+    document.addEventListener("focusin", onFocusIn, true)
     return () => {
       ended = true
       clearTimeout(giveUp)
@@ -425,6 +431,7 @@ export function useSelectTextMode({
       document.removeEventListener("keydown", onKeyDown, true)
       document.removeEventListener("visibilitychange", onVisibility)
       document.removeEventListener("pointerdown", onPointerDown, true)
+      document.removeEventListener("focusin", onFocusIn, true)
       hold.onEnded(() => {})
       hold.release()
     }
@@ -487,13 +494,42 @@ export function useSelectTextMode({
     [selectedText, confirmsOwnCopy],
   )
 
-  // Text dragged out of the selection carries the same text as a copy.
+  // Text dragged out of the selection carries the same text as a copy, and
+  // only that: the rich text the browser filled in holds the overlay's rows.
   const onDragStart = useCallback(
     (event: ReactDragEvent<HTMLDivElement>) => {
       const text = selectedText()
-      if (text !== null) event.dataTransfer.setData("text/plain", text)
+      if (text === null) return
+      event.dataTransfer.clearData()
+      event.dataTransfer.setData("text/plain", text)
     },
     [selectedText],
+  )
+
+  // A triple-click selects the whole line, across every row it wraps onto, as
+  // the terminal's own does; the browser's would stop at the row pressed.
+  const rows = selecting?.snapshot?.rows
+  const onMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const root = rootRef.current
+      const pressed = (event.target as Element).closest?.("[data-row]")
+      if (event.detail < 3 || !root || !rows || !(pressed instanceof HTMLElement)) return
+      let first = Number(pressed.dataset.row)
+      let last = first
+      while (first > 0 && rows[first - 1]?.continues) first--
+      while (rows[last]?.continues && last + 1 < root.children.length) last++
+      const firstEl = root.children[first]
+      const lastEl = root.children[last]
+      if (!firstEl || !lastEl) return
+      event.preventDefault()
+      const range = document.createRange()
+      range.setStart(firstEl, 0)
+      range.setEnd(lastEl, lastEl.children.length)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    },
+    [rows],
   )
 
   return {
@@ -507,5 +543,6 @@ export function useSelectTextMode({
     stop,
     onCopy,
     onDragStart,
+    onMouseDown,
   }
 }

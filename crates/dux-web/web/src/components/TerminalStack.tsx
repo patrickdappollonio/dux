@@ -846,6 +846,7 @@ function TerminalPart(props: TerminalPartProps) {
             rootRef={selectText.rootRef}
             onCopy={selectText.onCopy}
             onDragStart={selectText.onDragStart}
+            onMouseDown={selectText.onMouseDown}
           />
         )
       }

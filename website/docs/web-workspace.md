@@ -461,7 +461,7 @@ The terminal pane's menu also has **Select text**, on a phone, a tablet and a co
 
 - **On a phone,** **Copy** and **Done** take the place of the pane's other buttons, beside its menu and the switch between the agent and its terminals. If you had folded those buttons away, they show while you select and fold away again after.
 - **On a computer or a tablet,** with a mouse or a touch screen, **Copy** and **Done** show in the pane's header, beside its menu, and on the floating pill in theater.
-- The copy chords of [the clipboard section](#clipboard-the-classic-terminal-model), your browser's own copy shortcut and **Copy** in the right-click menu copy the same text, and the mode stays on after them. With a mouse, dux confirms each of those copies.
+- The copy chords of [the clipboard section](#clipboard-the-classic-terminal-model), your browser's own copy shortcut and **Copy** in the right-click menu copy the same text, and the mode stays on after them. dux confirms a copy made with a copy chord or the **Copy** button on every device, and your browser's own copy when your main pointer is a mouse or a trackpad; on a touch screen your device shows its own.
 - **With an agent and its terminal side by side,** the mode is on the side you type into. Choosing **Select text** from the agent's row in the list makes the agent that side.
 
 While you select:
@@ -472,10 +472,11 @@ While you select:
 - **Done** leaves it, and so does the menu's own entry, which turns into a way out while you select. **Copy** copies and leaves.
 - With a keyboard, the key that closes menus and dialogs leaves it too. Pressed while you type in the message box, that key only leaves and is not sent to the program in the pane. Whatever else you press arrives as usual.
 - On a device with no touch screen, leaving with that key, **Done** or **Copy** puts the keyboard back on the pane's typing surface: the message box when it is up, otherwise the terminal.
-- It also ends when you tap into the message box, click into the other side of an agent and its terminal, press a key in the terminal key row, send a message, run a macro that types into the terminal, drop a file or attach one from the pane's menu so its path goes into the terminal, fold the flap away (on a phone, also from another browser tab), switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over. Whatever you sent, ran, dropped or attached still reaches the program in the pane.
+- It also ends when you tap into the message box, click or tab into the other side of an agent and its terminal, press a key in the terminal key row, send a message, run a macro that types into the terminal, drop a file or attach one from the pane's menu so its path goes into the terminal, fold the flap away (on a phone, also from another browser tab), switch tabs, leave the page, or when the pane changes size, the connection drops, or another device takes over. Whatever you sent, ran, dropped or attached still reaches the program in the pane.
 - If the connection drops, or another device takes over, before the text is laid out, it does not start; dux says so, and you can choose **Select text** again once the terminal is back.
 - If a lot of output piles up while you select, the terminal catches up and the selection ends; dux says so, and you can choose **Select text** again.
-- What you copy, or drag out of the selection, is what the terminal holds: a line that wraps across rows comes out as one line, and a line you triple-click comes out without a line break after it.
+- What you copy, or drag out of the selection, is what the terminal holds: a line that wraps across rows comes out as one line, whether you drop it into plain text or rich text. A triple-click selects the whole line, every row it wraps onto included, and it comes out without a line break after it; a drag that ends at the start of a row keeps the line break it crossed.
+- On Linux, the middle-button paste is the one thing the mode does not shape: it pastes the text as your browser laid it out over the terminal, one screen row per line, so a line that wraps comes out broken into rows. Copy, a copy chord or a drag gives you the line whole.
 - On some phones the highlight is drawn in the system's own colour rather than the terminal's.
 
 ### Drag a file in, or paste one
