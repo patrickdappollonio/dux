@@ -223,7 +223,7 @@ export function PaneMenuBody({
 }
 
 // The pane's own group: the header controls folded into the menu, and the
-// touch select-text mode of the terminal the pane shows.
+// select-text mode of the terminal the pane shows.
 function PaneGroup({
   controls = {},
   theater,
@@ -245,7 +245,7 @@ function PaneGroup({
         <DropdownMenuLabel>{MENU_GROUP_LABELS.pane}</DropdownMenuLabel>
         {selectMode ? (
           // While the select-text mode is on, every anchor of this menu offers
-          // the way out, beside the Done of the flap's and the pill's cluster.
+          // the way out, beside the Done of the flap, the pill or the header.
           <DropdownMenuItem onClick={selectMode.active ? selectMode.done : selectMode.enter}>
             {selectMode.active ? <Check /> : <TextSelect />}
             {selectMode.active ? "Done selecting text" : "Select text"}

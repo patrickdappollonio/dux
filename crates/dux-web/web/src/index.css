@@ -620,7 +620,7 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   }
 }
 
-/* Touch select-text overlay: invisible glyphs over the terminal's canvas, so a
+/* Select-text overlay: invisible glyphs over the terminal's canvas, so a
    selection paints only its highlight; above the terminal, below covers (z-20). */
 .dux-select-text {
   position: absolute;

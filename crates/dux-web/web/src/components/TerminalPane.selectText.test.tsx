@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The touch select-text mode, driven through the real pane, its menu and its
+// The select-text mode, driven through the real pane, its menu and its
 // action cluster. Only what cannot run here is stubbed: xterm (a canvas), the
 // socket (no network) and layout (jsdom measures nothing), so the hold, the
 // overlay, the copy text and every way out are the real code.
@@ -616,11 +616,11 @@ describe("the way in", () => {
     expect(menuItem("Select text")).not.toBeNull()
   })
 
-  it("is absent on a device with no touch", async () => {
+  it("is a Select text entry in the pane's menu on a computer with no touch too", async () => {
     touch = false
     renderPane()
     await openMenu()
-    expect(menuItem("Select text")).toBeNull()
+    expect(menuItem("Select text")).not.toBeNull()
   })
 
   it("is absent while the terminal is under a cover", async () => {
@@ -1166,6 +1166,62 @@ describe("leaving", () => {
     expect(overlay()).toBeNull()
     expect(host().hasAttribute("inert")).toBe(false)
     expect(toasts.some((t) => t.startsWith("So much output arrived"))).toBe(true)
+  })
+})
+
+describe("focus once the mode ends", () => {
+  /// Enters the mode, then watches the terminal's focus from the moment it is on.
+  async function entered() {
+    renderPane()
+    await enterSelectMode()
+    output("later")
+    const focus = vi.fn()
+    term().focus = focus
+    return focus
+  }
+
+  describe("on a computer with no touch", () => {
+    beforeEach(() => {
+      touch = false
+    })
+
+    it("goes back to the terminal on Escape", async () => {
+      const focus = await entered()
+      fireEvent.keyDown(document.body, { key: "Escape" })
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("goes back to the terminal on Done selecting text in the header's menu", async () => {
+      const focus = await entered()
+      await openMenu()
+      fireEvent.click(menuItem("Done selecting text")!)
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("goes back to the terminal on Copy", async () => {
+      const focus = await entered()
+      selectInOverlay([0, 0, 2], [0, 0, 5])
+      fireEvent.click(screen.getByTestId("pane-select-copy"))
+      expect(copied).toEqual(["cde"])
+      expectLeft("later")
+      expect(focus).toHaveBeenCalled()
+    })
+
+    it("stays where the macro picker puts it when a macro ends the mode", async () => {
+      const focus = await entered()
+      act(() => void paneMacroTargetFor("s1")!.send!(new TextEncoder().encode("macro")))
+      expectLeft("later")
+      expect(focus).not.toHaveBeenCalled()
+    })
+  })
+
+  it("stays where it is on Escape on a device with touch, where it would raise the keyboard", async () => {
+    const focus = await entered()
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    expectLeft("later")
+    expect(focus).not.toHaveBeenCalled()
   })
 })
 

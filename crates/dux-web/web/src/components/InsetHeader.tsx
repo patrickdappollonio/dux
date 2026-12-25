@@ -1,4 +1,4 @@
-import { PanelRightOpen } from "lucide-react"
+import { Check, Copy, PanelRightOpen } from "lucide-react"
 import { useMemo, useRef, useState, type RefObject } from "react"
 
 import { AppMenu } from "@/components/AppMenu"
@@ -24,12 +24,14 @@ import {
   useRowDriverLabel,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useAgentRowWatch } from "@/lib/paneCover"
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import {
   headerChipSpokenText,
   headerChipTooltip,
   type HeaderChip,
 } from "@/lib/headerSubject"
+import { hasTouchPoints, usePaneSelectMode } from "@/lib/paneSelectMode"
 import { providerMarkForShownTab, type ProviderMark } from "@/lib/providerMark"
 import type { SessionView } from "@/lib/types"
 import { changesSummary } from "@/lib/changesSummary"
@@ -202,6 +204,7 @@ export function InsetHeader() {
             />
           </SimpleTooltip>
         )}
+        {paneSubject && selectedTarget ? <SelectModeButtons target={selectedTarget} /> : null}
         {paneSubject && selectedTarget ? (
           <HeaderPaneMenu
             subject={paneSubject}
@@ -223,6 +226,38 @@ export function InsetHeader() {
         </div>
       </header>
     </FoldHoldContext.Provider>
+  )
+}
+
+// The select-text mode's Copy and Done while it is on, beside the pane menu,
+// as the phone's flap shows them. A device with touch selects with its own
+// handles and Copy, and leaves from the menu, so it gets neither here.
+function SelectModeButtons({ target }: { target: SelectedTarget }) {
+  const mode = usePaneSelectMode([target.kind === "agent" ? target.tabId : target.terminalId])
+  const touch = useIsCoarsePointer() || hasTouchPoints()
+  if (touch || !mode?.active) return null
+  return (
+    <>
+      <SimpleTooltip content="Copy selected text">
+        <HeaderButton
+          icon={<Copy />}
+          label="Copy"
+          aria-label="Copy selected text"
+          // The press reads the selection before the click can change it; a
+          // click with no press of its own (a key) has detail 0.
+          onPointerDown={mode.pressCopy}
+          onClick={(event) => mode.copy(event.detail > 0)}
+        />
+      </SimpleTooltip>
+      <SimpleTooltip content="Done selecting text">
+        <HeaderButton
+          icon={<Check />}
+          label="Done"
+          aria-label="Done selecting text"
+          onClick={mode.done}
+        />
+      </SimpleTooltip>
+    </>
   )
 }
 

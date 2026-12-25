@@ -729,9 +729,14 @@ function TerminalPart(props: TerminalPartProps) {
 
   const takeoverCard = cover.kind === "card" || rowWatched
 
-  const selectOffered = hasTouch && onScreen && cover.kind === "none" && !rowWatched
+  const selectOffered = onScreen && cover.kind === "none" && !rowWatched
   const inputRowsRef = useRef<HTMLDivElement | null>(null)
   const selectInputRows = useCallback(() => inputRowsRef.current, [])
+  // On a device with touch, focus on the terminal would raise the soft keyboard.
+  const selectReturnFocus = useMemo(
+    () => (hasTouch ? undefined : () => focusTypingSurfaceIn({ live, composeInputRef, termRef })),
+    [hasTouch, live, composeInputRef, termRef],
+  )
   const selectText = useSelectTextMode({
     id,
     offered: selectOffered,
@@ -739,6 +744,7 @@ function TerminalPart(props: TerminalPartProps) {
     hostRef,
     outputHoldRef,
     inputRows: selectInputRows,
+    returnFocus: selectReturnFocus,
   })
   const {
     active: selecting,
@@ -746,10 +752,11 @@ function TerminalPart(props: TerminalPartProps) {
     pressCopy: pressCopySelect,
     copy: copySelect,
     done: doneSelect,
+    stop: stopSelect,
   } = selectText
   useLayoutEffect(() => {
-    leaveSelectRef.current = doneSelect
-  }, [doneSelect])
+    leaveSelectRef.current = stopSelect
+  }, [stopSelect])
   // Layout effect so the menu and the cluster never paint a mode the pane has left.
   useLayoutEffect(() => {
     if (!selectOffered) return
@@ -856,7 +863,7 @@ function TerminalPart(props: TerminalPartProps) {
         composeInputRef={composeInputRef}
         kind={kind}
         // Output is paused while selecting, so a key or a send would look dead.
-        onUse={selecting ? doneSelect : undefined}
+        onUse={selecting ? stopSelect : undefined}
         rowsRef={inputRowsRef}
       />
     ) : null

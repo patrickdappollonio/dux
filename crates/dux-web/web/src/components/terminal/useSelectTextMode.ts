@@ -1,5 +1,5 @@
-// The touch select-text mode of one terminal part: output held, the terminal
-// inert, and the screen laid over it as invisible text for the device's selection.
+// The select-text mode of one terminal part: output held, the terminal inert,
+// and the screen laid over it as invisible text for the browser's own selection.
 import {
   useCallback,
   useEffect,
@@ -169,7 +169,7 @@ function bufferRow(term: Terminal) {
 
 export interface SelectTextModePorts {
   id: string
-  /** The device has touch, the part is on screen and nothing covers it. */
+  /** The part is on screen and nothing covers it. */
   offered: boolean
   termRef: RefObject<Terminal | null>
   hostRef: RefObject<HTMLDivElement | null>
@@ -177,6 +177,9 @@ export interface SelectTextModePorts {
   /** The pane's input rows (the terminal key row and the message box), whose
    * own press handlers leave the mode; null while the pane shows none. */
   inputRows?: () => HTMLElement | null
+  /** Puts focus on the pane's typing surface once the person leaves the mode
+   * (Escape, Done, Copy); absent where focus stays where it is. */
+  returnFocus?: () => void
 }
 
 /** A popup's backdrop on its way out, which still takes presses while it fades. */
@@ -211,6 +214,7 @@ export function useSelectTextMode({
   hostRef,
   outputHoldRef,
   inputRows,
+  returnFocus,
 }: SelectTextModePorts) {
   const [selecting, setSelecting] = useState<{
     id: string
@@ -229,8 +233,10 @@ export function useSelectTextMode({
   const rootRef = useRef<HTMLDivElement | null>(null)
   // Keeps a folded flap shown while the mode is on, without touching the saved choice.
   const flapHoldRef = useRef<(() => void) | null>(null)
-  // What was selected when the finger went down on Copy.
+  // What was selected when the press on Copy began.
   const pressedRef = useRef<string | null>(null)
+  // Whether the mode is ending because the person left it, which hands focus back.
+  const refocusRef = useRef(false)
 
   useEffect(() => {
     if (selecting === null) {
@@ -239,6 +245,13 @@ export function useSelectTextMode({
     }
   }, [selecting])
   useEffect(() => () => flapHoldRef.current?.(), [])
+
+  // An effect, so the terminal is no longer inert when it takes focus.
+  useEffect(() => {
+    if (selecting !== null || !refocusRef.current) return
+    refocusRef.current = false
+    returnFocus?.()
+  }, [selecting, returnFocus])
 
   useEffect(() => {
     if (cutShort > 0) notifyError(COVERED_NOTICE)
@@ -294,6 +307,7 @@ export function useSelectTextMode({
       if (!escapeLeaves(event)) return
       // Spent here, so the same press does not also leave theater.
       event.preventDefault()
+      refocusRef.current = true
       leave()
     }
     const onVisibility = () => {
@@ -363,6 +377,7 @@ export function useSelectTextMode({
 
   const enter = useCallback(() => {
     pressedRef.current = null
+    refocusRef.current = false
     // A folded flap would hide Copy and Done, so it is shown for as long as the mode lasts.
     flapHoldRef.current?.()
     flapHoldRef.current =
@@ -370,7 +385,16 @@ export function useSelectTextMode({
     setSelecting({ id, snapshot: null })
   }, [id])
 
-  const done = useCallback(() => setSelecting(null), [])
+  const done = useCallback(() => {
+    refocusRef.current = true
+    setSelecting(null)
+  }, [])
+
+  // Leaves for input that goes on to the program, whose own surface keeps focus.
+  const stop = useCallback(() => {
+    refocusRef.current = false
+    setSelecting(null)
+  }, [])
 
   const pressCopy = useCallback(() => {
     pressedRef.current = selectedText()
@@ -383,6 +407,7 @@ export function useSelectTextMode({
       notifyInfo(NOTHING_SELECTED_NOTICE)
       return
     }
+    refocusRef.current = true
     setSelecting(null)
     void copyToClipboard(text).then((ok) => {
       if (ok) notifySuccess("Copied the selected text to the clipboard.")
@@ -394,8 +419,8 @@ export function useSelectTextMode({
     })
   }, [selectedText])
 
-  // The device's own Copy gets the text a mouse selection would copy, not the
-  // overlay's rows as the DOM lays them out.
+  // The browser's own Copy gets the text the terminal's own selection would
+  // copy, not the overlay's rows as the DOM lays them out.
   const onCopy = useCallback(
     (event: ReactClipboardEvent<HTMLDivElement>) => {
       const text = selectedText()
@@ -414,6 +439,7 @@ export function useSelectTextMode({
     pressCopy,
     copy,
     done,
+    stop,
     onCopy,
   }
 }
