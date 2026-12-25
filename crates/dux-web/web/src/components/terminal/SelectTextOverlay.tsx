@@ -8,6 +8,7 @@ import {
 
 import {
   gridSpan,
+  itemColumn,
   itemLetterSpacing,
   rowSpans,
   runMissesCells,
@@ -125,9 +126,20 @@ function OverlayRowView({
   const shown = fit?.single ? singleItems(row) : row
   const span = gridSpan(index, 1, pitch.cellHeight)
   const spans = rowSpans(shown, pitch.cellWidth)
-  // Until the row is measured its items are as wide as their text.
+  const end = gridSpan(0, itemColumn(shown, shown.items.length, 0), pitch.cellWidth).size
+  // Until the row is measured its items are as wide as their text. WebKit paints a
+  // selected row's highlight to the end of its content box, so that box ends at the
+  // last item; padding out to the screen's right edge keeps a press past it on the row.
   return (
-    <div data-row={index} style={{ top: span.start, height: span.size }}>
+    <div
+      data-row={index}
+      style={{
+        top: span.start,
+        height: span.size,
+        width: "max-content",
+        paddingRight: `calc(100% - ${end}px)`,
+      }}
+    >
       {shown.items.map((item, i) => {
         const spacing = fit?.spacing?.[i]
         return (
