@@ -20,6 +20,7 @@ type TerminalLifecycleCleanupOptions = {
   unregisterLifecycle: () => void
   unsubscribeRunProbe: () => void
   links: LinkPress
+  dragSelect: Disposable
   inputWiring: Disposable
   touchWiring: Disposable
   noteVisibility: () => void
@@ -44,6 +45,7 @@ export function disposeTerminalLifecycle(
     unregisterLifecycle,
     unsubscribeRunProbe,
     links,
+    dragSelect,
     inputWiring,
     touchWiring,
     noteVisibility,
@@ -64,6 +66,7 @@ export function disposeTerminalLifecycle(
   unregisterLifecycle()
   unsubscribeRunProbe()
   links.dispose()
+  dragSelect.dispose()
   inputWiring.dispose()
   touchWiring.dispose()
   document.removeEventListener("visibilitychange", noteVisibility)

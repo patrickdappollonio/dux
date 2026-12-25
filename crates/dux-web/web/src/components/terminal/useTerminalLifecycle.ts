@@ -33,6 +33,7 @@ import { isForeground, type HandshakeOwner } from "@/lib/ptyOwnership"
 import { createResizeCoordinator } from "./resizeCoordinator"
 import { createAttachReplay, type OutputHold } from "./attachReplay"
 import { plainBounce } from "./plainBounce"
+import { attachDragSelect } from "./dragSelect"
 import { registerTerminalInputWiring } from "./inputWiring"
 import { registerTerminalTouchWiring } from "./touchWiring"
 import { createTerminalSetup, openTerminal } from "./terminalSetup"
@@ -231,6 +232,14 @@ export function useTerminalLifecycle(
     })
 
     links.attach(container)
+    const dragSelect = attachDragSelect({
+      term,
+      container,
+      links,
+      isMac,
+      enabled: () => live.current.dragSelectsText,
+      pointerType: () => pointerTypeRef.current,
+    })
 
     const touchWiring = registerTerminalTouchWiring({
       term,
@@ -368,6 +377,7 @@ export function useTerminalLifecycle(
         unregisterLifecycle,
         unsubscribeRunProbe,
         links,
+        dragSelect,
         inputWiring,
         touchWiring,
         noteVisibility,

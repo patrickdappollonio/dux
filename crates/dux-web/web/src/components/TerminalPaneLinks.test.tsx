@@ -128,7 +128,7 @@ const resetComposeDrafts = () => {
   for (const id of ["s1", "t1", "tab-2", "term-1"]) setComposeDraftReal(id, "")
 }
 
-function makeState(hyperlinks: boolean): DuxState {
+function makeState(hyperlinks: boolean, dragSelects = true): DuxState {
   return {
     conn: "open" as ConnState,
     spine: {
@@ -174,6 +174,7 @@ function makeState(hyperlinks: boolean): DuxState {
       available_providers: ["claude"],
       agent_tabs_max: 20,
       hyperlinks,
+      drag_selects_text: dragSelects,
     },
     offline: false,
     terminalEpoch: 0,
@@ -263,9 +264,12 @@ async function mountWithLink(): Promise<HTMLElement> {
 async function mountLinkPane({
   mouseTracking,
   url = LINK_URL,
+  after = "",
 }: {
   mouseTracking: boolean
   url?: string
+  // Written after the link, e.g. a second row of text or a mode change.
+  after?: string
 }): Promise<{
   screen: HTMLElement
   sock: FakePtySocket
@@ -279,7 +283,7 @@ async function mountLinkPane({
   if (!sock) throw new Error("no PtySocket constructed")
   await act(async () => {
     sock.bytesCb?.(
-      new TextEncoder().encode((mouseTracking ? MOUSE_TRACKING_ON : "") + osc8(url)),
+      new TextEncoder().encode((mouseTracking ? MOUSE_TRACKING_ON : "") + osc8(url) + after),
     )
     await new Promise((r) => setTimeout(r, 20))
   })
@@ -325,7 +329,13 @@ async function clickAt(
   el: HTMLElement,
   clientX: number,
   clientY: number,
-  over: { detail?: number; button?: number; ctrlKey?: boolean; metaKey?: boolean } = {},
+  over: {
+    detail?: number
+    button?: number
+    ctrlKey?: boolean
+    metaKey?: boolean
+    shiftKey?: boolean
+  } = {},
 ): Promise<void> {
   const opts = { bubbles: true, clientX, clientY, detail: 1, button: 0, ...over }
   await act(async () => {
@@ -609,6 +619,7 @@ describe("a link click under a mouse-tracking app", () => {
   // through forwards nothing AND lets xterm start the selection; dux must open
   // no tab out of it either.
   it("selects the link locally under the force-selection modifier", async () => {
+    mockState = makeState(true, false)
     const { screen, sock, term } = await mountLinkPane({ mouseTracking: true })
     const at = (type: string, x: number, over: Record<string, unknown> = {}) =>
       new MouseEvent(type, {
@@ -687,6 +698,176 @@ describe("a link click under a mouse-tracking app", () => {
     expect(openSpy).toHaveBeenCalledTimes(1)
     // ...and the probe itself reports nothing to the app either, because it is
     // dispatched at the screen element and does not bubble.
+    expect(sentBytes(sock)).toBe("")
+  })
+})
+
+// What a plain drag does while the program in the pane tracks the mouse, with
+// `ui.drag_selects_text` on (the default) and off. The second row reads "hello
+// world" from its first cell; in an 8x17 glyph a point at x = 8c + 1 is in
+// column c, and y = 25 is on that row.
+describe("a plain drag under a mouse-tracking app", () => {
+  const ROW_TWO = "\r\nhello world"
+  const Y = 25
+  const ev = (type: string, x: number, y: number, over: Record<string, unknown> = {}) =>
+    new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+      buttons: type === "mouseup" ? 0 : 1,
+      detail: type === "mousemove" ? 0 : 1,
+      ...over,
+    })
+  const send = async (el: EventTarget, ...events: MouseEvent[]) => {
+    await act(async () => {
+      for (const e of events) el.dispatchEvent(e)
+    })
+  }
+  // "hello", pressed in its first cell and released in the space after it.
+  const dragHello = (screen: HTMLElement, over: Record<string, unknown> = {}) =>
+    send(
+      screen,
+      ev("mousemove", 1, Y, { buttons: 0, ...over }),
+      ev("mousedown", 1, Y, over),
+      ev("mousemove", 20, Y, over),
+      ev("mousemove", 41, Y, over),
+      ev("mouseup", 41, Y, over),
+    )
+
+  it("selects exactly the dragged characters and sends the program nothing", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(screen, ev("mousedown", 1, Y), ev("mousemove", 41, Y))
+    expect(term.getSelection()).toBe("hello")
+    await send(screen, ev("mouseup", 41, Y))
+    expect(term.getSelection()).toBe("hello")
+    expect(sentBytes(sock)).toBe("")
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  // Pressed at column 38 (1-based) and let go 3px on, in column 39: a click,
+  // which the program gets whole when the button comes up, at the pressed cell.
+  it("sends a click to the program when the button is released, at the pressed cell", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(screen, ev("mousedown", 302, 100), ev("mousemove", 305, 100))
+    expect(sentBytes(sock)).toBe("")
+    await send(screen, ev("mouseup", 305, 100))
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m")
+    expect(term.getSelection()).toBe("")
+  })
+
+  it("sends both clicks of a double-click", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(
+      screen,
+      ev("mousedown", 302, 100),
+      ev("mouseup", 302, 100),
+      ev("mousedown", 302, 100, { detail: 2 }),
+      ev("mouseup", 302, 100, { detail: 2 }),
+    )
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m".repeat(2))
+  })
+
+  // The program asks for the default encoding here, whose reports xterm sends
+  // without counting them as typing, so xterm itself would keep the selection.
+  it("drops dux's selection when a click goes to the program", async () => {
+    const { screen, sock, term } = await mountLinkPane({
+      mouseTracking: true,
+      after: `${ROW_TWO}\x1b[?1006l`,
+    })
+    await dragHello(screen)
+    expect(term.getSelection()).toBe("hello")
+    await send(screen, ev("mousedown", 302, 100), ev("mouseup", 302, 100))
+    expect(sentBytes(sock)).not.toBe("")
+    expect(term.getSelection()).toBe("")
+  })
+
+  // Shift off a Mac: the press goes at once and the motion and release follow,
+  // each without the modifier, as a plain drag reaches the program with the
+  // setting off. The program asks for motion while a button is held (1002).
+  it("sends the whole drag to the program at once under the force-selection modifier", async () => {
+    const { screen, sock, term } = await mountLinkPane({
+      mouseTracking: true,
+      after: `${ROW_TWO}\x1b[?1002h`,
+    })
+    const shift = { shiftKey: true }
+    await send(screen, ev("mousedown", 1, Y, shift))
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;2M")
+    await send(screen, ev("mousemove", 41, Y, shift), ev("mouseup", 41, Y, shift))
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;2M\x1b[<32;6;2M\x1b[<0;6;2m")
+    expect(term.getSelection()).toBe("")
+  })
+
+  it("leaves the other buttons to the program, sent at once", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(screen, ev("mousedown", 302, 100, { button: 2, buttons: 2 }))
+    expect(sentBytes(sock)).toBe("\x1b[<2;38;6M")
+  })
+
+  // A press dux held sent the program nothing, so losing it sends nothing; a
+  // drag handed to the program gets its release, so no button stays down.
+  it("ends a press cleanly when the window loses the pointer", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(screen, ev("mousedown", 302, 100))
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"))
+    })
+    expect(sentBytes(sock)).toBe("")
+    await send(screen, ev("mousedown", 1, Y, { shiftKey: true }))
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"))
+    })
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;2M\x1b[<0;1;2m")
+    // Nothing is left armed: the next click is an ordinary one.
+    sock.sendInput.mockClear()
+    await send(screen, ev("mousedown", 302, 100), ev("mouseup", 302, 100))
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m")
+  })
+
+  it("selects a drag that starts on a link and opens nothing", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0 }),
+      ev("mousedown", 1, 5),
+      ev("mousemove", 33, 5),
+      ev("mouseup", 33, 5),
+    )
+    expect(term.getSelection()).toBe("link")
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(sentBytes(sock)).toBe("")
+  })
+
+  it("opens a link clicked under the force-selection modifier and sends nothing", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true })
+    await clickAt(screen, ...ON_LINK, { shiftKey: true })
+    expect(openSpy.mock.calls).toEqual([[LINK_URL, "_blank", "noopener,noreferrer"]])
+    expect(sentBytes(sock)).toBe("")
+  })
+
+  it("sends a plain drag to the program at once when the setting is off", async () => {
+    mockState = makeState(true, false)
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    await send(screen, ev("mousedown", 1, Y))
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;2M")
+    await send(screen, ev("mousemove", 41, Y), ev("mouseup", 41, Y))
+    expect(term.getSelection()).toBe("")
+  })
+
+  it("follows the setting on a pane that is already open", async () => {
+    const { screen, sock, rerender } = await mountLinkPane({ mouseTracking: true, after: ROW_TWO })
+    mockState = makeState(true, false)
+    await rerender()
+    await send(screen, ev("mousedown", 302, 100))
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M")
+  })
+
+  it("leaves a drag to xterm's own selection when the program does not track the mouse", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: false, after: ROW_TWO })
+    await dragHello(screen)
+    expect(term.getSelection()).toBe("hello")
+    await send(screen, ev("mousedown", 302, 100), ev("mouseup", 302, 100))
     expect(sentBytes(sock)).toBe("")
   })
 })

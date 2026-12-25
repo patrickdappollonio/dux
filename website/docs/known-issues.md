@@ -152,10 +152,12 @@ the program's own redraw key.
 
 ### Dragging doesn't select text in a program that uses the mouse
 
-When the program in the terminal takes the mouse, a plain drag goes to the program. Hold
-**Shift** (**Option** on macOS) while dragging to select locally, or choose
-[Select text](/docs/web-workspace#select-text) in the pane's menu. See
-[the clipboard section](/docs/web-workspace#clipboard-the-classic-terminal-model).
+In the web terminal a plain drag selects text even when the program in the terminal uses
+the mouse. When yours goes to the program instead, either you are holding **Shift**
+(**Option** on macOS), which hands a drag to the program, or the `ui.drag_selects_text`
+preference is off, and then **Shift** (**Option** on macOS) with a drag is what selects.
+[Select text](/docs/web-workspace#select-text) in the pane's menu selects either way. See
+[Selecting while a program uses the mouse](/docs/web-workspace#selecting-while-a-program-uses-the-mouse).
 
 ## In the browser
 

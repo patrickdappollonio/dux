@@ -33,6 +33,8 @@ export interface Bootstrap {
   /** Configured GitHub hosts for clone-dialog folder suggestions; defaults to github.com alone. */
   github_hosts?: GithubHosts
   copy_on_select: boolean
+  /** A plain mouse drag selects while the program tracks the mouse; defaults to true. */
+  drag_selects_text?: boolean
   /** Prepended ahead of the bundled font stack; defaults to "". */
   terminal_font_family?: string
   /** Terminal font size in px (8..=32); defaults to 14. */

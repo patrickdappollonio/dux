@@ -767,6 +767,9 @@ fn clamp_nonzero<T: PartialOrd + Copy>(value: T, max: T) -> T {
 pub struct SettingsPatch {
     /// `ui.copy_on_select`: whether selecting text in the web terminal copies it.
     pub copy_on_select: Option<bool>,
+    /// `ui.drag_selects_text`: whether a plain mouse drag in the web terminal selects text while
+    /// the program in it uses the mouse.
+    pub drag_selects_text: Option<bool>,
     /// `ui.compose_bar`: when the web's touch terminal shows the compose bar, one of `"auto"`,
     /// `"always"` or `"never"`; an unknown value rejects the whole command.
     pub compose_bar: Option<String>,
@@ -2138,6 +2141,7 @@ enum WireCommandMapping {
 #[derive(Clone)]
 struct SettingsUiBehaviorPatch {
     copy_on_select: Option<bool>,
+    drag_selects_text: Option<bool>,
     compose_bar: Option<String>,
     mobile_accessory_bar: Option<bool>,
     upload_write_gitignore: Option<bool>,
@@ -2154,6 +2158,9 @@ impl SettingsUiBehaviorPatch {
     fn apply_to(self, config: &mut crate::config::Config) {
         if let Some(value) = self.copy_on_select {
             config.ui.copy_on_select = value;
+        }
+        if let Some(value) = self.drag_selects_text {
+            config.ui.drag_selects_text = value;
         }
         if let Some(value) = self.compose_bar {
             config.ui.compose_bar = value;
@@ -2204,6 +2211,7 @@ impl SettingsPatch {
         let SettingsPatch {
             quiet: _,
             copy_on_select,
+            drag_selects_text,
             compose_bar,
             mobile_accessory_bar,
             upload_write_gitignore,
@@ -2233,6 +2241,7 @@ impl SettingsPatch {
 
         let behavior = SettingsUiBehaviorPatch {
             copy_on_select,
+            drag_selects_text,
             compose_bar,
             mobile_accessory_bar,
             upload_write_gitignore,
@@ -19236,6 +19245,13 @@ mod tests {
                 expect: "false",
             },
             SettingsFieldRow {
+                key: "drag_selects_text",
+                seed: |c| c.ui.drag_selects_text = true,
+                sent: serde_json::json!(false),
+                read: |c| c.ui.drag_selects_text.to_string(),
+                expect: "false",
+            },
+            SettingsFieldRow {
                 key: "compose_bar",
                 seed: |c| c.ui.compose_bar = "auto".to_string(),
                 sent: serde_json::json!("never"),
@@ -19464,7 +19480,7 @@ mod tests {
         let rows = settings_field_rows();
         assert_eq!(
             rows.len(),
-            26,
+            27,
             "add a row when you add a field to SettingsPatch"
         );
         for row in rows {
@@ -19499,6 +19515,7 @@ mod tests {
         // by accidentally already holding the value we send.
         WireCommand::SetSettings(SettingsPatch {
             copy_on_select: Some(!before.ui.copy_on_select),
+            drag_selects_text: Some(!before.ui.drag_selects_text),
             compose_bar: Some(if before.ui.compose_bar == "never" {
                 "always".to_string()
             } else {
@@ -19550,6 +19567,7 @@ mod tests {
     /// memory.
     fn assert_disk_agrees_with_memory(disk: &crate::config::Config, after: &crate::config::Config) {
         assert_eq!(disk.ui.copy_on_select, after.ui.copy_on_select);
+        assert_eq!(disk.ui.drag_selects_text, after.ui.drag_selects_text);
         assert_eq!(disk.ui.compose_bar, after.ui.compose_bar);
         assert_eq!(disk.ui.extended_keys, after.ui.extended_keys);
         assert_eq!(disk.ui.mobile_accessory_bar, after.ui.mobile_accessory_bar);
@@ -19605,6 +19623,7 @@ mod tests {
 
         let after = &engine.config;
         assert_eq!(after.ui.copy_on_select, !before.ui.copy_on_select);
+        assert_eq!(after.ui.drag_selects_text, !before.ui.drag_selects_text);
         assert_eq!(after.ui.compose_bar, "never");
         assert_eq!(
             after.ui.mobile_accessory_bar,

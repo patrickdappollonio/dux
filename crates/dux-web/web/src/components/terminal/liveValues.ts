@@ -9,6 +9,8 @@ export type TerminalLiveSettings = {
   // agent_scrollback_lines, read on each connect so xterm's 1000-line default does not trim replay.
   scrollbackLines: number
   copyOnSelect: boolean
+  // `ui.drag_selects_text`: a plain mouse drag selects while the program tracks the mouse.
+  dragSelectsText: boolean
   // Raw ui.terminal_font_* values; callers resolve them through terminalFont.ts.
   fontFamily: string
   fontSize: number

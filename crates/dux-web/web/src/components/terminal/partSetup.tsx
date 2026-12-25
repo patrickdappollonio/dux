@@ -156,6 +156,7 @@ function terminalLivePreferences(bootstrap: DuxState["bootstrap"]) {
         DEFAULT_ATTENTION_GRACE_SECONDS) * 1000,
     webNotifications: bootstrap?.web_notifications ?? true,
     hyperlinks: bootstrap?.hyperlinks ?? true,
+    dragSelectsText: bootstrap?.drag_selects_text ?? true,
     clipboardPassthrough: bootstrap?.clipboard_passthrough ?? "focused",
     configuredDropPaste: bootstrap?.provider_drop_paste,
   }
@@ -259,6 +260,7 @@ function terminalLiveSettings(
     attentionGraceMs: preferences.attentionGraceMs,
     webNotifications: preferences.webNotifications,
     hyperlinks: preferences.hyperlinks,
+    dragSelectsText: preferences.dragSelectsText,
     clipboardPassthrough: preferences.clipboardPassthrough,
     notifyTitle: target.notifyTitle,
     providerName: target.providerName,

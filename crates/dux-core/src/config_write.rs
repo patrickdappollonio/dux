@@ -2078,6 +2078,7 @@ fn patch_ui_timing_and_github(doc: &mut DocumentMut, config: &Config) {
         config.ui.provider_probe_interval_secs,
     );
     patch_table_value(doc, "ui", "copy_on_select", config.ui.copy_on_select);
+    patch_table_value(doc, "ui", "drag_selects_text", config.ui.drag_selects_text);
 }
 
 /// `[ui]`'s web terminal, attention, tab, upload and first-load settings.

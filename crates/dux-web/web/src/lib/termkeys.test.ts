@@ -18,6 +18,8 @@ import {
   linkPressAction,
   type LinkPressContext,
   linkReleaseOpens,
+  mousePressRoute,
+  type MousePressContext,
   pageKeySeq,
   softNewline,
   softNewlineAction,
@@ -578,6 +580,7 @@ describe("copyOnSelectAction", () => {
     mouseTrackingMode: "none",
     hintShown: false,
     gesture: "mouse-drag",
+    dragSelects: false,
     ...o,
   })
 
@@ -644,6 +647,18 @@ describe("copyOnSelectAction", () => {
     ).toBe("ignore")
   })
 
+  // The hint teaches the modifier that selects. While a plain drag selects, the
+  // modifier is what hands a drag to the program, so a drag that selected
+  // nothing was meant for the program and the advice would be wrong.
+  it("never hints while a plain drag selects", () => {
+    expect(
+      copyOnSelectAction(ctx({ dragged: true, mouseTrackingMode: "any", dragSelects: true })),
+    ).toBe("ignore")
+    expect(
+      copyOnSelectAction(ctx({ selection: "hello", mouseTrackingMode: "any", dragSelects: true })),
+    ).toBe("copy")
+  })
+
   it("prefers copying a real selection over hinting", () => {
     expect(
       copyOnSelectAction(
@@ -668,6 +683,7 @@ describe("linkActivateAction", () => {
     uri: "https://example.com",
     mouseTracking: false,
     isMac: false,
+    dragSelects: false,
     ...over,
   })
 
@@ -793,6 +809,17 @@ describe("linkActivateAction", () => {
     expect(linkActivateAction(ev({ shiftKey: true }), ctx())).toBe("open")
     expect(linkActivateAction(ev({ altKey: true }), ctx({ isMac: true }))).toBe("open")
   })
+
+  // While a plain drag selects, the modifier no longer means a selection, so a
+  // click on a link under it is a click on a link, which opens.
+  it("opens a force-selection-modifier click while a plain drag selects", () => {
+    const tracking = { mouseTracking: true, dragSelects: true }
+    expect(linkActivateAction(ev({ shiftKey: true }), ctx(tracking))).toBe("open")
+    expect(
+      linkActivateAction(ev({ altKey: true }), ctx({ ...tracking, isMac: true })),
+    ).toBe("open")
+    expect(linkActivateAction(ev({ ctrlKey: true }), ctx(tracking))).toBe("ignore")
+  })
 })
 
 describe("linkPressAction", () => {
@@ -810,6 +837,7 @@ describe("linkPressAction", () => {
     mouseTracking: true,
     hyperlinks: true,
     isMac: false,
+    dragSelects: false,
     ...over,
   })
 
@@ -926,6 +954,61 @@ describe("linkPressAction", () => {
       suppress: true,
       open: false,
     })
+  })
+
+  // While a plain drag selects, the modifier hands a gesture to the program, and
+  // a click on a link never reaches the program but by the hatch chord: the link
+  // takes the press under the modifier as it takes a plain one.
+  it("swallows a press under the force-selection modifier while a plain drag selects", () => {
+    expect(linkPressAction(ev({ shiftKey: true }), ctx({ dragSelects: true }))).toEqual({
+      suppress: true,
+      open: true,
+    })
+    expect(
+      linkPressAction(ev({ altKey: true }), ctx({ dragSelects: true, isMac: true })),
+    ).toEqual({ suppress: true, open: true })
+    expect(linkPressAction(ev({ ctrlKey: true }), ctx({ dragSelects: true }))).toEqual({
+      suppress: false,
+      open: false,
+    })
+  })
+})
+
+describe("mousePressRoute", () => {
+  const ev = (over: Partial<LinkActivateEvent> = {}): LinkActivateEvent => ({
+    button: 0,
+    detail: 1,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...over,
+  })
+  const ctx = (over: Partial<MousePressContext> = {}): MousePressContext => ({
+    dragSelects: true,
+    mouseTracking: true,
+    isMac: false,
+    ...over,
+  })
+
+  it("holds a plain primary press until it is known to be a click or a drag", () => {
+    expect(mousePressRoute(ev(), ctx())).toBe("hold")
+    expect(mousePressRoute(ev({ ctrlKey: true }), ctx())).toBe("hold")
+    expect(mousePressRoute(ev({ altKey: true }), ctx())).toBe("hold")
+    expect(mousePressRoute(ev({ shiftKey: true }), ctx({ isMac: true }))).toBe("hold")
+  })
+
+  it("hands a press under the force-selection modifier to the program", () => {
+    expect(mousePressRoute(ev({ shiftKey: true }), ctx())).toBe("program")
+    expect(mousePressRoute(ev({ altKey: true }), ctx({ isMac: true }))).toBe("program")
+  })
+
+  it("leaves the other buttons, an untracked terminal and the setting off to xterm", () => {
+    expect(mousePressRoute(ev({ button: 1 }), ctx())).toBe("leave")
+    expect(mousePressRoute(ev({ button: 2 }), ctx())).toBe("leave")
+    expect(mousePressRoute(ev(), ctx({ mouseTracking: false }))).toBe("leave")
+    expect(mousePressRoute(ev(), ctx({ dragSelects: false }))).toBe("leave")
+    expect(mousePressRoute(ev({ shiftKey: true }), ctx({ dragSelects: false }))).toBe("leave")
   })
 })
 

@@ -846,6 +846,13 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::Bool(c.ui.copy_on_select),
         },
         ConfigEntry::Field {
+            key: "drag_selects_text",
+            comment: Some(CommentSource::Static(
+                "# Web UI only: what a mouse drag does in the browser terminal while the\n# program in it uses the mouse (many agent CLIs and full-screen programs do).\n# When true, a plain drag selects text, and a click still reaches the program\n# when you let go of the button; the scroll wheel and the other buttons reach\n# it as before. Hold Shift (Option on a Mac) while you drag to send the drag to\n# the program instead. When false, a plain drag goes to the program and Shift\n# (Option on a Mac) with a drag selects text. Touch screens and the terminal UI\n# are unaffected. Change it at runtime from the web UI's Preferences dialog.",
+            )),
+            value_fn: |c| FieldValue::Bool(c.ui.drag_selects_text),
+        },
+        ConfigEntry::Field {
             key: "terminal_font_family",
             comment: Some(CommentSource::Static(
                 "# Web UI only: name a font installed on the VIEWING device (the browser's\n# machine, not the server's) to use in the web terminal, e.g. \"Fira Code\" or\n# \"Cascadia Code\". It is placed AHEAD of dux's own bundled terminal font, so\n# the bundled font still fills in any glyph (box drawing, blocks, braille,\n# arrows, powerline) your chosen font lacks. Leave empty (the default) to use\n# only the bundled font. Only ASCII letters, digits, spaces and _ - , ' \" are\n# kept in the name, up to 200 characters; anything else is left out. The TUI is\n# unaffected: it always uses your host terminal's own font. Change it at\n# runtime from the web UI's Preferences dialog.",
@@ -3818,6 +3825,7 @@ mod tests {
         assert!(rendered.contains("pr_poll_interval_seconds = 180"));
         assert!(rendered.contains("empty_project_separator_min_projects = 5"));
         assert!(rendered.contains("copy_on_select = true"));
+        assert!(rendered.contains("drag_selects_text = true"));
         assert!(rendered.contains("terminal_font_family = \"\""));
         assert!(rendered.contains("terminal_font_size = 14"));
         assert!(rendered.contains("compose_bar = \"auto\""));

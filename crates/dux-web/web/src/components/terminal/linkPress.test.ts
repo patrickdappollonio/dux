@@ -52,6 +52,7 @@ function setup(opts: { hyperlinks?: boolean; isMac?: boolean } = {}) {
   const machine = createLinkPress({
     hyperlinks: () => opts.hyperlinks ?? true,
     isMac: opts.isMac ?? false,
+    dragSelects: () => false,
   })
   machine.setTerminal(term as unknown as Terminal)
   // The hover half of the handler is what `primeLinkHover` feeds.

@@ -77,6 +77,7 @@ export function createTerminalSetup(
   const links = createLinkPress({
     hyperlinks: () => live.current.hyperlinks,
     isMac,
+    dragSelects: () => live.current.dragSelectsText,
   })
   const fontFamily = terminalFontFamily(live.current.fontFamily)
   const fontSize = clampTerminalFontSize(live.current.fontSize)

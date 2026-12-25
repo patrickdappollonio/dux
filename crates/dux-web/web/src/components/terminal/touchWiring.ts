@@ -98,6 +98,8 @@ function copyTouchSelection(options: TerminalTouchWiringOptions): void {
     mouseTrackingMode: options.term.modes.mouseTrackingMode,
     hintShown: mouseCaptureHintShown(),
     gesture: "long-press",
+    // The setting is about a mouse drag; this caller acts on "copy" alone.
+    dragSelects: false,
   })
   if (action === "copy") copyTermSelection(options.term, () => {})
 }

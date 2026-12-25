@@ -125,6 +125,7 @@ function registerMouseCopy(
       mouseTrackingMode: options.term.modes.mouseTrackingMode,
       hintShown: mouseCaptureHintShown(),
       gesture: "mouse-drag",
+      dragSelects: options.live.current.dragSelectsText,
     })
     if (action === "copy") {
       void copyTermSelection(options.term, options.focusTypingSurface)

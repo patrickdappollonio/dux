@@ -258,6 +258,9 @@ export interface CopyOnSelectContext {
   hintShown: boolean
   /** Required (not defaulted) so callers explicitly opt into the mouse misclick guard. */
   gesture: CopySelectGesture
+  /** `ui.drag_selects_text` for a mouse: a plain drag selects under mouse tracking,
+   * so a drag that selected nothing was sent to the app on purpose. */
+  dragSelects: boolean
 }
 
 /** `mouse-drag` applies a 2-char misclick floor; `long-press` allows 1 char. */
@@ -269,6 +272,7 @@ export function copyOnSelectAction(ctx: CopyOnSelectContext): CopyOnSelectAction
   if (!ctx.copyOnSelect) return "ignore"
   const floor = ctx.gesture === "long-press" ? 1 : 2
   if (ctx.selection.trim().length > 0 && ctx.selection.length >= floor) return "copy"
+  if (ctx.dragSelects) return "ignore"
   if (ctx.dragged && ctx.mouseTrackingMode !== "none" && !ctx.hintShown) return "hint"
   return "ignore"
 }
@@ -301,6 +305,9 @@ export interface LinkActivateContext {
   mouseTracking: boolean
   /** Apple platform, which moves the hatch chord from Ctrl to Cmd. */
   isMac: boolean
+  /** `ui.drag_selects_text`: the force-selection modifier sends a gesture to the
+   * app instead of selecting. */
+  dragSelects: boolean
 }
 
 /** True when the force-forward link hatch is held (Cmd on macOS, Ctrl elsewhere;
@@ -328,7 +335,9 @@ export function linkActivateAction(
   if (ev.detail > 1) return "ignore"
   if (ctx.mouseTracking && linkHatchHeld(ev, ctx.isMac)) return "ignore"
   // Linkifier still fires on mouseup after a forced local selection while tracking.
-  if (ctx.mouseTracking && forceSelectionHeld(ev, ctx.isMac)) return "ignore"
+  if (ctx.mouseTracking && !ctx.dragSelects && forceSelectionHeld(ev, ctx.isMac)) {
+    return "ignore"
+  }
   if (!OPENABLE_SCHEME.test(ctx.uri)) return "ignore"
   return "open"
 }
@@ -342,6 +351,8 @@ export interface LinkPressContext {
   hyperlinks: boolean
   /** Apple platform, which moves the hatch chord from Ctrl to Cmd. */
   isMac: boolean
+  /** `ui.drag_selects_text`: the force-selection modifier no longer selects. */
+  dragSelects: boolean
 }
 
 export interface LinkPressDecision {
@@ -366,7 +377,7 @@ export function linkPressAction(
   // Forward hatch lets the app handle the click; `linkActivateAction` skips opening.
   if (linkHatchHeld(ev, ctx.isMac)) return nothing
   // Let xterm start local selection (forwards zero bytes; see `forceSelectionHeld`).
-  if (forceSelectionHeld(ev, ctx.isMac)) return nothing
+  if (!ctx.dragSelects && forceSelectionHeld(ev, ctx.isMac)) return nothing
   // Suppress even when refusing to open so the app does not get an unpaired press.
   const open =
     linkActivateAction(ev, {
@@ -374,6 +385,7 @@ export function linkPressAction(
       uri: ctx.hoveredUri,
       mouseTracking: ctx.mouseTracking,
       isMac: ctx.isMac,
+      dragSelects: ctx.dragSelects,
     }) === "open"
   return { suppress: true, open }
 }
@@ -388,4 +400,29 @@ export function linkReleaseOpens(ctx: {
   if (!ctx.open) return false
   if (ctx.withinDragThreshold) return true
   return ctx.releaseUri === ctx.pressedUri
+}
+
+/** Where a mouse press in the terminal goes: `leave` it to xterm, `hold` it
+ * until the pointer moves far enough to be a drag (dux selects) or is released
+ * (the app gets the click), or send it to the `program` at once. */
+export type MousePressRoute = "leave" | "hold" | "program"
+
+export interface MousePressContext {
+  /** `ui.drag_selects_text` (default on). */
+  dragSelects: boolean
+  /** The app in the PTY has mouse reporting on (`mouseTrackingMode !== "none"`). */
+  mouseTracking: boolean
+  /** Apple platform, which moves the force-selection modifier from Shift to Option. */
+  isMac: boolean
+}
+
+/** Decides at `mousedown` who gets a press while the app tracks the mouse; the
+ * force-selection modifier sends the gesture to the app when a plain drag selects. */
+export function mousePressRoute(
+  ev: LinkActivateEvent,
+  ctx: MousePressContext,
+): MousePressRoute {
+  if (!ctx.dragSelects || !ctx.mouseTracking) return "leave"
+  if (ev.button !== 0) return "leave"
+  return forceSelectionHeld(ev, ctx.isMac) ? "program" : "hold"
 }

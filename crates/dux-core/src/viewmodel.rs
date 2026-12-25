@@ -85,6 +85,9 @@ pub struct BootstrapView {
     /// Mirrors `config.ui.copy_on_select`: whether selecting text in the web
     /// terminal auto-copies it.
     pub copy_on_select: bool,
+    /// Mirrors `config.ui.drag_selects_text`: whether a plain mouse drag in the
+    /// web terminal selects text while the program in it uses the mouse.
+    pub drag_selects_text: bool,
     /// Mirrors `config.ui.terminal_font_family`: a font on the viewing device,
     /// placed ahead of dux's bundled terminal font stack.
     pub terminal_font_family: String,
@@ -2128,6 +2131,7 @@ impl Engine {
             github_integration: self.config.ui.github_integration,
             github_hosts: self.clone_github_hosts(),
             copy_on_select: self.config.ui.copy_on_select,
+            drag_selects_text: self.config.ui.drag_selects_text,
             terminal_font_family: crate::config_effective::effective_terminal_font_family(
                 &self.config.ui.terminal_font_family,
             ),
@@ -4713,6 +4717,7 @@ mod tests {
             "github_integration",
             "github_hosts",
             "copy_on_select",
+            "drag_selects_text",
             "terminal_font_family",
             "terminal_font_size",
             "compose_bar",

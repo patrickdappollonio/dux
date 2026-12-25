@@ -18,6 +18,8 @@ export type LinkPressDeps = {
   hyperlinks: () => boolean
   /// Which chord is the force-forward hatch: Cmd on a Mac, Ctrl elsewhere.
   isMac: boolean
+  // `ui.drag_selects_text`, read live like `hyperlinks`.
+  dragSelects: () => boolean
 }
 
 export type LinkPress = {
@@ -33,6 +35,10 @@ export type LinkPress = {
   attach: (container: Element) => void
   // Monotonic count of opened links, read by the touch tap probe.
   activations: () => number
+  // Whether the primary press in progress is one this machine swallowed on a link.
+  pressClaimed: () => boolean
+  // Drops the swallowed press, so its release opens nothing (the press became a drag).
+  forgetPress: () => void
   dispose: () => void
 }
 
@@ -53,6 +59,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
       uri,
       mouseTracking: term().modes.mouseTrackingMode !== "none",
       isMac,
+      dragSelects: deps.dragSelects(),
     })
     if (action !== "open") return false
     window.open(uri, "_blank", "noopener,noreferrer")
@@ -112,6 +119,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
         mouseTracking: true,
         hyperlinks: deps.hyperlinks(),
         isMac,
+        dragSelects: deps.dragSelects(),
       },
     )
     if (!decision.suppress || uri === null) return
@@ -192,6 +200,11 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
       el.addEventListener("mouseup", onLinkReleaseCapture as EventListener, true)
     },
     activations: () => linkActivations,
+    pressClaimed: () => inFlight !== null,
+    forgetPress: () => {
+      inFlight = null
+      disarmOutsideRelease()
+    },
     dispose: () => {
       container?.removeEventListener(
         "mousedown",

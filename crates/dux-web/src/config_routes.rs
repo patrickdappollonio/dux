@@ -635,6 +635,7 @@ async fn set_instance_identity(
 #[serde(default, deny_unknown_fields)]
 struct UiSettingsPatch {
     copy_on_select: Option<bool>,
+    drag_selects_text: Option<bool>,
     compose_bar: Option<String>,
     mobile_accessory_bar: Option<bool>,
     /// Whether the agent upload directory keeps a self-ignoring `.gitignore`; its
@@ -719,6 +720,7 @@ async fn set_settings(
         // work, so it stays hand-written: this is the contract boundary between HTTP and wire.
         WireCommand::SetSettings(SettingsPatch {
             copy_on_select: body.ui.copy_on_select,
+            drag_selects_text: body.ui.drag_selects_text,
             compose_bar: body.ui.compose_bar,
             mobile_accessory_bar: body.ui.mobile_accessory_bar,
             upload_write_gitignore: body.ui.upload_write_gitignore,
@@ -2989,6 +2991,7 @@ mod tests {
                 r#"{
                     "ui": {
                         "copy_on_select": false,
+                        "drag_selects_text": false,
                         "compose_bar": "never",
                         "mobile_accessory_bar": false,
                         "upload_write_gitignore": false,
@@ -3029,6 +3032,7 @@ mod tests {
         let raw = read_raw_config_text(&app).await;
         for expected in [
             "copy_on_select = false",
+            "drag_selects_text = false",
             "compose_bar = \"never\"",
             "mobile_accessory_bar = false",
             "upload_write_gitignore = false",

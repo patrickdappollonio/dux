@@ -426,8 +426,20 @@ The web terminal copies and pastes the way a desktop terminal does, without a me
 
 There is deliberately no right-click context menu, because it would fight the paste gesture.
 
-> [!TIP]
-> When the app inside the terminal grabs the mouse, a plain drag goes to that app instead of selecting text. Hold **Shift** (Linux and Windows) or **Option** (macOS) while dragging to force a local selection. dux pops a hint when this bites you, for the first few times; see [Hints](#hints). Or choose [Select text](#select-text) in the pane's menu, where a plain drag selects.
+### Selecting while a program uses the mouse
+
+Many agents and full-screen programs use the mouse themselves, to scroll or to click their own buttons. In a terminal where the program does, a mouse still selects text:
+
+- **A drag selects text,** exactly the characters you drag over, and the program gets nothing from it. Copy on select applies as usual.
+- **A click still reaches the program,** on the spot where you pressed, when you let go of the button. Double and triple clicks reach it too. A program that reacts the moment a button goes down reacts when you let go instead.
+- **The scroll wheel and the other mouse buttons** reach the program as before.
+- **Hold Shift** (**Option** on macOS) **while you drag** to give the whole drag to the program, for example to resize its panes or to use its own way of selecting text.
+- **Whatever reaches the program clears your selection** in that terminal, so what you copy is always what you see highlighted.
+- A click on a link opens the link, as described in [Clickable hyperlinks](/docs/terminal-capabilities#clickable-hyperlinks), and a drag that starts on a link selects.
+
+The `ui.drag_selects_text` preference (on by default) turns this off; change it in **Preferences** under **Typing and touch**. With it off, a plain drag goes to the program from the moment you press, and **Shift** (**Option** on macOS) with a drag selects text instead. dux then pops a hint the first few times a drag reaches the program with nothing selected; see [Hints](#hints).
+
+Touch screens work the same with the preference on or off: see the next section. To select with the output paused, choose [Select text](#select-text) in the pane's menu.
 
 ### Programs that write your clipboard
 
@@ -449,7 +461,7 @@ On a phone or tablet, **press and hold** on the terminal. The word under your fi
 - The highlight stays on the text you copied until the next tap clears it. If the terminal was following output, that text may scroll out of view as it catches up, highlight and all.
 - A press is not a tap, so the keyboard stays down and does not cover what you highlighted.
 
-A long press **always** selects locally, even when a full-screen agent has taken the mouse, so this is the touch version of the Shift and Option hatch above.
+A long press **always** selects locally, even when a full-screen agent has taken the mouse.
 
 The long press has no drag handles, so its selection cannot be adjusted once you lift (press again to redo it). When you want handles, use **Select text**.
 
@@ -608,7 +620,7 @@ A message that clears itself shows how long it has left as a thin bar along its 
 
 ### Hints
 
-A few messages only teach a gesture: holding a key to select text while the program in the terminal uses the mouse, holding a key to send a link click to that program, and dragging the theater pill by its grip. Each hint shows at most once per page load, and at most `ui.hint_toast_limit` times in all (twelve by default; the pill's hint once), counted across every browser and device. Change the number, or set it to `0` for no hints, in **Preferences…** under **Attention and messages**, where **Show hints again** starts the counts over.
+A few messages only teach a gesture: holding a key to select text while the program in the terminal uses the mouse (shown only with `ui.drag_selects_text` off), holding a key to send a link click to that program, and dragging the theater pill by its grip. Each hint shows at most once per page load, and at most `ui.hint_toast_limit` times in all (twelve by default; the pill's hint once), counted across every browser and device. Change the number, or set it to `0` for no hints, in **Preferences…** under **Attention and messages**, where **Show hints again** starts the counts over.
 
 ### Spinners and messages that stay
 

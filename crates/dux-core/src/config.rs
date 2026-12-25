@@ -1703,6 +1703,10 @@ pub struct UiConfig {
     /// clipboard, on a mouse drag or at the end of a touch press-and-hold
     /// selection. Persisted from the web's Preferences dialog. Web-only behavior.
     pub copy_on_select: bool,
+    /// Whether a plain mouse drag in the web terminal selects text while its program uses the
+    /// mouse; a click, and a drag with Shift (Option on macOS), still reach the program.
+    /// Web-only behavior.
+    pub drag_selects_text: bool,
     /// A font name installed on the viewing device, placed ahead of dux's bundled
     /// web terminal font stack so the bundled faces still fill in glyphs it lacks.
     /// Empty (the default) means the bundled stack only. Web UI only; the TUI
@@ -2308,6 +2312,7 @@ impl Default for UiConfig {
             github_probe_interval_secs: DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS,
             provider_probe_interval_secs: DEFAULT_PROVIDER_PROBE_INTERVAL_SECONDS,
             copy_on_select: true,
+            drag_selects_text: true,
             terminal_font_family: String::new(),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             compose_bar: ComposeBarMode::Auto.as_str().to_string(),

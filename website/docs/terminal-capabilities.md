@@ -206,9 +206,10 @@ dux, and the agent never sees that click.
 > Every other click still reaches the app. To give the app a particular click, hold `Cmd`
 > on macOS or `Ctrl` elsewhere; dux then opens nothing.
 
-Selecting a link's text works the ordinary way: hold `Option` on macOS or `Shift`
-elsewhere and drag, the same gesture that selects anywhere else while an app has the
-mouse. That is a selection, not a click, so dux opens nothing.
+Selecting a link's text works the ordinary way: drag across it, the same gesture that
+selects anywhere else while an app has the mouse. That is a selection, not a click, so dux
+opens nothing. With the `ui.drag_selects_text` preference off, hold `Option` on macOS or
+`Shift` elsewhere while you drag, as anywhere else in the pane.
 
 ## Pasting into the terminal UI
 

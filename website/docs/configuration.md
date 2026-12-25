@@ -985,7 +985,8 @@ down its side:
   terminal font and its size, the always-show-tab-strip preference (which covers an agent's
   tab strip and its terminal dock's strip together), whether finished pull requests are
   hidden, and the PR banner position.
-- **Typing and touch**: copy-on-select, the touch compose bar and terminal keys, whether
+- **Typing and touch**: copy-on-select, whether a mouse drag selects text while the program
+  in the terminal uses the mouse, the touch compose bar and terminal keys, whether
   dropped and pasted files stay hidden from git or long pastes become a file, and clickable
   hyperlinks.
 - **Attention and messages**: desktop notifications, status-message auto-clear, how often

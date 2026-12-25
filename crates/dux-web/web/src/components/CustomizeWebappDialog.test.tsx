@@ -271,7 +271,7 @@ describe("CustomizeWebappDialog", () => {
     expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Changed from default2, 2 settings",
       "Appearance, some changed from default8, 8 settings",
-      "Typing and touch6, 6 settings",
+      "Typing and touch7, 7 settings",
       "Attention and messages6, 6 settings",
       "New agents and startup, some changed from default6, 6 settings",
       "Sign-in and network2, 2 settings",
