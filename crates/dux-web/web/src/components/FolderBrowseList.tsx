@@ -82,6 +82,9 @@ export function FolderBrowseList({
                   key={entry.path}
                   type="button"
                   onClick={() => onOpen(entry)}
+                  // The words sit in separate boxes with no space between,
+                  // which a screen reader would join into one.
+                  aria-label={`Up to ${baseName(entry.path)}`}
                   className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
                 >
                   <CornerLeftUp className="size-4 shrink-0 text-muted-foreground" />
@@ -97,6 +100,7 @@ export function FolderBrowseList({
                 key={entry.path}
                 type="button"
                 onClick={() => onOpen(entry)}
+                aria-label={entry.is_git_repo ? `${entry.label}, git repository` : undefined}
                 className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
               >
                 <Icon className="size-4 shrink-0 text-muted-foreground" />

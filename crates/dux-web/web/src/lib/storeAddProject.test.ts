@@ -59,6 +59,21 @@ let createBodies: unknown[] = []
 let createRefusal: { status: number; text: string; reason?: string; bare?: boolean } | null = null
 // The add never reaches the server.
 let createUnreached = false
+// dux takes the add under a record that is still running, answered with a 202.
+let createRunning = false
+
+// The add's record, as `GET /api/v1/operations/op-add` reads it. A read asked
+// to wait is held while the record runs, as the server holds it, and answered
+// the moment the record ends.
+let addRecord: { state: string; created: string[] } = { state: "running", created: [] }
+let heldRecordReads: (() => void)[] = []
+function endAddRecord(next: { state: string; created: string[] }) {
+  addRecord = next
+  for (const answer of heldRecordReads.splice(0)) answer()
+}
+function addRecordReply() {
+  return jsonResponse({ id: "op-add", kind: "project.add", message: "", ...addRecord })
+}
 
 function refusalResponse(status: number, text: string, reason: string | null = null, bare = false) {
   return {
@@ -88,9 +103,24 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       gitignore_candidates: ["node_modules"],
     }) as unknown as Response
   }
+  if (u.includes("/api/v1/operations/op-add")) {
+    if (addRecord.state !== "running") return addRecordReply() as unknown as Response
+    return new Promise<Response>((resolve) =>
+      heldRecordReads.push(() => resolve(addRecordReply() as unknown as Response)),
+    )
+  }
   if (u.endsWith("/api/v1/projects") && init?.method === "POST") {
     createBodies.push(JSON.parse(String(init.body)))
     if (createUnreached) throw new TypeError("Failed to fetch")
+    if (createRunning) {
+      const body = JSON.stringify({ id: "op-add", kind: "project.add", state: "running", message: "", created: [] })
+      return {
+        ok: true,
+        status: 202,
+        text: async () => body,
+        headers: { get: (name: string) => (name === "x-dux-operation" ? "op-add" : null) },
+      } as unknown as Response
+    }
     if (createRefusal) {
       return refusalResponse(
         createRefusal.status,
@@ -99,7 +129,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         createRefusal.bare,
       ) as unknown as Response
     }
-    return jsonResponse({ id: "p-new" }) as unknown as Response
+    return { ...jsonResponse({ id: "p-new" }), status: 201 } as unknown as Response
   }
   throw new Error(`unexpected fetch: ${u}`)
 })
@@ -110,6 +140,9 @@ beforeEach(() => {
   createBodies = []
   createRefusal = null
   createUnreached = false
+  createRunning = false
+  addRecord = { state: "running", created: [] }
+  heldRecordReads = []
   notifyErrorMock.mockClear()
   notifyWarningMock.mockClear()
   vi.stubGlobal("location", { host: "localhost:0" })
@@ -306,5 +339,80 @@ describe("add-project slice", () => {
     await tick()
     expect(notifyErrorMock).toHaveBeenCalledTimes(1)
     expect(notifyErrorMock).toHaveBeenCalledWith(sentence)
+  })
+
+  // The New agent dialog reads these to tell the project this browser's add
+  // made from one that appears for any other reason.
+  describe("what an add made", () => {
+    it("names the project an add answered at once made, under the add's count", async () => {
+      const mod = await loadStore()
+      void mod.addProject("/home/u/repo", "Repo")
+      expect(mod.getSnapshot().projectAddsSent).toBe(1)
+      await vi.waitFor(() => expect(mod.getSnapshot().projectAddMade).toEqual({ add: 1, id: "p-new" }))
+    })
+
+    it.each([
+      ["checking out", "addProjectCheckoutDefault"],
+      ["the first commit", "addProjectCreateInitialCommit"],
+      ["creating a repository", "initProject"],
+    ] as const)("follows an add by %s to its end and names the project it made", async (_, add) => {
+      createRunning = true
+      const mod = await loadStore()
+      mod.openNewAgentPicker()
+      mod[add]("/home/u/repo", "Repo")
+      await tick()
+      await tick()
+      expect(heldRecordReads).toHaveLength(1)
+      expect(mod.getSnapshot().projectAddMade).toBeNull()
+      endAddRecord({ state: "succeeded", created: ["p-late"] })
+      await vi.waitFor(() => expect(mod.getSnapshot().projectAddMade).toEqual({ add: 1, id: "p-late" }))
+    })
+
+    it("does not read the record while the New agent dialog is closed", async () => {
+      createRunning = true
+      const mod = await loadStore()
+      mod.initProject("/home/u/plain", "Plain")
+      await vi.waitFor(() => expect(createBodies).toHaveLength(1))
+      await tick()
+      await tick()
+      expect(heldRecordReads).toHaveLength(0)
+    })
+
+    it("names nothing for an add whose record fails", async () => {
+      createRunning = true
+      const mod = await loadStore()
+      mod.openNewAgentPicker()
+      mod.initProject("/home/u/plain", "Plain")
+      await vi.waitFor(() => expect(heldRecordReads).toHaveLength(1))
+      // A record that names a project, for its state to be what keeps it out.
+      endAddRecord({ state: "failed", created: ["p-ghost"] })
+      await tick()
+      await tick()
+      expect(mod.getSnapshot().projectAddMade).toBeNull()
+    })
+
+    it("names nothing for a refused add, and counts it", async () => {
+      createRefusal = { status: 400, text: "that path is inside a repository" }
+      const mod = await loadStore()
+      mod.initProject("/home/u/plain", "Plain")
+      await vi.waitFor(() => expect(notifyErrorMock).toHaveBeenCalled())
+      expect(mod.getSnapshot().projectAddsSent).toBe(1)
+      expect(mod.getSnapshot().projectAddMade).toBeNull()
+    })
+
+    it("keeps the later add's project when an earlier add ends after it", async () => {
+      createRunning = true
+      const mod = await loadStore()
+      mod.openNewAgentPicker()
+      mod.initProject("/home/u/first", "First")
+      await vi.waitFor(() => expect(heldRecordReads).toHaveLength(1))
+      createRunning = false
+      void mod.addProject("/home/u/second", "Second")
+      await vi.waitFor(() => expect(mod.getSnapshot().projectAddMade).toEqual({ add: 2, id: "p-new" }))
+      endAddRecord({ state: "succeeded", created: ["p-first"] })
+      await tick()
+      await tick()
+      expect(mod.getSnapshot().projectAddMade).toEqual({ add: 2, id: "p-new" })
+    })
   })
 })
