@@ -411,6 +411,265 @@ describe("NewAgentPickerDialog", () => {
     })
   })
 
+  // The picker takes as the person's only the project that the add sent from
+  // its button says it made, whenever that and the project arrive.
+  describe("a project added through the Add a new project button", () => {
+    const rowNames = () =>
+      screen
+        .getAllByRole("button")
+        .map((button) => button.textContent ?? "")
+        .filter((text) => /acme|beta|gamma|delta/.test(text))
+
+    function stateWith(names: string[], extra: Partial<DuxState> = {}): DuxState {
+      return {
+        newAgentPickerOpen: true,
+        newAgentPickerIntent: "new",
+        addProjectOpen: false,
+        projectAddsSent: 0,
+        projectAddMade: null,
+        spine: {
+          projects: names.map((name) => ({
+            id: `id-${name}`,
+            name,
+            default_provider: "claude",
+          })),
+          sessions: [],
+        },
+        ...extra,
+      } as unknown as DuxState
+    }
+
+    const madeGamma = { projectAddsSent: 1, projectAddMade: { add: 1, id: "id-gamma" } }
+
+    function expectRows(names: string[]) {
+      const rows = rowNames()
+      expect(rows).toHaveLength(names.length)
+      names.forEach((name, at) => expect(rows[at]).toContain(name))
+    }
+
+    function pressEnter() {
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
+    }
+
+    function pressAddDoor() {
+      fireEvent.click(screen.getByRole("button", { name: "Add a new project…" }))
+    }
+
+    it("shows the new project first, leaves the other rows in order, and opens it on Enter", () => {
+      mockState = stateWith(["acme", "beta", "delta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      expect(openAddProject).toHaveBeenCalledTimes(1)
+      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true, projectAddsSent: 1 })
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "delta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta", "delta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
+    })
+
+    it("puts the new project first when the add names it before the project reaches the list", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta"])
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta"])
+    })
+
+    it("leaves a project another device adds during the add at the bottom, whichever arrives first", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true, projectAddsSent: 1 })
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta", "delta"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+      mockState = stateWith(["acme", "beta", "delta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta", "delta"])
+    })
+
+    it("leaves a project another device adds after the person's own at the bottom", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma", "delta"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta", "delta"])
+    })
+
+    // The add dialog cancelled, an add refused or failed, or no add dialog at
+    // all: no add names a project, so one that appears is another device's.
+    it.each([
+      ["no add was sent", { projectAddsSent: 0, projectAddMade: null }],
+      ["the add sent named no project", { projectAddsSent: 1, projectAddMade: null }],
+      ["the project named came from an add sent before the button", {
+        projectAddsSent: 1,
+        projectAddMade: { add: 1, id: "id-gamma" },
+      }],
+    ] as const)("keeps a project that appears at the bottom, with Enter doing nothing, when %s", (_, after) => {
+      const before = after.projectAddMade === null ? {} : after
+      mockState = stateWith(["acme", "beta"], before)
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], after)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta", "gamma"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+    })
+
+    it("keeps a project another device adds at the bottom, with Enter doing nothing, when the button was never pressed", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta", "gamma"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+    })
+
+    // The count the dialog takes is the one at the first press, so the project
+    // the first add made still counts when the button is pressed again.
+    it("keeps the first press's count when the button is pressed again", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      pressAddDoor()
+      expectRows(["gamma", "acme", "beta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
+    })
+
+    it("gives a second add from the same dialog the view and the keyboard after the highlight moved", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "ArrowDown" })
+      pressAddDoor()
+      const scrolled: Element[] = []
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this)
+      }
+      try {
+        mockState = stateWith(["acme", "beta", "gamma", "delta"], {
+          projectAddsSent: 2,
+          projectAddMade: { add: 2, id: "id-delta" },
+        })
+        rerender(<NewAgentPickerDialog />)
+        expectRows(["delta", "gamma", "acme", "beta"])
+        expect(scrolled.at(-1)?.textContent).toContain("delta")
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView
+      }
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-delta")
+    })
+
+    // Every project this dialog's adds made stays above the rows it opened
+    // with, the newest first, so an earlier one is not lost to a later add.
+    it("keeps every project the dialog's adds made at the top, newest first", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma", "delta"], {
+        projectAddsSent: 2,
+        projectAddMade: { add: 2, id: "id-delta" },
+      })
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["delta", "gamma", "acme", "beta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-delta")
+    })
+
+    it("clears a filter typed before the button, so the project the add made shows first with the keyboard on it", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      const field = screen.getByLabelText("Search projects") as HTMLInputElement
+      fireEvent.change(field, { target: { value: "ac" } })
+      expectRows(["acme"])
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expect(field.value).toBe("")
+      expectRows(["gamma", "acme", "beta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
+    })
+
+    // The add dialog gives the keyboard back to what had it when it opened.
+    it("moves the keyboard to its own search field, not another dialog's, as the add dialog opens", async () => {
+      const other = document.createElement("input")
+      other.setAttribute("data-modal-search", "")
+      document.body.prepend(other)
+      try {
+        mockState = stateWith(["acme", "beta"])
+        render(<NewAgentPickerDialog />)
+        // Under a fine pointer the dialog opens with the keyboard in its field.
+        await waitFor(() =>
+          expect(document.activeElement).toBe(screen.getByLabelText("Search projects")),
+        )
+        const door = screen.getByRole("button", { name: "Add a new project…" })
+        door.focus()
+        fireEvent.click(door)
+        expect(document.activeElement).toBe(screen.getByLabelText("Search projects"))
+      } finally {
+        other.remove()
+      }
+    })
+
+    // A finger's keyboard would rise with the field's focus.
+    it("leaves the keyboard down under a coarse pointer as the add dialog opens", () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(pointer: coarse)",
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+      mockState = stateWith(["acme", "beta"])
+      render(<NewAgentPickerDialog />)
+      // The dialog knows its field once the field has had focus.
+      const field = screen.getByLabelText("Search projects")
+      field.focus()
+      const door = screen.getByRole("button", { name: "Add a new project…" })
+      door.focus()
+      fireEvent.click(door)
+      expect(document.activeElement).toBe(door)
+    })
+
+    it("scrolls the new first row into view", () => {
+      const scrolled: Element[] = []
+      const scrollIntoView = vi.fn(function (this: Element) {
+        scrolled.push(this)
+      })
+      Element.prototype.scrollIntoView = scrollIntoView
+      try {
+        mockState = stateWith(["acme", "beta"])
+        const { rerender } = render(<NewAgentPickerDialog />)
+        pressAddDoor()
+        mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+        rerender(<NewAgentPickerDialog />)
+        expect(scrolled.at(-1)?.textContent).toContain("gamma")
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView
+      }
+    })
+  })
+
   it("gives the results list a fixed height so the modal does not resize as you type", () => {
     // Content-shift fix: the scroll region is a fixed h-72 (not max-h-72), so the
     // modal occupies the same space at 0, 1, or many results.

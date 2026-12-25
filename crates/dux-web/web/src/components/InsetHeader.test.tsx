@@ -773,7 +773,7 @@ describe("InsetHeader while the select-text mode is on", () => {
     return mode
   }
 
-  it("shows Copy and Done on a computer with no touch, which copy and leave", () => {
+  it("shows Copy and Done, which copy and leave", () => {
     mockState = stateFor("main", "main")
     const mode = selectMode(true)
     render(<InsetHeader />)
@@ -794,7 +794,7 @@ describe("InsetHeader while the select-text mode is on", () => {
     expect(screen.queryByRole("button", { name: "Done selecting text" })).toBeNull()
   })
 
-  it("shows neither on a device with touch, whose own Copy and the pane's menu serve", () => {
+  it("shows both on a device with touch too, which a mouse may be driving", () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn((query: string) => ({
@@ -807,8 +807,8 @@ describe("InsetHeader while the select-text mode is on", () => {
     mockState = stateFor("main", "main")
     selectMode(true)
     render(<InsetHeader />)
-    expect(screen.queryByRole("button", { name: "Copy selected text" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Done selecting text" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Copy selected text" })).not.toBeNull()
+    expect(screen.queryByRole("button", { name: "Done selecting text" })).not.toBeNull()
   })
 })
 

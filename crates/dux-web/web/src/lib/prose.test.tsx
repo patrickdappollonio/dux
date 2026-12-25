@@ -76,6 +76,8 @@ import {
   cloneOfferProse,
   closeTerminalProse,
   alreadyClosingProse,
+  changesEmptyHintProse,
+  changesEmptyTitleProse,
   closingCardProse,
   forceStopTabProse,
   forceStopTabWarningProse,
@@ -372,6 +374,10 @@ describe("the sentences both surfaces print", () => {
         return closeTerminalProse(args.label as string, args.tabs as number)
       case "terminal_running_confirm":
         return terminalRunningProse(args.command as string, args.tab as string | null)
+      case "changes_empty_title":
+        return changesEmptyTitleProse(args.kind as "nothing" | "terminal")
+      case "changes_empty_hint":
+        return changesEmptyHintProse()
       case "closing_card":
         return closingCardProse({ kind: args.kind as "terminal" | "tab", label: args.label as string })
       case "already_closing":

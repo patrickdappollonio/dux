@@ -27,6 +27,7 @@ pub(crate) mod bounded_command;
 pub use bounded_command::kill_live_child_groups;
 pub mod branch_history;
 pub mod browser;
+pub mod changes_empty_prose;
 pub mod changes_lane;
 pub mod changes_status;
 pub(crate) mod checkout_move;

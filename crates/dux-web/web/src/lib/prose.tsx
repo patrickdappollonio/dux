@@ -195,6 +195,19 @@ export function closeTerminalProse(label: string, tabs: number): Prose {
   return tabs > 1 ? prose`Close all ${tabs} tabs of ${chip(label)}?` : prose`Close ${chip(label)}?`
 }
 
+// What the Changes pane says with no agent behind it; mirrors `dux_core::changes_empty_prose`
+// (pinned by `prose_cross_language.json`).
+
+export function changesEmptyTitleProse(why: "nothing" | "terminal"): Prose {
+  return why === "terminal"
+    ? prose`A terminal has no changes to show`
+    : prose`No agent or terminal selected`
+}
+
+export function changesEmptyHintProse(): Prose {
+  return prose`Select an agent to see its changes.`
+}
+
 // A closing terminal or tab's card, its force-stop confirmations and the whole
 // row's close; mirrors `dux_core::closing_prose` (pinned by `prose_cross_language.json`).
 

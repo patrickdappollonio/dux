@@ -26,6 +26,7 @@ import { cloneDirName, GITHUB_COM_ONLY } from "./cloneDirName"
 import { type DiscardManyFailure, type DiscardManyStopped, git } from "./git"
 import {
   type CreateProjectBody,
+  type ProjectAddTaken,
   projectsApi,
   ProjectsApiError,
   type PatchProjectBody,
@@ -562,6 +563,11 @@ export interface DuxState {
     location: "local" | "remote"
   } | null
   addProjectOpen: boolean
+  /** Adds the add-project dialog has sent, counted as each is sent. */
+  projectAddsSent: number
+  /** The project made by the latest of those adds that named one, and the
+   * count of that add; null until an add names one. */
+  projectAddMade: { add: number; id: string } | null
   cloneProject: CloneProjectForm | null
   // Shares the `browse*` fields with the add-project picker.
   standaloneAgentPickerOpen: boolean
@@ -954,6 +960,8 @@ let state: DuxState = {
   forceReconnectTarget: null,
   existingBranchTarget: null,
   addProjectOpen: false,
+  projectAddsSent: 0,
+  projectAddMade: null,
   cloneProject: null,
   standaloneAgentPickerOpen: false,
   standaloneProjectShortcuts: null,
@@ -7457,7 +7465,7 @@ export function inspectProjectPath(path: string): void {
 
 export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
   return createdChange(
-    () => projectsApi.create({ path, name }),
+    () => sendProjectAdd({ path, name }),
     projectMaking(path, name),
     "add the project",
     {},
@@ -7488,9 +7496,54 @@ function toastAddProjectError(e: unknown): void {
 /** Sends an add whose dialog closed at once; how an add dux took ends is dux's
  * status to tell. */
 function addProjectWith(body: CreateProjectBody): void {
-  projectsApi.create(body).then((taken) => {
+  sendProjectAdd(body).then((taken) => {
     if (taken.kind === "unrecorded") tellUnrecordedSaid(taken.said)
   }, toastAddProjectError)
+}
+
+/** Sends an add, counted in `projectAddsSent`, and once its answer or the end
+ * of its record names the project it made, puts that in `projectAddMade`. The
+ * record is read only while the New agent dialog, the one reader of what an
+ * add made, is open; it tells nothing, as how an add ends is dux's status. */
+function sendProjectAdd(body: CreateProjectBody): Promise<ProjectAddTaken> {
+  const add = state.projectAddsSent + 1
+  setState({ projectAddsSent: add })
+  return projectsApi.create(body).then((taken) => {
+    if (taken.project !== null) noteProjectAddMade(add, taken.project)
+    else if (taken.kind === "running" && taken.operation !== null) {
+      void followProjectAdd(add, taken.operation)
+    }
+    return taken
+  })
+}
+
+function noteProjectAddMade(add: number, id: string): void {
+  if ((state.projectAddMade?.add ?? 0) > add) return
+  setState({ projectAddMade: { add, id } })
+}
+
+// Reads of an add's record that may fail in a row before the add stops being followed.
+const PROJECT_ADD_FOLLOW_TRIES = 5
+
+/** Reads the add's record until it ends, then notes the project it made, if any. */
+async function followProjectAdd(add: number, opId: string): Promise<void> {
+  let failures = 0
+  while (failures < PROJECT_ADD_FOLLOW_TRIES && state.newAgentPickerOpen) {
+    try {
+      const view = await projectsApi.operation(opId, CLONE_RECORD_WAIT_SECONDS)
+      failures = 0
+      const made = Array.isArray(view.created) ? view.created[0] : undefined
+      if (made !== undefined && view.state !== "failed") {
+        noteProjectAddMade(add, made)
+        return
+      }
+      if (view.state === "succeeded" || view.state === "failed" || view.state === "partial") return
+    } catch (e) {
+      if (e instanceof ProjectsApiError && e.reason === "unknown" && e.subject === "operation") return
+      failures += 1
+    }
+    await pause(CLONE_RECORD_PAUSE_MS)
+  }
 }
 
 /** Checks out the repository's default branch server-side and registers the project. */

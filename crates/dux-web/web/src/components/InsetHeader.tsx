@@ -24,14 +24,13 @@ import {
   useRowDriverLabel,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useAgentRowWatch } from "@/lib/paneCover"
-import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import {
   headerChipSpokenText,
   headerChipTooltip,
   type HeaderChip,
 } from "@/lib/headerSubject"
-import { hasTouchPoints, usePaneSelectMode } from "@/lib/paneSelectMode"
+import { usePaneSelectMode } from "@/lib/paneSelectMode"
 import { providerMarkForShownTab, type ProviderMark } from "@/lib/providerMark"
 import type { SessionView } from "@/lib/types"
 import { changesSummary } from "@/lib/changesSummary"
@@ -230,12 +229,11 @@ export function InsetHeader() {
 }
 
 // The select-text mode's Copy and Done while it is on, beside the pane menu,
-// as the phone's flap shows them. A device with touch selects with its own
-// handles and Copy, and leaves from the menu, so it gets neither here.
+// as the phone's flap shows them, whatever the pointer: a mouse selection
+// shows no Copy of its own, and a touch screen may be driven by a mouse.
 function SelectModeButtons({ target }: { target: SelectedTarget }) {
   const mode = usePaneSelectMode([target.kind === "agent" ? target.tabId : target.terminalId])
-  const touch = useIsCoarsePointer() || hasTouchPoints()
-  if (touch || !mode?.active) return null
+  if (!mode?.active) return null
   return (
     <>
       <SimpleTooltip content="Copy selected text">

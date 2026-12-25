@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen, within } from "@testing-library/react"
+import { computeAccessibleName } from "dom-accessibility-api"
 
 import { pointerRuleSelector } from "@/test/pointerRule"
 import { FolderBrowseList } from "./FolderBrowseList"
@@ -58,6 +59,24 @@ describe("FolderBrowseList", () => {
     const on = within(screen.getByTestId("on")).getAllByRole("button")
     for (const row of off) expect(row.matches(claims)).toBe(false)
     for (const row of on) expect(row.matches(claims)).toBe(true)
+  })
+
+  // A screen reader hears the folder's name, then that it is a repository, and
+  // "Up to" then the folder, each as separate words.
+  it("names a folder button and the up button as separate words", () => {
+    render(
+      <FolderBrowseList
+        {...listProps}
+        path="/home/u/repos/np-a"
+        entries={[
+          { path: "/home/u/repos", label: "..", is_parent: true, is_git_repo: false },
+          { path: "/home/u/repos/np-a/np-a", label: "np-a", is_parent: false, is_git_repo: true },
+          { path: "/home/u/repos/np-a/notes", label: "notes", is_parent: false, is_git_repo: false },
+        ]}
+      />,
+    )
+    const names = screen.getAllByRole("button").map((button) => computeAccessibleName(button))
+    expect(names).toEqual(["Use this folder np-a", "Up to repos", "np-a, git repository", "notes"])
   })
 })
 

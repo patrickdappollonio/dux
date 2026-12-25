@@ -3174,6 +3174,24 @@
       ]
     },
     {
+      "what": "the Changes pane's title with nothing selected",
+      "sentence": "changes_empty_title",
+      "args": { "kind": "nothing" },
+      "segments": ["No agent or terminal selected"]
+    },
+    {
+      "what": "the Changes pane's title with a terminal selected",
+      "sentence": "changes_empty_title",
+      "args": { "kind": "terminal" },
+      "segments": ["A terminal has no changes to show"]
+    },
+    {
+      "what": "what the Changes pane tells a person to select",
+      "sentence": "changes_empty_hint",
+      "args": {},
+      "segments": ["Select an agent to see its changes."]
+    },
+    {
       "what": "the card of a closing terminal",
       "sentence": "closing_card",
       "args": {

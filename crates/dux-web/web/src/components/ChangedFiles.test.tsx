@@ -2846,15 +2846,33 @@ describe("the Changes pane header's Editor button", () => {
 
   // The pane with no editor target is not a pane with a disabled button: there
   // is no header at all, because there is no agent behind it.
-  it("is absent when no session is selected", () => {
+  it("is absent when no agent or terminal is selected", () => {
     mockState = {
       selectedSessionId: null,
+      selectedTarget: null,
       changes: loadedChanges(),
     } as unknown as DuxState
     render(<ChangedFiles />)
 
     expect(screen.queryByText("Editor")).toBeNull()
-    expect(screen.getByText("No session selected")).toBeTruthy()
+    expect(screen.getByText("No agent or terminal selected")).toBeTruthy()
+    expect(screen.getByText("Select an agent to see its changes.")).toBeTruthy()
+  })
+
+  // A project's or standalone terminal owns no agent, so no session id is
+  // selected, yet something is: the pane must not say nothing is.
+  it("says a selected terminal has no changes, not that nothing is selected", () => {
+    mockState = {
+      selectedSessionId: null,
+      selectedTarget: { kind: "terminal", terminalId: "t1", owner: { kind: "standalone" } },
+      changes: loadedChanges(),
+    } as unknown as DuxState
+    render(<ChangedFiles />)
+
+    expect(screen.queryByText("Editor")).toBeNull()
+    expect(screen.getByText("A terminal has no changes to show")).toBeTruthy()
+    expect(screen.getByText("Select an agent to see its changes.")).toBeTruthy()
+    expect(screen.queryByText("No agent or terminal selected")).toBeNull()
   })
 })
 

@@ -14,10 +14,12 @@ export interface ProjectListRow {
 }
 
 /** The filter and Enter-to-pick state of a project list. Without `onPick`,
- * Enter does nothing and a row click opens that row's menu. */
+ * Enter does nothing and a row click opens that row's menu. `pinnedId` is the
+ * row Enter picks while the filter is empty. */
 export function useProjectSearch(
   rows: ProjectListRow[],
   onPick: ((id: string) => void) | undefined,
+  pinnedId: string | null = null,
 ) {
   const [query, setQuery] = useState("")
   const filtered = useMemo(() => {
@@ -30,6 +32,7 @@ export function useProjectSearch(
     items: onPick ? filtered : [],
     keyOf: (row) => row.id,
     onPick: (row) => onPick?.(row.id),
+    pinnedKey: pinnedId,
   })
   return { query, setQuery, filtered, pick }
 }

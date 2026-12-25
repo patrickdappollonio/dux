@@ -757,17 +757,35 @@ function TerminalPart(props: TerminalPartProps) {
   useLayoutEffect(() => {
     leaveSelectRef.current = stopSelect
   }, [stopSelect])
+  // The header's Copy and Done and its menu act on the typing target, so the
+  // mode lives only there: entering from another anchor (the row's menu) makes
+  // this part the typing target, and a press that makes another part the
+  // typing target ends it, as switching tabs does.
+  // A ref, because a caller may pass a new chooser on every render.
+  const chooseTypingTargetRef = useRef(stack?.chooseTypingTarget)
+  useLayoutEffect(() => {
+    chooseTypingTargetRef.current = stack?.chooseTypingTarget
+  })
+  const enterSelectHere = useCallback(() => {
+    chooseTypingTargetRef.current?.(id)
+    enterSelect()
+  }, [id, enterSelect])
+  const wasTypingTargetRef = useRef(isTypingTarget)
+  useLayoutEffect(() => {
+    if (wasTypingTargetRef.current && !isTypingTarget) stopSelect()
+    wasTypingTargetRef.current = isTypingTarget
+  }, [isTypingTarget, stopSelect])
   // Layout effect so the menu and the cluster never paint a mode the pane has left.
   useLayoutEffect(() => {
     if (!selectOffered) return
     return registerPaneSelectMode(id, {
       active: selecting,
-      enter: enterSelect,
+      enter: enterSelectHere,
       pressCopy: pressCopySelect,
       copy: copySelect,
       done: doneSelect,
     })
-  }, [id, selectOffered, selecting, enterSelect, pressCopySelect, copySelect, doneSelect])
+  }, [id, selectOffered, selecting, enterSelectHere, pressCopySelect, copySelect, doneSelect])
 
   // Suspend xterm's tab stop while the compose box or a full-pane cover is up,
   // or Shift-Tab bounces back and Tab is trapped in the hidden textarea.
@@ -827,6 +845,8 @@ function TerminalPart(props: TerminalPartProps) {
             snapshot={selectText.snapshot}
             rootRef={selectText.rootRef}
             onCopy={selectText.onCopy}
+            onDragStart={selectText.onDragStart}
+            onMouseDown={selectText.onMouseDown}
           />
         )
       }

@@ -6,16 +6,21 @@ import {
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react"
 import type { Terminal } from "@xterm/xterm"
 
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { copyToClipboard } from "@/lib/clipboard"
 import { holdFlapShown, readFlapHidden, subscribeFlapHidden } from "@/lib/flapHidden"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { POPUP_LAYER } from "@/lib/pageControl"
+import { isApplePlatform } from "@/lib/platform"
 import { currentShellLayout } from "@/lib/shellLayout"
 import { getSnapshot } from "@/lib/store"
+import { classifyClipboardKey } from "@/lib/termkeys"
 import { rowCells, type Cell, type WrappedRow } from "@/lib/termselect"
 import { isTypingSurfaceElement } from "@/lib/theater"
 import {
@@ -53,6 +58,7 @@ const COVERED_NOTICE =
   "Select text could not start, because the terminal was covered, taken over by another device or moved off the screen before its screen was read, so the terminal works as before. Choose Select text again once the terminal is back and offers it."
 const NOTHING_SELECTED_NOTICE =
   "Nothing is selected yet, so nothing was copied. Select text on the terminal, then choose Copy."
+const COPIED_NOTICE = "Copied the selected text to the clipboard."
 
 /** How long after the mode starts a change of the pane's size counts as the
  * page settling (a keyboard going away, a menu closing), not as a resize. */
@@ -67,13 +73,29 @@ function flapHoldsControls(): boolean {
   return currentShellLayout() === "phone" && !getSnapshot().theater
 }
 
-/** Whether an Escape is the mode's: no open popup, text field or composition wants it. */
-function escapeLeaves(event: KeyboardEvent): boolean {
-  if (event.key !== "Escape" || event.defaultPrevented) return false
+/** Whether a key press is the mode's to take: no open popup, text field or
+ * composition wants it. */
+function keyIsTheModes(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented) return false
   if (event.isComposing || event.keyCode === 229) return false
   const target = event.target as { tagName?: string; isContentEditable?: boolean } | null
   if (isTypingSurfaceElement(target)) return false
   return document.querySelector(POPUP_LAYER) === null
+}
+
+/** Whether a key press is a chord the terminal copies its selection on. */
+function isCopyChord(event: KeyboardEvent): boolean {
+  return (
+    classifyClipboardKey({
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      code: event.code,
+      keyCode: event.keyCode,
+      isMac: isApplePlatform(),
+    }) === "copy"
+  )
 }
 
 function readSnapshot(term: Terminal, host: HTMLElement): SelectSnapshot | null {
@@ -182,6 +204,9 @@ export interface SelectTextModePorts {
   returnFocus?: () => void
 }
 
+/** One part of a stack of terminals shown together. */
+const STACK_PART = "[data-stack-part]"
+
 /** A popup's backdrop on its way out, which still takes presses while it fades. */
 const CLOSING_BACKDROP = '[data-slot$="-backdrop"][data-closed]'
 
@@ -237,6 +262,8 @@ export function useSelectTextMode({
   const pressedRef = useRef<string | null>(null)
   // Whether the mode is ending because the person left it, which hands focus back.
   const refocusRef = useRef(false)
+  // A device with touch confirms a copy from its own Copy itself.
+  const confirmsOwnCopy = !useIsCoarsePointer()
 
   useEffect(() => {
     if (selecting === null) {
@@ -256,6 +283,39 @@ export function useSelectTextMode({
   useEffect(() => {
     if (cutShort > 0) notifyError(COVERED_NOTICE)
   }, [cutShort])
+
+  const selectedText = useCallback((): string | null => {
+    const root = rootRef.current
+    const term = termRef.current
+    if (!root || !term) return null
+    const range = overlaySelectionRange(
+      root,
+      window.getSelection(),
+      Number(root.dataset.viewportY ?? 0),
+    )
+    if (range === null) return null
+    // A selection that only crosses where a wrapped row meets its continuation
+    // covers no text, so it is nothing selected.
+    return copyText(bufferRow(term), range) || null
+  }, [termRef])
+
+  // Copies the selection for a copy chord, and the mode stays on, as it does
+  // after the browser's own Copy.
+  const copyStaying = useCallback(() => {
+    const text = selectedText()
+    if (text === null) {
+      notifyInfo(NOTHING_SELECTED_NOTICE)
+      return
+    }
+    void copyToClipboard(text).then((ok) => {
+      if (ok) notifySuccess(COPIED_NOTICE)
+      else {
+        notifyError(
+          "The browser refused the copy, so nothing was copied. Use the browser's own Copy on the selection instead.",
+        )
+      }
+    })
+  }, [selectedText])
 
   useEffect(() => {
     if (!active) return
@@ -303,8 +363,19 @@ export function useSelectTextMode({
       notifyInfo(SELECT_PAUSED_NOTICE)
     })
 
+    // Whether a Tab went down and has not come up, so a focus move now is the keyboard's.
+    let tabbing = false
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!escapeLeaves(event)) return
+      tabbing = event.key === "Tab"
+      if (!keyIsTheModes(event)) return
+      // The terminal that classifies these chords is inert, and the browser
+      // would act on one itself (Ctrl+Shift+c opens its developer tools).
+      if (isCopyChord(event)) {
+        event.preventDefault()
+        copyStaying()
+        return
+      }
+      if (event.key !== "Escape") return
       // Spent here, so the same press does not also leave theater.
       event.preventDefault()
       refocusRef.current = true
@@ -347,9 +418,25 @@ export function useSelectTextMode({
       pressThrough(event, under)
       leave()
     }
+    // The keyboard moving into another part of the stack, by Tab for one, ends
+    // the mode as a press there does: keys typed there are that part's.
+    const part = host.closest(STACK_PART)
+    // Tab into the pane's own text field (the message box) does the same,
+    // since a press there ends the mode; any other field is not the mode's.
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      const into = target?.closest(STACK_PART) ?? null
+      if (into !== null && into !== part) leave()
+      else if (tabbing && isTypingSurfaceElement(target) && inputRows?.()?.contains(target)) leave()
+    }
+    const onKeyUp = () => {
+      tabbing = false
+    }
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
     document.addEventListener("pointerdown", onPointerDown, true)
+    document.addEventListener("focusin", onFocusIn, true)
+    document.addEventListener("keyup", onKeyUp, true)
     return () => {
       ended = true
       clearTimeout(giveUp)
@@ -358,22 +445,12 @@ export function useSelectTextMode({
       document.removeEventListener("keydown", onKeyDown, true)
       document.removeEventListener("visibilitychange", onVisibility)
       document.removeEventListener("pointerdown", onPointerDown, true)
+      document.removeEventListener("focusin", onFocusIn, true)
+      document.removeEventListener("keyup", onKeyUp, true)
       hold.onEnded(() => {})
       hold.release()
     }
-  }, [active, id, termRef, hostRef, outputHoldRef, inputRows])
-
-  const selectedText = useCallback((): string | null => {
-    const root = rootRef.current
-    const term = termRef.current
-    if (!root || !term) return null
-    const range = overlaySelectionRange(
-      root,
-      window.getSelection(),
-      Number(root.dataset.viewportY ?? 0),
-    )
-    return range === null ? null : copyText(bufferRow(term), range)
-  }, [termRef])
+  }, [active, id, termRef, hostRef, outputHoldRef, inputRows, copyStaying])
 
   const enter = useCallback(() => {
     pressedRef.current = null
@@ -410,7 +487,7 @@ export function useSelectTextMode({
     refocusRef.current = true
     setSelecting(null)
     void copyToClipboard(text).then((ok) => {
-      if (ok) notifySuccess("Copied the selected text to the clipboard.")
+      if (ok) notifySuccess(COPIED_NOTICE)
       else {
         notifyError(
           "The browser refused the copy, so nothing was copied. Choose Select text again and use the device's own Copy.",
@@ -427,8 +504,47 @@ export function useSelectTextMode({
       if (text === null) return
       event.clipboardData.setData("text/plain", text)
       event.preventDefault()
+      if (confirmsOwnCopy) notifySuccess(COPIED_NOTICE)
+    },
+    [selectedText, confirmsOwnCopy],
+  )
+
+  // Text dragged out of the selection carries the same text as a copy, and
+  // only that: the rich text the browser filled in holds the overlay's rows.
+  const onDragStart = useCallback(
+    (event: ReactDragEvent<HTMLDivElement>) => {
+      const text = selectedText()
+      if (text === null) return
+      event.dataTransfer.clearData()
+      event.dataTransfer.setData("text/plain", text)
     },
     [selectedText],
+  )
+
+  // A triple-click selects the whole line, across every row it wraps onto, as
+  // the terminal's own does; the browser's would stop at the row pressed.
+  const rows = selecting?.snapshot?.rows
+  const onMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const root = rootRef.current
+      const pressed = (event.target as Element).closest?.("[data-row]")
+      if (event.detail < 3 || !root || !rows || !(pressed instanceof HTMLElement)) return
+      let first = Number(pressed.dataset.row)
+      let last = first
+      while (first > 0 && rows[first - 1]?.continues) first--
+      while (rows[last]?.continues && last + 1 < root.children.length) last++
+      const firstEl = root.children[first]
+      const lastEl = root.children[last]
+      if (!firstEl || !lastEl) return
+      event.preventDefault()
+      const range = document.createRange()
+      range.setStart(firstEl, 0)
+      range.setEnd(lastEl, lastEl.children.length)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    },
+    [rows],
   )
 
   return {
@@ -441,5 +557,7 @@ export function useSelectTextMode({
     done,
     stop,
     onCopy,
+    onDragStart,
+    onMouseDown,
   }
 }

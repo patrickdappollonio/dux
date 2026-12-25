@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use dux_journeys::api::{DEMO_REPO, create_agent, session_id};
 use dux_journeys::dux::Stop;
+use dux_journeys::processes::{Running, survivors};
 use dux_journeys::{Client, Dux, DuxOptions, Response, eventually, journey};
 
 /// The second seeded repository, the second project.
@@ -413,32 +414,21 @@ fn assert_kept(before: &Kept, after: &Kept, how: &str) {
 }
 
 /// The programs the running dux started (its tabs' programs and its terminals'
-/// shells), as `(pid, command line)`.
-async fn programs(dux: &Dux) -> Vec<(String, String)> {
-    let pid = dux.dux_pid().await.expect("dux is running");
-    let listing = dux.exec_ok(&format!("ps -o pid=,args= --ppid {pid}")).await;
-    listing
-        .lines()
-        .filter_map(|line| {
-            let (pid, args) = line.trim().split_once(' ')?;
-            Some((pid.to_string(), args.trim().to_string()))
-        })
-        .collect()
+/// shells) and everything in their sessions.
+async fn programs(dux: &Dux) -> Vec<Running> {
+    dux.started_programs().await
 }
 
 /// Fail naming every one of `programs` that is still running.
-async fn assert_ended(dux: &Dux, programs: &[(String, String)], how: &str) {
-    let mut left = Vec::new();
-    for (pid, args) in programs {
-        let now = dux.exec(&format!("ps -o args= -p {pid}")).await;
-        if now.stdout.trim() == args {
-            left.push(format!("{pid} {args}"));
-        }
-    }
+async fn assert_ended(dux: &Dux, programs: &[Running], how: &str) {
+    let left = survivors(programs, &dux.processes().await);
     assert!(
         left.is_empty(),
-        "after {how}, programs the old dux started are still running: {}",
-        left.join(", ")
+        "after {how}, programs the old dux started are still running:\n  {}",
+        left.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n  ")
     );
 }
 
@@ -867,7 +857,7 @@ async fn assert_nothing_lost(
     dux: &Dux,
     client: &Client,
     before: &Kept,
-    old_programs: &[(String, String)],
+    old_programs: &[Running],
     how: &str,
 ) {
     assert_kept(before, &observe(dux, client).await, how);
@@ -895,7 +885,7 @@ async fn quit_with_auto_reopen_off(dux: &Dux, client: &Client) {
     let before = observe(dux, client).await;
     let old_programs = programs(dux).await;
     assert_eq!(
-        old_programs.len(),
+        old_programs.iter().filter(|p| p.pid == p.sid).count(),
         11,
         "each of the seven tabs and four terminals runs a program of its own: {old_programs:?}"
     );

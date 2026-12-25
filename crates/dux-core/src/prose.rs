@@ -732,6 +732,7 @@ mod tests {
                 },
             ),
             closing if CLOSING_SENTENCES.contains(&closing) => build_closing(closing, args),
+            empty if CHANGES_EMPTY_SENTENCES.contains(&empty) => build_changes_empty(empty, args),
             other => panic!("the fixture names a sentence this test cannot build: {other}"),
         }
     }
@@ -895,6 +896,25 @@ mod tests {
                 &s("branch"),
             ),
             other => build_tab_sentence(other, args),
+        }
+    }
+
+    /// The sentences of the Changes pane with no agent behind it, from
+    /// `crate::changes_empty_prose`.
+    const CHANGES_EMPTY_SENTENCES: &[&str] = &["changes_empty_title", "changes_empty_hint"];
+
+    fn build_changes_empty(sentence: &str, args: &Value) -> Prose {
+        use crate::changes_empty_prose::{self, ChangesEmpty};
+        match sentence {
+            "changes_empty_title" => changes_empty_prose::changes_empty_title(
+                match args["kind"].as_str().expect("kind") {
+                    "nothing" => ChangesEmpty::Nothing,
+                    "terminal" => ChangesEmpty::Terminal,
+                    other => panic!("no such empty Changes pane: {other}"),
+                },
+            ),
+            "changes_empty_hint" => changes_empty_prose::changes_empty_hint(),
+            other => panic!("no such Changes pane sentence: {other}"),
         }
     }
 

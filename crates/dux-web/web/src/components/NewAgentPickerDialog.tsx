@@ -1,7 +1,8 @@
 import { FolderPlus } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 
 import { Modal, useModalLifetime, type ModalDoor } from "@/components/modal"
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { ScrollList } from "@/components/ui/scroll-list"
 import { ProjectRows } from "@/components/ProjectList"
 import { useProjectSearch, type ProjectListRow } from "@/components/projectSearch"
@@ -60,7 +61,10 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     newAgentPickerIntent,
     newAgentPickerOnlyIds,
     projectWorktreeCounts,
+    projectAddsSent,
+    projectAddMade,
   } = dux
+  const coarse = useIsCoarsePointer()
   const workspaceUnreachable = isWorkspaceUnreachable(dux)
   // Default to "new" so a missing value (older state, a test that only sets
   // newAgentPickerOpen) still renders the standard create flow.
@@ -78,10 +82,32 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const [frozenIds] = useState(() =>
     orderProjectsByRecency(candidates, sessions).map((project) => project.id),
   )
+  // The count of adds sent when the Add a new project button was first
+  // pressed: a project a later add says it made is the person's, shown first
+  // once it is in the list.
+  const [addsBefore, setAddsBefore] = useState<number | null>(null)
+  // Every project the person's adds made, newest first; each stays above the
+  // rows the dialog opened with.
+  const [madeIds, setMadeIds] = useState<string[]>([])
+  const made = projectAddMade
+  if (
+    addsBefore !== null &&
+    made !== null &&
+    made.add > addsBefore &&
+    !madeIds.includes(made.id)
+  ) {
+    setMadeIds([made.id, ...madeIds])
+  }
+  const addedId = madeIds.find((id) => candidates.some((project) => project.id === id)) ?? null
   const projects = useMemo(
-    () => applyFrozenOrder(frozenIds, candidates),
-    [frozenIds, candidates],
+    () =>
+      applyFrozenOrder(
+        [...madeIds, ...frozenIds.filter((id) => !madeIds.includes(id))],
+        candidates,
+      ),
+    [frozenIds, candidates, madeIds],
   )
+  const searchField = useRef<HTMLInputElement | null>(null)
 
   const agentCounts = useMemo(() => projectAgentCounts(sessions), [sessions])
 
@@ -117,13 +143,27 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     return { id: project.id, name: project.name, label }
   })
 
-  const search = useProjectSearch(rows, onProjectRow)
+  const search = useProjectSearch(rows, onProjectRow, addedId)
+  // A filter typed before the add would hide the project it made, so it is
+  // cleared as that project first shows.
+  const [clearedFor, setClearedFor] = useState<string | null>(null)
+  if (addedId !== null && addedId !== clearedFor) {
+    setClearedFor(addedId)
+    search.setQuery("")
+  }
   const unavailableReason = workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const addProject: ModalDoor = {
     label: "Add a new project…",
     description: creationDescription("add-project-picker"),
     icon: FolderPlus,
-    onSelect: openAddProject,
+    onSelect: () => {
+      setAddsBefore((before) => before ?? projectAddsSent)
+      // Focus goes back to where it was when the add dialog closes, so it is
+      // the search field Enter picks from, not this button; a finger's keyboard
+      // stays down.
+      if (!coarse) searchField.current?.focus()
+      openAddProject()
+    },
     disabledReason: unavailableReason,
   }
   const addStandalone: ModalDoor = {
@@ -149,7 +189,15 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
         value: search.query,
         onChange: search.setQuery,
         label: "Search projects",
-        fieldProps: search.pick.fieldProps,
+        fieldProps: {
+          ...search.pick.fieldProps,
+          // The modal owns the field's element; its focus is how this dialog
+          // learns which field is its own.
+          onFocus: (event) => {
+            searchField.current = event.currentTarget
+            search.pick.fieldProps.onFocus()
+          },
+        },
       }}
       steadyHeight
       doors={intent === "new" ? [addProject, addStandalone] : [addProject]}

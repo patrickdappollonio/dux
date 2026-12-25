@@ -34,7 +34,14 @@ import {
 } from "lucide-react"
 import { notifyError, notifyInfo, notifyWarning, type Notice as NoticeText } from "@/lib/notify"
 import { ReplyError, errorNotice } from "@/lib/jsonRequest"
-import { chip, prose, renderProse } from "@/lib/prose"
+import {
+  changesEmptyHintProse,
+  changesEmptyTitleProse,
+  chip,
+  prose,
+  proseText,
+  renderProse,
+} from "@/lib/prose"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { leftOutNotice } from "@/lib/discardOutcome"
 import { git } from "@/lib/git"
@@ -1819,13 +1826,15 @@ function ChangesList({
   )
 }
 
-function noSessionScreen(): ReactElement {
+// A terminal row has no changes of its own, so a selected one is told so rather
+// than "nothing selected".
+function noAgentScreen(why: "nothing" | "terminal"): ReactElement {
   return (
     <EmptyState
       size="page"
       icon={<MousePointerClick />}
-      title="No session selected"
-      description="Select a session to see its changes."
+      title={proseText(changesEmptyTitleProse(why))}
+      description={proseText(changesEmptyHintProse())}
     />
   )
 }
@@ -1923,6 +1932,7 @@ function changesBodyInstead(
 export const ChangedFiles = memo(function ChangedFiles() {
   const changes = useDuxSelector(selectChanges)
   const selectedSessionId = useDuxSelector(selectSelectedSessionId)
+  const terminalSelected = useDuxSelector(selectTerminalSelected)
   const selectedSession = useDuxSelector((state) =>
     state.spine?.sessions.find((session) => session.id === state.selectedSessionId),
   )
@@ -1978,7 +1988,7 @@ export const ChangedFiles = memo(function ChangedFiles() {
     if (listReplaced && discardOpen) closeDiscard()
   }, [listReplaced, discardOpen, closeDiscard])
 
-  if (!selectedSessionId) return noSessionScreen()
+  if (!selectedSessionId) return noAgentScreen(terminalSelected ? "terminal" : "nothing")
 
   const branchGit = workspace ? supportsBranchGit(workspace) : true
   const gitBlocked = workspace ? changesGitBlockedReason(workspace) : null
@@ -2124,6 +2134,10 @@ function NoBranchCheckedOut({ branch }: { branch: string }) {
 
 function selectChanges(state: DuxState): ChangesSlice {
   return state.changes
+}
+
+function selectTerminalSelected(state: DuxState): boolean {
+  return state.selectedTarget?.kind === "terminal"
 }
 
 function selectSelectedSessionId(state: DuxState): string | null {
