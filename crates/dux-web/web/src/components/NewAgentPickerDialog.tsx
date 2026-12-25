@@ -1,5 +1,5 @@
 import { FolderPlus } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 
 import { Modal, useModalLifetime, type ModalDoor } from "@/components/modal"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
@@ -61,8 +61,8 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     newAgentPickerIntent,
     newAgentPickerOnlyIds,
     projectWorktreeCounts,
-    addProjectOpen,
     projectAddsSent,
+    projectAddMade,
   } = dux
   const coarse = useIsCoarsePointer()
   const workspaceUnreachable = isWorkspaceUnreachable(dux)
@@ -79,35 +79,30 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   }, [spine, newAgentPickerOnlyIds])
   // Snapshot recency order on open so live updates do not re-sort rows under
   // the pointer.
-  const [frozenIds, setFrozenIds] = useState(() =>
+  const [frozenIds] = useState(() =>
     orderProjectsByRecency(candidates, sessions).map((project) => project.id),
   )
-  // The project the Add a new project button made. The add dialog closes
-  // before the project reaches the list, so the button arms this with the
-  // projects known then; the first one past them is the one it added, unless
-  // the dialog closed with nothing sent.
-  const [adding, setAdding] = useState<{
-    known: ReadonlySet<string>
-    sent: number
-    opened: boolean
-  } | null>(null)
-  const [addedId, setAddedId] = useState<string | null>(null)
-  if (adding !== null) {
-    const fresh = candidates.find((project) => !adding.known.has(project.id))
-    if (fresh) {
-      setAdding(null)
-      setAddedId(fresh.id)
-      setFrozenIds([fresh.id, ...frozenIds])
-    } else if (addProjectOpen && !adding.opened) {
-      setAdding({ ...adding, opened: true })
-    } else if (!addProjectOpen && adding.opened && projectAddsSent === adding.sent) {
-      setAdding(null)
-    }
-  }
+  // The count of adds sent when the Add a new project button was first
+  // pressed: a project a later add says it made is the person's, shown first
+  // once it is in the list.
+  const [addsBefore, setAddsBefore] = useState<number | null>(null)
+  const made = projectAddMade
+  const addedId =
+    addsBefore !== null &&
+    made !== null &&
+    made.add > addsBefore &&
+    candidates.some((project) => project.id === made.id)
+      ? made.id
+      : null
   const projects = useMemo(
-    () => applyFrozenOrder(frozenIds, candidates),
-    [frozenIds, candidates],
+    () =>
+      applyFrozenOrder(
+        addedId === null ? frozenIds : [addedId, ...frozenIds.filter((id) => id !== addedId)],
+        candidates,
+      ),
+    [frozenIds, candidates, addedId],
   )
+  const searchField = useRef<HTMLInputElement | null>(null)
 
   const agentCounts = useMemo(() => projectAgentCounts(sessions), [sessions])
 
@@ -150,17 +145,11 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
     description: creationDescription("add-project-picker"),
     icon: FolderPlus,
     onSelect: () => {
-      setAdding({
-        known: new Set(candidates.map((project) => project.id)),
-        sent: projectAddsSent,
-        opened: false,
-      })
+      setAddsBefore((before) => before ?? projectAddsSent)
       // Focus goes back to where it was when the add dialog closes, so it is
       // the search field Enter picks from, not this button; a finger's keyboard
       // stays down.
-      if (!coarse) {
-        document.querySelector<HTMLInputElement>("[data-modal-search]")?.focus()
-      }
+      if (!coarse) searchField.current?.focus()
       openAddProject()
     },
     disabledReason: unavailableReason,
@@ -188,7 +177,15 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
         value: search.query,
         onChange: search.setQuery,
         label: "Search projects",
-        fieldProps: search.pick.fieldProps,
+        fieldProps: {
+          ...search.pick.fieldProps,
+          // The modal owns the field's element; its focus is how this dialog
+          // learns which field is its own.
+          onFocus: (event) => {
+            searchField.current = event.currentTarget
+            search.pick.fieldProps.onFocus()
+          },
+        },
       }}
       steadyHeight
       doors={intent === "new" ? [addProject, addStandalone] : [addProject]}

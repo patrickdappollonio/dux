@@ -7,7 +7,7 @@ import {
   type StopProgramsAsk,
   readStopProgramsAsk,
 } from "./stopPrograms"
-import { type Accepted, acceptedOr, send, statedMessage } from "./reply"
+import { type Accepted, type Outcome, acceptedOr, send, statedMessage } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   BranchChoiceView,
@@ -170,9 +170,21 @@ export interface CreateProjectBody {
   review_copy_branch?: string
 }
 
-async function createProject(body: CreateProjectBody): Promise<Accepted> {
+/** An add dux took; `project` is the id of the project its answer says it
+ * made, or null when the answer names none (yet). */
+export type ProjectAddTaken = Accepted & { project: string | null }
+
+async function createProject(body: CreateProjectBody): Promise<ProjectAddTaken> {
   const outcome = await send("POST", "/api/v1/projects", { change: true, json: body, connection: true })
-  return acceptedOr(outcome, changeError)
+  return { ...acceptedOr(outcome, changeError), project: madeProject(outcome) }
+}
+
+/** The project an add's answer names: the first id its record lists as
+ * created, or the project a 201 holds. */
+function madeProject(outcome: Outcome<unknown>): string | null {
+  if (outcome.record !== null) return outcome.record.created?.[0] ?? null
+  const body = outcome.body as { id?: unknown } | null | undefined
+  return outcome.kind === "done" && typeof body?.id === "string" ? body.id : null
 }
 
 export const projectsApi = {

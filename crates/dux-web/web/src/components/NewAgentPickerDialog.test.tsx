@@ -411,8 +411,8 @@ describe("NewAgentPickerDialog", () => {
     })
   })
 
-  // The add dialog closes before the new project reaches the list, so the
-  // picker pairs the project that arrives with the add it started.
+  // The picker takes as the person's only the project that the add sent from
+  // its button says it made, whenever that and the project arrive.
   describe("a project added through the Add a new project button", () => {
     const rowNames = () =>
       screen
@@ -426,6 +426,7 @@ describe("NewAgentPickerDialog", () => {
         newAgentPickerIntent: "new",
         addProjectOpen: false,
         projectAddsSent: 0,
+        projectAddMade: null,
         spine: {
           projects: names.map((name) => ({
             id: `id-${name}`,
@@ -438,82 +439,139 @@ describe("NewAgentPickerDialog", () => {
       } as unknown as DuxState
     }
 
+    const madeGamma = { projectAddsSent: 1, projectAddMade: { add: 1, id: "id-gamma" } }
+
+    function expectRows(names: string[]) {
+      const rows = rowNames()
+      expect(rows).toHaveLength(names.length)
+      names.forEach((name, at) => expect(rows[at]).toContain(name))
+    }
+
+    function pressEnter() {
+      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
+    }
+
     function pressAddDoor() {
       fireEvent.click(screen.getByRole("button", { name: "Add a new project…" }))
     }
 
-    it("shows the new project first and opens it on Enter", () => {
-      mockState = stateWith(["acme", "beta"])
-      const { rerender } = render(<NewAgentPickerDialog />)
-      pressAddDoor()
-      expect(openAddProject).toHaveBeenCalledTimes(1)
-
-      mockState = stateWith(["acme", "beta"], { addProjectOpen: true })
-      rerender(<NewAgentPickerDialog />)
-      mockState = stateWith(["acme", "beta", "gamma"], {
-        addProjectOpen: false,
-        projectAddsSent: 1,
-      })
-      rerender(<NewAgentPickerDialog />)
-
-      const rows = rowNames()
-      expect(rows[0]).toContain("gamma")
-      expect(rows[1]).toContain("acme")
-      expect(rows[2]).toContain("beta")
-
-      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
-      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
-    })
-
-    it("pairs a project that arrives while the add dialog is still open", () => {
-      mockState = stateWith(["acme", "beta"])
-      const { rerender } = render(<NewAgentPickerDialog />)
-      pressAddDoor()
-      mockState = stateWith(["acme", "beta", "gamma"], {
-        addProjectOpen: true,
-        projectAddsSent: 1,
-      })
-      rerender(<NewAgentPickerDialog />)
-      expect(rowNames()[0]).toContain("gamma")
-    })
-
-    it("does not move the other rows", () => {
+    it("shows the new project first, leaves the other rows in order, and opens it on Enter", () => {
       mockState = stateWith(["acme", "beta", "delta"])
       const { rerender } = render(<NewAgentPickerDialog />)
       pressAddDoor()
-      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true })
+      expect(openAddProject).toHaveBeenCalledTimes(1)
+      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true, projectAddsSent: 1 })
       rerender(<NewAgentPickerDialog />)
-      mockState = stateWith(["acme", "beta", "delta", "gamma"], { projectAddsSent: 1 })
+      mockState = stateWith(["acme", "beta", "delta", "gamma"], madeGamma)
       rerender(<NewAgentPickerDialog />)
-      const rows = rowNames()
-      expect(rows).toHaveLength(4)
-      ;["gamma", "acme", "beta", "delta"].forEach((name, at) =>
-        expect(rows[at]).toContain(name),
-      )
+      expectRows(["gamma", "acme", "beta", "delta"])
+      pressEnter()
+      expect(openCreateAgent).toHaveBeenCalledWith("id-gamma")
     })
 
-    it("keeps a project another device adds at the bottom, with Enter doing nothing", () => {
-      mockState = stateWith(["acme", "beta"])
-      const { rerender } = render(<NewAgentPickerDialog />)
-      mockState = stateWith(["acme", "beta", "gamma"])
-      rerender(<NewAgentPickerDialog />)
-      expect(rowNames()[2]).toContain("gamma")
-      fireEvent.keyDown(screen.getByLabelText("Search projects"), { key: "Enter" })
-      expect(openCreateAgent).not.toHaveBeenCalled()
-    })
-
-    it("does not take a project another device adds after the add dialog was cancelled", () => {
+    it("puts the new project first when the add names it before the project reaches the list", () => {
       mockState = stateWith(["acme", "beta"])
       const { rerender } = render(<NewAgentPickerDialog />)
       pressAddDoor()
-      mockState = stateWith(["acme", "beta"], { addProjectOpen: true })
+      mockState = stateWith(["acme", "beta"], madeGamma)
       rerender(<NewAgentPickerDialog />)
-      // Closed with nothing sent.
+      expectRows(["acme", "beta"])
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta"])
+    })
+
+    it("leaves a project another device adds during the add at the bottom, whichever arrives first", () => {
       mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "delta"], { addProjectOpen: true, projectAddsSent: 1 })
       rerender(<NewAgentPickerDialog />)
-      mockState = stateWith(["acme", "beta", "gamma"])
+      expectRows(["acme", "beta", "delta"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+      mockState = stateWith(["acme", "beta", "delta", "gamma"], madeGamma)
       rerender(<NewAgentPickerDialog />)
-      expect(rowNames()[2]).toContain("gamma")
+      expectRows(["gamma", "acme", "beta", "delta"])
+    })
+
+    it("leaves a project another device adds after the person's own at the bottom", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma", "delta"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["gamma", "acme", "beta", "delta"])
+    })
+
+    // The add dialog cancelled, an add refused or failed, or no add dialog at
+    // all: no add names a project, so one that appears is another device's.
+    it.each([
+      ["no add was sent", { projectAddsSent: 0, projectAddMade: null }],
+      ["the add sent named no project", { projectAddsSent: 1, projectAddMade: null }],
+      ["the project named came from an add sent before the button", {
+        projectAddsSent: 1,
+        projectAddMade: { add: 1, id: "id-gamma" },
+      }],
+    ] as const)("keeps a project that appears at the bottom, with Enter doing nothing, when %s", (_, after) => {
+      const before = after.projectAddMade === null ? {} : after
+      mockState = stateWith(["acme", "beta"], before)
+      const { rerender } = render(<NewAgentPickerDialog />)
+      pressAddDoor()
+      mockState = stateWith(["acme", "beta", "gamma"], after)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta", "gamma"])
+      pressEnter()
+      expect(openCreateAgent).not.toHaveBeenCalled()
+    })
+
+    it("keeps a project another device adds at the bottom when the button was never pressed", () => {
+      mockState = stateWith(["acme", "beta"])
+      const { rerender } = render(<NewAgentPickerDialog />)
+      mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+      rerender(<NewAgentPickerDialog />)
+      expectRows(["acme", "beta", "gamma"])
+    })
+
+    // The add dialog gives the keyboard back to what had it when it opened.
+    it("moves the keyboard to its own search field, not another dialog's, as the add dialog opens", async () => {
+      const other = document.createElement("input")
+      other.setAttribute("data-modal-search", "")
+      document.body.prepend(other)
+      try {
+        mockState = stateWith(["acme", "beta"])
+        render(<NewAgentPickerDialog />)
+        // Under a fine pointer the dialog opens with the keyboard in its field.
+        await waitFor(() =>
+          expect(document.activeElement).toBe(screen.getByLabelText("Search projects")),
+        )
+        const door = screen.getByRole("button", { name: "Add a new project…" })
+        door.focus()
+        fireEvent.click(door)
+        expect(document.activeElement).toBe(screen.getByLabelText("Search projects"))
+      } finally {
+        other.remove()
+      }
+    })
+
+    it("scrolls the new first row into view", () => {
+      const scrolled: Element[] = []
+      const scrollIntoView = vi.fn(function (this: Element) {
+        scrolled.push(this)
+      })
+      Element.prototype.scrollIntoView = scrollIntoView
+      try {
+        mockState = stateWith(["acme", "beta"])
+        const { rerender } = render(<NewAgentPickerDialog />)
+        pressAddDoor()
+        mockState = stateWith(["acme", "beta", "gamma"], madeGamma)
+        rerender(<NewAgentPickerDialog />)
+        expect(scrolled.at(-1)?.textContent).toContain("gamma")
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView
+      }
     })
   })
 
