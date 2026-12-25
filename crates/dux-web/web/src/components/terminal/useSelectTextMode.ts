@@ -293,7 +293,10 @@ export function useSelectTextMode({
       window.getSelection(),
       Number(root.dataset.viewportY ?? 0),
     )
-    return range === null ? null : copyText(bufferRow(term), range)
+    if (range === null) return null
+    // A selection that only crosses where a wrapped row meets its continuation
+    // covers no text, so it is nothing selected.
+    return copyText(bufferRow(term), range) || null
   }, [termRef])
 
   // Copies the selection for a copy chord, and the mode stays on, as it does
@@ -360,7 +363,10 @@ export function useSelectTextMode({
       notifyInfo(SELECT_PAUSED_NOTICE)
     })
 
+    // Whether a Tab went down and has not come up, so a focus move now is the keyboard's.
+    let tabbing = false
     const onKeyDown = (event: KeyboardEvent) => {
+      tabbing = event.key === "Tab"
       if (!keyIsTheModes(event)) return
       // The terminal that classifies these chords is inert, and the browser
       // would act on one itself (Ctrl+Shift+c opens its developer tools).
@@ -415,14 +421,22 @@ export function useSelectTextMode({
     // The keyboard moving into another part of the stack, by Tab for one, ends
     // the mode as a press there does: keys typed there are that part's.
     const part = host.closest(STACK_PART)
+    // Tab into the pane's own text field (the message box) does the same,
+    // since a press there ends the mode; any other field is not the mode's.
     const onFocusIn = (event: FocusEvent) => {
-      const into = event.target instanceof Element ? event.target.closest(STACK_PART) : null
+      const target = event.target instanceof Element ? event.target : null
+      const into = target?.closest(STACK_PART) ?? null
       if (into !== null && into !== part) leave()
+      else if (tabbing && isTypingSurfaceElement(target) && inputRows?.()?.contains(target)) leave()
+    }
+    const onKeyUp = () => {
+      tabbing = false
     }
     document.addEventListener("keydown", onKeyDown, true)
     document.addEventListener("visibilitychange", onVisibility)
     document.addEventListener("pointerdown", onPointerDown, true)
     document.addEventListener("focusin", onFocusIn, true)
+    document.addEventListener("keyup", onKeyUp, true)
     return () => {
       ended = true
       clearTimeout(giveUp)
@@ -432,6 +446,7 @@ export function useSelectTextMode({
       document.removeEventListener("visibilitychange", onVisibility)
       document.removeEventListener("pointerdown", onPointerDown, true)
       document.removeEventListener("focusin", onFocusIn, true)
+      document.removeEventListener("keyup", onKeyUp, true)
       hold.onEnded(() => {})
       hold.release()
     }
