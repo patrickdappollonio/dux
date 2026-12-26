@@ -2392,11 +2392,19 @@ mod tests {
             };
             created.expect("terminal spawns");
 
-            let said = engine
-                .process_registry
-                .cwd_occupant(dir.path(), &[])
-                .expect("the terminal's shell stands in the folder")
-                .plain();
+            // The shell starts in `/` and enters the folder only once its probe
+            // has, so it stands there a moment after the spawn returns.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let said = loop {
+                if let Some(said) = engine.process_registry.cwd_occupant(dir.path(), &[]) {
+                    break said.plain();
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{owner}: the terminal's shell never stood in the folder"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
 
             assert!(said.starts_with(said_first), "{owner}: {said}");
         }
