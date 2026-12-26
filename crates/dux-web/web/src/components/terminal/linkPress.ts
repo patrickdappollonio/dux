@@ -88,6 +88,9 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
   const decideClaim = (e: MouseEvent): Claim | null => {
     if (isDuxReplay(e) || e.button !== 0) return null
     if (term().modes.mouseTrackingMode === "none") return null
+    // With a plain drag selecting, a press made while another button is down
+    // goes to the program with that button.
+    if (deps.dragSelects() && (e.buttons & ~1) !== 0) return null
     // Resolve hover synchronously at press time: the buffer may have scrolled
     // under a still pointer, or this click may precede any mousemove.
     primeLinkHover(linkifierElement(term().element), e.clientX, e.clientY)

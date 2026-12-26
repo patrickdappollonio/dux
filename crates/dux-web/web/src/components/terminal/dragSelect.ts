@@ -30,8 +30,8 @@ type Gesture =
   // A press under the modifier, sent to the program; its moves and release
   // follow with the modifier taken off.
   | { kind: "program"; at: Point }
-  // A held press that became xterm's selection, or ended while another button
-  // stayed down; the program gets no press until every button is up.
+  // A held press that became xterm's selection, or a press that ended while
+  // another button stayed down; the program gets no press until every button is up.
   | { kind: "kept" }
 
 // The `MouseEvent.buttons` bit of each `MouseEvent.button`.
@@ -95,9 +95,9 @@ export function attachDragSelect(deps: DragSelectDeps): Disposable {
   const onPress = (e: MouseEvent) => {
     if (isDuxReplay(e)) return
     const othersDown = (e.buttons & ~(BUTTON_BITS[e.button] ?? 0)) !== 0
-    // A press dux holds keeps every other button from the program, as xterm
-    // would report their moves and the held button's release once it sent one.
-    if ((gesture.kind === "held" || gesture.kind === "kept") && othersDown) {
+    // While dux holds, keeps or has sent the main press, every other button is
+    // kept from the program, as xterm would report its release with no press.
+    if (gesture.kind !== "idle" && othersDown) {
       e.stopPropagation()
       e.preventDefault()
       return
@@ -169,13 +169,17 @@ export function attachDragSelect(deps: DragSelectDeps): Disposable {
       if (e.buttons === 0) finish()
       return
     }
-    if (e.button !== 0) return
-    finish()
     if (current.kind === "program") {
       e.stopImmediatePropagation()
-      e.target?.dispatchEvent(replay("mouseup", e, withoutModifier))
+      if (e.button !== 0) return
+      finish()
+      // Sent with no button down, so xterm stops reporting the others' moves.
+      e.target?.dispatchEvent(replay("mouseup", e, { ...withoutModifier, buttons: 0 }))
+      if (e.buttons !== 0) arm({ kind: "kept" })
       return
     }
+    if (e.button !== 0) return
+    finish()
     if (current.kind !== "held") return
     if (!current.onLink) {
       // The program gets the click at the cell that was pressed, and a release

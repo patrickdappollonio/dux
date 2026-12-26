@@ -1117,6 +1117,110 @@ describe("a plain drag under a mouse-tracking app", () => {
     expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m")
   })
 
+  // A drag under the modifier sent the program the main press; another button
+  // still reaches nothing, and the main release leaves no button held.
+  const shift = { shiftKey: true }
+  it.each([
+    [
+      "with the modifier still held",
+      () => [
+        ev("mousedown", 1, Y, shift),
+        ev("mousemove", 20, Y, shift),
+        ev("mousedown", 20, Y, { ...right, ...shift, buttons: 3 }),
+        ev("mouseup", 20, Y, { ...right, ...shift, buttons: 1 }),
+        ev("mousemove", 41, Y, shift),
+        ev("mouseup", 41, Y, shift),
+      ],
+    ],
+    [
+      "with the modifier let go",
+      () => [
+        ev("mousedown", 1, Y, shift),
+        ev("mousemove", 20, Y),
+        ev("mousedown", 20, Y, { ...right, buttons: 3 }),
+        ev("mouseup", 20, Y, { ...right, buttons: 1 }),
+        ev("mousemove", 41, Y),
+        ev("mouseup", 41, Y),
+      ],
+    ],
+    [
+      "when the main button comes up first",
+      () => [
+        ev("mousedown", 1, Y, shift),
+        ev("mousemove", 20, Y, shift),
+        ev("mousedown", 20, Y, { ...right, ...shift, buttons: 3 }),
+        ev("mouseup", 20, Y, { ...shift, buttons: 2 }),
+        ev("mousemove", 41, Y, { ...shift, buttons: 2 }),
+        ev("mousemove", 60, Y, { ...shift, buttons: 2 }),
+        ev("mouseup", 60, Y, { ...right, ...shift, buttons: 0 }),
+      ],
+    ],
+  ])("keeps another button from a drag sent to the program %s", async (_name, events) => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: MOVES })
+    await send(screen, ...events())
+    expect(sentBytes(sock).startsWith("\x1b[<0;1;2M")).toBe(true)
+    expect(sentBytes(sock)).toMatch(SGR_RELEASE)
+    // eslint-disable-next-line no-control-regex
+    expect(sentBytes(sock)).not.toMatch(/\x1b\[<(2|6|34|38);/)
+    expect(unpairedReports(sentBytes(sock))).toEqual([])
+    sock.sendInput.mockClear()
+    await send(screen, ev("mousedown", 302, 100), ev("mouseup", 302, 100))
+    expect(sentBytes(sock)).toBe("\x1b[<0;38;6M\x1b[<0;38;6m")
+  })
+
+  it("keeps another button from a drag on a link sent to the program", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: "\x1b[?1002h" })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0, ...shift }),
+      ev("mousedown", 1, 5, shift),
+      ev("mousedown", 1, 5, { ...right, ...shift, buttons: 3 }),
+      ev("mousemove", 25, 5, { ...shift, buttons: 3 }),
+      ev("mouseup", 25, 5, { ...right, ...shift, buttons: 1 }),
+      ev("mouseup", 25, 5, shift),
+    )
+    expect(sentBytes(sock)).toBe("\x1b[<0;1;1M\x1b[<32;4;1M\x1b[<0;4;1m")
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  // The right button went to the program first, so the main press after it
+  // does too, on a link as anywhere else.
+  it("sends a main press on a link made while another button is down to the program", async () => {
+    const { screen, sock } = await mountLinkPane({ mouseTracking: true, after: "\x1b[?1002h" })
+    await send(
+      screen,
+      ev("mousemove", 1, 5, { buttons: 0 }),
+      ev("mousedown", 1, 5, { ...right, buttons: 2 }),
+      ev("mousedown", 1, 5, { buttons: 3 }),
+      ev("mousemove", 25, 5, { buttons: 3 }),
+      ev("mouseup", 25, 5, { buttons: 2 }),
+      ev("mouseup", 25, 5, { ...right, buttons: 0 }),
+    )
+    expect(sentBytes(sock)).toBe(
+      "\x1b[<2;1;1M\x1b[<0;1;1M\x1b[<32;4;1M\x1b[<0;4;1m\x1b[<2;4;1m",
+    )
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  // The main button comes up while the right one stays down, then goes down
+  // again: that press is still another button's, kept from the program.
+  it("keeps every button from the program until all are up after a selection", async () => {
+    const { screen, sock, term } = await mountLinkPane({ mouseTracking: true, after: MOVES })
+    await send(
+      screen,
+      ev("mousedown", 1, Y),
+      ev("mousemove", 41, Y),
+      ev("mousedown", 41, Y, { ...right, buttons: 3 }),
+      ev("mouseup", 41, Y, { buttons: 2 }),
+      ev("mousedown", 302, 100, { buttons: 3 }),
+      ev("mousemove", 360, 100, { buttons: 3 }),
+      ev("mouseup", 360, 100, { buttons: 2 }),
+      ev("mouseup", 360, 100, { ...right, buttons: 0 }),
+    )
+    expect(sentBytes(sock)).toBe("")
+    expect(term.getSelection()).toBe("hello")
+  })
+
   // The default encoding, where xterm clears nothing for a report: a touch
   // selection stays through a tap's replayed click, as with the setting off.
   it("keeps a touch selection when a report goes to the program", async () => {
