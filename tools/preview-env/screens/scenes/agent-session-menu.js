@@ -16,6 +16,9 @@ const {
 module.exports = {
   file: "agent-session-menu.png",
   viewport: "desktop",
+  // The menu with every group is taller than the default window, so the window
+  // is taller for this picture.
+  height: 1040,
   async shoot(page) {
     const by = await agents()
     await goto(page, `#/agent/${by["fix-login-redirect"].id}`)
@@ -46,15 +49,17 @@ module.exports = {
     //
     // Measured once it has stopped moving: the menu re-positions itself about a
     // second after it opens, so a rect read earlier frames the wrong box.
-    const menu = await steadyBox(() => boxOf(page, ['[role="menu"]']), {
+    const menu = await steadyBox(() => boxOf(page, ['[role="menu"]'], 0, { width: 1440, height: 1040 }), {
       what: "the row's actions menu",
     })
-    const y = Math.max(0, Math.round(menu.y - 12))
+    // From the top of the window: the menu is as tall as the window now, so the
+    // header above it is part of the frame.
+    const y = 0
     return {
       x: 0,
       y,
       width: Math.min(1440, Math.round(menu.x + menu.width + 12)),
-      height: Math.min(900 - y, Math.round(menu.y + menu.height + 12 - y)),
+      height: Math.min(1040 - y, Math.round(menu.y + menu.height + 12 - y)),
     }
   },
 }
