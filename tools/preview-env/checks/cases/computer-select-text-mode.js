@@ -611,19 +611,27 @@ async function splitStack(ctx, H) {
   ctx.log("a press into the terminal ended the mode its agent's part was in")
 
   // From the agent row's menu in the list while the terminal is typed into.
+  // The row shows its ⋯ while the mouse is over it. Over the agent's name the
+  // row's details open after a moment to the right of the name, over the ⋯, so
+  // the mouse goes to the row's right end, past the ⋯ and off the name.
   const marked = await dev.page.evaluate((title) => {
     const name = [...document.querySelectorAll("span,div,p")].find((e) => e.children.length === 0 && (e.textContent || "").trim() === title && e.getBoundingClientRect().x < 300)
     for (let el = name; el; el = el.parentElement) {
       const trigger = [...el.querySelectorAll('button[aria-label="Session actions"]')].find((b) => !b.closest("header"))
       if (trigger) {
         trigger.setAttribute("data-check-row-menu", "")
-        const r = name.getBoundingClientRect()
-        return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        const shell = trigger.closest('[data-slot="flat-row-shell"]')
+        if (!shell) return { problem: "its ⋯ is in no row" }
+        const r = shell.getBoundingClientRect()
+        const at = { x: r.right - 1, y: r.y + r.height / 2 }
+        const hit = document.elementFromPoint(at.x, at.y)
+        if (hit !== shell) return { problem: `the row's right end is covered by ${hit ? hit.outerHTML.slice(0, 120) : "nothing"}` }
+        return at
       }
     }
-    return null
+    return { problem: "the row has no ⋯" }
   }, SPLIT_AGENT)
-  H.expect(marked !== null, `the list should show ${SPLIT_AGENT} with its row's menu`)
+  H.expect(!marked.problem, `the list should show ${SPLIT_AGENT} with its row's menu and room at the row's right end to point at; ${marked.problem}`)
   await dev.page.mouse.move(marked.x, marked.y)
   await H.press(dev, { selector: "[data-check-row-menu]" })
   await H.until(() => dev.page.evaluate(() => [...document.querySelectorAll("[role=menuitem]")].some((e) => e.textContent.trim() === "Select text") || null), "the agent row's menu to offer Select text")

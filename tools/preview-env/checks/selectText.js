@@ -100,6 +100,27 @@ function ptySize(H, file) {
   return { rows, cols }
 }
 
+// The size of the terminal named in `ttyFile`, which a script wrote with `tty`,
+// asked of that terminal itself once it has as many rows as the overlay lays
+// out. A terminal grown back after the page's layout changed (the message box
+// shrinking once its text is sent) tells its program the new size later, and
+// later still on a busy machine.
+async function ptySizeAsLaidOut(H, dev, ttyFile, { timeout = 10000 } = {}) {
+  const tty = H.lib.containerSh(`cat ${ttyFile}`).trim()
+  H.expect(tty.startsWith("/dev/"), `the script should have written its terminal's device to ${ttyFile}; it holds "${tty}"`)
+  const laidOut = () => dev.page.evaluate((overlay) => document.querySelector(overlay)?.querySelectorAll("[data-row]").length ?? 0, OVERLAY)
+  let last = null
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const [rows, cols] = H.lib.containerSh(`stty -F ${tty} size`).trim().split(/\s+/).map(Number)
+    last = { rows, cols, overlay: await laidOut() }
+    if (rows > 0 && cols > 0 && rows === last.overlay) return { rows, cols }
+    if (Date.now() > deadline) break
+    await H.sleep(100)
+  }
+  H.expect(false, `the terminal should tell its program as many rows as the overlay lays out within ${timeout / 1000}s; it says ${last.rows}x${last.cols} and the overlay lays out ${last.overlay} rows`)
+}
+
 // The visible terminal's screen element and the overlay, as rectangles in CSS
 // pixels, with the screen's size so that nothing here reads xterm's own fields.
 function readBoxes(page) {
@@ -296,6 +317,7 @@ module.exports = {
   openPaneMenu,
   phoneOnTerminal,
   ptySize,
+  ptySizeAsLaidOut,
   readBoxes,
   removeAfter,
   runInTerminal,
