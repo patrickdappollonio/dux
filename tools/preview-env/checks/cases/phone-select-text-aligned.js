@@ -7,7 +7,7 @@ const S = require("../selectText.js")
 const SCALES = [2, 3, 2.625]
 const LIMIT = 1 // device pixels
 const READY = "/tmp/select-check-ready"
-const SIZE = "/tmp/select-check-size"
+const TTY = "/tmp/select-check-tty"
 const LONG = "0123456789".repeat(10)
 const BLOCK = String.raw`\342\226\210`
 const CHECK = String.raw`\342\234\223`
@@ -18,13 +18,14 @@ const WIDE_ROW = "中 wide"
 // The blocks' row as its text starts, and the column after its last character.
 const BLOCK_ROW = "█ █"
 const ROW_ENDS = { [BLOCK_ROW]: 9 }
-// The size is asked after a second, once the message box has shrunk back from
-// holding this long line and the terminal has its full height again.
+// The program writes which terminal it runs on, so the check can ask that
+// terminal's size when it measures: the message box holds this long line until
+// it is sent, and the terminal gets its full height back only after that.
 // Content starts on the fifth row, below the pane's flap. The blocks are at
 // columns 0, 2, and 4 to 6 (three beside each other), 8, with spaces between;
 // the row after them starts with a check mark, a glyph, before a run of letters,
 // and the next one with a wide character.
-const PROGRAM = String.raw`sleep 1; stty size > ${SIZE}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\n${CHECK} check mark\n${WIDE} wide\nend\n'; touch ${READY}`
+const PROGRAM = String.raw`sleep 1; tty > ${TTY}; printf '\033[2J\033[5;1H'; printf 'plain text line\n${LONG}\n${BLOCK} ${BLOCK} ${BLOCK}${BLOCK}${BLOCK} ${BLOCK}\n${CHECK} check mark\n${WIDE} wide\nend\n'; touch ${READY}`
 // How much brighter than one highlight a pixel over plain background may read
 // (of 255) before it counts as two highlights over each other.
 const BRIGHTER = 4
@@ -160,10 +161,10 @@ async function atScale(ctx, H, scale) {
   H.expect(Math.abs(dpr - scale) < 0.001, `this phone should be at device scale ${scale}; the page reports ${dpr}`)
   await S.runInTerminal(H, dev, PROGRAM, READY)
   await H.sleep(400)
-  const grid = S.ptySize(H, SIZE)
   await S.enterSelectMode(H, dev)
   await H.dismissOwnToasts(dev, "the notice that output is paused")
   await H.frames(dev.page)
+  const grid = await S.ptySizeAsLaidOut(H, dev, TTY)
 
   const tag = `at scale ${scale}`
   const errors = await gridErrors(dev.page, grid)
@@ -322,7 +323,7 @@ module.exports = {
   protects:
     "At device scales 2, 3 and 2.625 the select-text overlay's items and rows sit within one device pixel of the terminal's cells, a caret asked for at a cell's middle lands in that cell's item, a selection's highlight starts and ends within one device pixel of the drawn blocks and of a wide character's two cells, lies over no cell past a row's last selected cell and nowhere over another highlight, and copying a wrapped line gives the unwrapped line.",
   async run(ctx, H) {
-    S.removeAfter(ctx, H, READY, SIZE)
+    S.removeAfter(ctx, H, READY, TTY)
     // Every scale is measured before the check says which failed, so the
     // numbers of the others are in its result either way.
     const failures = []

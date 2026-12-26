@@ -366,7 +366,8 @@ async function locate(page, { name = null, selector = "button,[role=menuitem]", 
 }
 
 const specOf = (spec) => (typeof spec === "string" ? { name: spec } : spec)
-const described = (s) => `/${s.name}/ (${s.selector || "button,[role=menuitem]"})`
+// A spec found by its selector alone is described by that selector.
+const described = (s) => (s.name == null ? `matching ${s.selector}` : `named /${s.name}/ (${s.selector || "button,[role=menuitem]"})`)
 
 // Where a press or a hover on the element a spec names would land, once that
 // element has held still and nothing lies over it. A sheet or a menu slides in,
@@ -377,33 +378,34 @@ const described = (s) => `/${s.name}/ (${s.selector || "button,[role=menuitem]"}
 async function aim(dev, spec, verb, { timeout = 5000 } = {}) {
   stopIfHalted()
   const s = specOf(spec)
+  if (s.name == null && !s.selector) fail(`a ${verb} was asked for with neither a name nor a selector, so it names no control`)
   let at = null
   const deadline = Date.now() + timeout
   while (!at && Date.now() < deadline) {
     at = await locate(dev.page, s)
     if (!at) await sleep(100)
   }
-  if (!at) fail(`there is nothing to ${verb} named ${described(s)}`)
+  if (!at) fail(`there is nothing to ${verb} ${described(s)}`)
   const first = at
   let stillFor = 0
   for (let i = 0; i < 40 && stillFor < 3; i++) {
     await frames(dev.page)
     await sleep(40)
     const now = await locate(dev.page, s)
-    if (!now) fail(`the control named ${described(s)} went away while waiting for it to hold still before a ${verb}`)
+    if (!now) fail(`the control ${described(s)} went away while waiting for it to hold still before a ${verb}`)
     stillFor = Math.abs(now.x - at.x) < 0.5 && Math.abs(now.y - at.y) < 0.5 ? stillFor + 1 : 0
     at = now
   }
   if (stillFor < 3) {
     fail(
-      `the control named ${described(s)} never held still before a ${verb}: it moved from ${Math.round(first.x)},${Math.round(first.y)} and was still moving at ${Math.round(at.x)},${Math.round(at.y)}`,
+      `the control ${described(s)} never held still before a ${verb}: it moved from ${Math.round(first.x)},${Math.round(first.y)} and was still moving at ${Math.round(at.x)},${Math.round(at.y)}`,
     )
   }
   const cover = await coveredBy(dev.page, at, s)
   if (cover && cover.toast) {
-    fail(`a toast reading "${cover.what}" lies over the control named /${s.name}/, so a ${verb} would land on the toast`)
+    fail(`a toast reading "${cover.what}" lies over the control ${described(s)}, so a ${verb} would land on the toast`)
   }
-  if (cover) fail(`the control named /${s.name}/ is covered by ${cover.what}, so a ${verb} would land there instead`)
+  if (cover) fail(`the control ${described(s)} is covered by ${cover.what}, so a ${verb} would land there instead`)
   return at
 }
 
