@@ -329,7 +329,7 @@ An agent in a worktree you made has them all:
 - The project's environment, [startup command](/docs/startup-commands), **Rerun startup
   command** and **Startup command logs…**.
 
-![An agent's menu open beside its sidebar row, whose badge counts three pull requests: an Input group with Attach a file and Use virtual input at the top, then the Tabs and project, Running, Agent, Startup, Worktree and Remove groups, each under its own heading.](/screens/agent-session-menu.png)
+![An agent's menu open beside its sidebar row, whose badge counts three pull requests: an Input group with Attach a file and Use virtual input at the top, then a Pane group with Select text, then the Tabs and project, Running, Agent, Startup, Worktree and Remove groups, each under its own heading.](/screens/agent-session-menu.png)
 
 **Change provider** and **Force recreate** are the two knobs around resume:
 

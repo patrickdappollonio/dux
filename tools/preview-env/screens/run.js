@@ -120,7 +120,7 @@ async function shootOne(scene) {
   // Named before anything can throw: an `open` that fails would otherwise be
   // reported against whichever scene ran before this one.
   lib.setSceneName(scene.name)
-  const { browser, page, reassert } = await lib.open({ mobile })
+  const { browser, page, reassert } = await lib.open({ mobile, height: scene.mod.height })
   // A scene that opens a second browser must not close it before the capture: a
   // second device leaving is a thing the page reacts to, and the take-over card
   // re-titles the moment its driver disconnects. So teardown is registered here
