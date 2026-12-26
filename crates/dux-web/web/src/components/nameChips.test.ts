@@ -433,6 +433,11 @@ const PLAIN_PATH_ALLOWED: { file: string; line: string; reason: string }[] = [
     line: "aria-label={`Copy path ${path}`}",
     reason: "An aria-label, which the chip rule leaves out: a screen reader hears no chip.",
   },
+  {
+    file: "components/FolderBrowseList.tsx",
+    line: "aria-label={`Up to ${baseName(entry.path)}`}",
+    reason: "An aria-label, which the chip rule leaves out: a screen reader hears no chip.",
+  },
 ]
 
 describe("a path in dialog copy is a chip, not a plain template", () => {
